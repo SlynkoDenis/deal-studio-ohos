@@ -1,5 +1,37 @@
 # Changelog
 
+## Widget Snapshot Pipeline: Stage 1C — Steps 0 and 1, partial Step 2
+
+### Status and sequencing
+
+- Stage 1B handoff is administratively accepted, not empirically passed. Steps 0/2 remain partial; Steps 2.1/2.2 retain inactive foundations and Main/Form retain compatibility rendering. Production Main push, actions, binding writer, cache and new fallback are not activated; permissions/signing remain unchanged.
+- User deferred S1C-P1 and Step 2.3 implementation/acceptance on 2026-12-01, selecting `formRenderBudgetMs = 2000` as inactive policy, not a measured guarantee, and releasing only that Step 2 → 3 dependency. P1 lifecycle/overrun/interrupted-write, BFU/EL2 and full S1C-AC-01 obligations remain. S1C-P2 is OPEN and gates Step 4: authenticated action delivery/identity, duplicates/identifiers/order, cold start, denial and background commit/delivery/cache/effect budgets remain unverified.
+- S1C-P3 CLOSED by user-scoped acceptance on 2026-12-02: maxima, sustained rate/payload boundaries and larger installed cards are waived (accepted 2×2 equivalence), not empirically passed. This releases the Step 3 prerequisite only, not production integration or full Stage 1C acceptance. Serialized/coalesced provider updates are conservative policy, not guaranteed throughput.
+
+### Inactive architecture
+
+- [Digest](entry/src/main/ets/runtime/WidgetFrameDigest.ets): synchronous `sha256:` over exact canonical UTF-8 payload, distinct from preview/StateManager digests and Format 2 `payloadHash`; LEGACY retains revision `0`/empty digest. [Builder](entry/src/main/ets/runtime/WidgetFrameBuilder.ets): resolved immutable program identity plus committed encoded state/metadata; pure journaled widget/draw execution, no ambient time, initialization or effects; aggregate 100000 steps/default 100 ms. Shared projector preserves compatibility; strict limits are 40 nodes, depth 4, text 256 and 8000 UTF-8 bytes including metadata/actions, versus compatibility’s 8000 characters. UI slice/yield policy remains provisional at 8 ms pending Step 3 measurements.
+- [Snapshot store/reader](entry/src/main/ets/runtime/WidgetSnapshotStore.ets) and [I/O](entry/src/main/ets/runtime/WidgetSnapshotIo.ets): EL1 `(appId, dimension)` cache, Main sole writer/Form read-only; positive successful delivery required, per-app FIFO, stale-revision rejection, atomic rename without fsync, 24576-byte file cap independent of strict frame cap. Invalid/failed writes preserve the previous entry; cache failure is isolated from AppState/delivery.
+- [WidgetStateReader](entry/src/main/ets/runtime/WidgetStateReader.ets) uses an independent Task Pool task for MAIN-only `StateIo.readCommittedReadOnly`, outside the actor queue: owned readonly results, no lock, recovery, publication or writes; malformed/miscorrelated replies fail closed. Stage 1B ownership is unchanged.
+
+### P1 bounded device evidence — 2026-12-01
+
+- One API 26 phone: awaited and detached 8 s samples succeeded with matching Format 2 MAIN reads and no recovery. Main was absent at sampled observations, not continuously proven absent. External `flock` contention was demonstrated; installed native-API contention was not independently validated.
+- A 30 s asynchronous operation returned its Promise at 13 ms but died at ~10 s before delivery; a 12 s synchronous callback delivered, then died at ~20 s. Termination cause, duration maxima and unfinished-write behavior are unproven; these samples do not establish fallback acceptance or resolve BFU/EL2/full AC-01.
+
+### P3 aggregate device evidence — 2026-12-01–02
+
+- System publication returned 202; picker installed one initially unbound 2×2 card. Larger picker previews are not installed-card evidence. Exact 8000/16000/64000-byte API payloads resolved in ~3/3/8 ms; 40 sequential 8000-byte updates took ~133 ms. API completion is not rendered-frame rate, sustained capacity or a guarantee; application cap stays 8000 UTF-8 bytes.
+- Cold group `reloadForms` reached authenticated subscription readiness in ~1.5 s; it triggers `onUpdateForm` subject to refresh controls, not guaranteed immediate delivery. Readiness, not reload resolution alone, precedes mutation. `formHost.requestForm` is consumer-side, not provider wake-up.
+- Isolated Form-only fixture writer persisted before APPLIED: binding/rebinding, unbinding/removing binding dimension, idempotent retry, rejected unbound dimension changes/write failure and lost/mismatched ACK recovery. Timeout was not cancellation. Existing unbound-card transport/persistence was sampled, not production registry or adversarial identity acceptance.
+- Fourth concurrent transient grant was denied without a numeric SDK error; all acquired grants cancelled successfully. A separate grant quoted 180000 ms; actual expiry callback arrived at 174083 ms, with successful cancellation. Three background updates completed within ~2.1 s; no later updates were admitted in that interval. Same PID/start time was observed `/Frozen` at ~172–177 s and later resumed `/Thawed`; neither cause nor a universal suspension deadline/usable budget is established. After removal, enumeration returned zero and update failed with `16501001` (missing form ID).
+
+### Verification, cleanup and remaining integration
+
+- Across the work, checks passed: immutable golden baseline 54 ([golden](tools/vera-harness/widget-frame-golden.js)), builder 20 groups ([builder checks](tools/vera-harness/widget-frame-builder-check.js)), state I/O 547/0 ([state I/O](tools/vera-harness/state-io-check.js)), [ownership guards](tools/vera-harness/state-carry-check.js), live Form/widget, Gfx, effects 242 and smoke under `tools/vera-harness/`; clean ArkTS/HAP builds passed. After the final follow-up build, focused live Form/widget, state I/O, ownership, Gfx and whitespace checks passed—not every suite was rerun on December 2. Existing SDK/deprecation and missing-model/physics-stub warnings remain; host checks are not native/device acceptance.
+- Original binding/dimension registry and selected MAIN/BAK hashes plus commit-lock metadata remained unchanged. Temporary probes/hooks/profiles/sandbox artifacts were removed; normal app restored in-place with identity/first-install preservation. Evidence stays private outside the repo; no baseline capture, staging or commits.
+- Remaining: actual Main/Form digest equality, template/action metadata round trips and LEGACY commit/redelivery; production binding/identity, positive-delivery cache integration, yielding/responsiveness and denial/expiry handling. Deferred P1/Step 2.3 obligations persist; WIDGET refresh and Form fallback removal remain Stage 6 work.
+
 ## Harness tests refactoring
 
 - Added `tools/vera-harness/run-all.js` and `manifest.js`: one entry point that discovers checks and suites, groups them by family, and supports filtering, parallel jobs, timeouts, JSON reports and platform skips.

@@ -799,6 +799,7 @@ function externalGraphChecks() {
     })
     const ioFile = 'runtime/StateIo.ets', poolFile = 'runtime/StateIoTaskPool.ets'
     const cleanupFile = 'runtime/StateCleanupTaskPool.ets', managerFile = 'runtime/StateManager.ets'
+    const readerFile = 'runtime/WidgetStateReader.ets'
     const formFile = 'vera/LiveFormService.ets', storeFile = 'vera/ProjectStore.ets'
     const protectedNodes = [
       ...declarations(ioFile, ['StateIo', 'runStateIoTask', 'runStateCleanupTask']),
@@ -806,7 +807,8 @@ function externalGraphChecks() {
       ...declarations(cleanupFile, ['StateCleanupTaskPool']),
       ...declarations('runtime/shared/StatePort.ets', ['StateStoragePort', 'StateStorageFactory']),
       ...declarations(poolFile, ['stateIoTask']),
-      ...declarations(cleanupFile, ['stateCleanupTask'])
+      ...declarations(cleanupFile, ['stateCleanupTask']),
+      ...declarations(readerFile, ['widgetStateReadTask'])
     ]
     const pinNode = (node, text, label) => {
       fail(canonical(print(node)) === canonical(text), 'reviewed boundary changed ' + label)
@@ -1251,6 +1253,43 @@ function externalGraphChecks() {
           return reply
         }
       }`)
+    pin(readerFile, 'widgetStateReadTask', `@Concurrent
+      function widgetStateReadTask(root: string, options: StateIoOptions, request: WidgetReadRequest): WidgetReadReply {
+        let load: LoadResult
+        try {
+          let io = new StateIo(root, options)
+          load = io.readCommittedReadOnly(request.appId, request.expectedStamp)
+        } catch (_error) { load = { kind: 'UNAVAILABLE', code: 'STATE_READ_FAILED', stage: 'widget-read-worker' } }
+        return { operationId: request.operationId, kind: request.kind, load: load }
+      }`)
+    pinMember(readerFile, 'WidgetStateReader', 'readCommitted', `async readCommitted(appId: string, expectedStamp: string): Promise<WidgetLoadResult> {
+      if (typeof this.root !== 'string' || !this.root.startsWith('/') || !stamp(this.root) ||
+          this.root.split('/').some((part: string) => part === '.' || part === '..') ||
+          !identity(appId) || !stamp(expectedStamp) || !counter(this.sequence + 1)) {
+        return unavailable('STATE_VALIDATION_FAILED', 'widget-read-input')
+      }
+      let request: WidgetReadRequest = {
+        operationId: '@widget-read:' + (++this.sequence), kind: 'readCommitted', appId: appId, expectedStamp: expectedStamp
+      }
+      let options: StateIoOptions = { directoryFsync: 'REQUIRED', lockTimeoutMs: 0, tmpOrphanAgeMs: 60000 }
+      let execution: Promise<Object>
+      try {
+        let task = new taskpool.Task(widgetStateReadTask, this.root, options, request)
+        task.setTransferList([])
+        execution = taskpool.execute(task, taskpool.Priority.MEDIUM)
+      } catch (_error) { return unavailable('STATE_TASK_SUBMIT_FAILED', 'widget-read-submit') }
+      let reply: WidgetReadReply
+      try { reply = await execution as WidgetReadReply }
+      catch (_error) { return unavailable('STATE_READ_FAILED', 'widget-read-execute') }
+      try {
+        if (!record(reply, ['operationId', 'kind', 'load']) ||
+            reply.operationId !== request.operationId || reply.kind !== request.kind) {
+          return unavailable('STATE_READ_FAILED', 'widget-read-correlation')
+        }
+        if (!validLoad(reply.load, appId, expectedStamp)) { return unavailable('STATE_READ_FAILED', 'widget-read-result') }
+        return ownedLoad(reply.load)
+      } catch (_error) { return unavailable('STATE_READ_FAILED', 'widget-read-result') }
+    }`)
     pin(formFile, 'FormCommittedStateIo', `class FormCommittedStateIo implements ProjectCommittedReadOnlyPort {
       private io: StateIo
       constructor(root: string) { this.io = new StateIo(root, { directoryFsync: 'REQUIRED' }) }
@@ -1278,12 +1317,12 @@ function externalGraphChecks() {
       create(): StateStoragePort { return store.createStateStorage() }
     }`)
     const allowedImports = {
-      StateIo: [formFile], runStateIoTask: [poolFile], runStateCleanupTask: [cleanupFile],
+      StateIo: [formFile, readerFile], runStateIoTask: [poolFile], runStateCleanupTask: [cleanupFile],
       StateIoTaskPool: [storeFile], StateCleanupTaskPool: [storeFile],
       StateStoragePort: [managerFile, storeFile, 'runtime/AppActor.ets'],
       StateStorageFactory: [managerFile, storeFile, 'runtime/AppActor.ets']
     }
-    for (const [file, name] of [[poolFile, 'stateIoTask'], [cleanupFile, 'stateCleanupTask']]) {
+    for (const [file, name] of [[poolFile, 'stateIoTask'], [cleanupFile, 'stateCleanupTask'], [readerFile, 'widgetStateReadTask']]) {
       fail(/^@Concurrent\s+function\b/.test(declarations(file, [name])[0].getText()), 'concurrent worker ' + name)
     }
     const dispatchSites = new Map([
@@ -1599,7 +1638,7 @@ function externalGraphChecks() {
       }
       return undefined
     }
-    const taskpoolSymbols = new Map([poolFile, cleanupFile].map(file => {
+    const taskpoolSymbols = new Map([poolFile, cleanupFile, readerFile].map(file => {
       const imports = trees.get(virtual(file)).statements.filter(node => ts.isImportDeclaration(node) &&
         node.moduleSpecifier.text === '@kit.ArkTS').flatMap(node => node.importClause?.namedBindings?.elements || [])
         .filter(node => (node.propertyName || node.name).text === 'taskpool')
@@ -1658,11 +1697,12 @@ function externalGraphChecks() {
             ['load', 'recoverLost', 'commit', 'publishGeneration', 'removeStateFilesKeepingStableLocks'].includes(node.name.text)) {
           fail(false, 'StateIo internal writer dispatch ' + owner)
         }
-        if ([ioFile, poolFile, cleanupFile].includes(file) && node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        if ([ioFile, poolFile, cleanupFile, readerFile].includes(file) && node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
           const approved = (protectedNodes.includes(node) &&
-            !['stateIoTask', 'stateCleanupTask'].includes(node.name?.text)) ||
+            !['stateIoTask', 'stateCleanupTask', 'widgetStateReadTask'].includes(node.name?.text)) ||
             ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
-            (file === ioFile && node.name?.text === 'StateIoError')
+            (file === ioFile && node.name?.text === 'StateIoError') ||
+            (file === readerFile && node.name?.text === 'WidgetStateReader' && ts.isClassDeclaration(node))
           fail(approved, 'unreviewed protected module export ' + file + ':' + (node.name ? print(node.name) : '<unnamed>'))
         }
         if (ts.isImportSpecifier(node)) {
@@ -1705,13 +1745,15 @@ function externalGraphChecks() {
             const call = ts.isCallExpression(parent) && parent.expression === node
             let allowed = false
             if (kind === 'StateIo') allowed = construction && ((file === formFile && owner === 'FormCommittedStateIo.constructor') ||
-              (file === ioFile && ['runStateIoTask', 'runStateCleanupTask'].includes(owner)))
+              (file === ioFile && ['runStateIoTask', 'runStateCleanupTask'].includes(owner)) ||
+              (file === readerFile && owner === 'widgetStateReadTask'))
             if (kind === 'runStateIoTask') allowed = call && file === poolFile && owner === 'stateIoTask'
             if (kind === 'runStateCleanupTask') allowed = call && file === cleanupFile && owner === 'stateCleanupTask'
-            if (kind === 'stateIoTask' || kind === 'stateCleanupTask') {
+            if (kind === 'stateIoTask' || kind === 'stateCleanupTask' || kind === 'widgetStateReadTask') {
               allowed = platformTask(parent, file) && parent.arguments?.[0] === node &&
                 ((kind === 'stateIoTask' && file === poolFile && owner === 'StateIoTaskPool.execute') ||
-                 (kind === 'stateCleanupTask' && file === cleanupFile && owner === 'StateCleanupTaskPool.execute'))
+                 (kind === 'stateCleanupTask' && file === cleanupFile && owner === 'StateCleanupTaskPool.execute') ||
+                 (kind === 'widgetStateReadTask' && file === readerFile && owner === 'WidgetStateReader.readCommitted'))
               if (allowed) taskSites.set(owner, [...(taskSites.get(owner) || []), canonical(print(parent))])
             }
             if (kind === 'StateIoTaskPool') allowed = construction && file === storeFile && owner === 'ProjectStore.createStateStorage'
@@ -1744,7 +1786,10 @@ function externalGraphChecks() {
             let allowed = file === managerFile && className === 'StateManager'
             if (kind === 'StateIo') allowed = (file === ioFile && ['runStateIoTask', 'runStateCleanupTask'].includes(owner) &&
               (ts.isNewExpression(node) || (invoked && node.getText() === 'io'))) ||
-              (file === formFile && className === 'FormCommittedStateIo')
+              (file === formFile && className === 'FormCommittedStateIo') ||
+              (file === readerFile && owner === 'widgetStateReadTask' &&
+                ((ts.isNewExpression(node) && ts.isVariableDeclaration(parent) && parent.name.getText() === 'io') ||
+                 (invoked && ts.isIdentifier(node) && node.text === 'io' && member === 'readCommittedReadOnly')))
             if (kind === 'StateIoTaskPool' || kind === 'StateStoragePort') allowed ||= invoked && file === storeFile &&
               ['ProjectStateTasks.load', 'ProjectStateTasks.readHeader'].includes(owner) &&
               ['load', 'readHeader', 'close', 'whenIdle'].includes(member)
@@ -1782,7 +1827,8 @@ function externalGraphChecks() {
     assert.deepEqual([...dispatchObserved].sort(), [...dispatchSites].sort(), 'sole writer: adapter dispatch inventory')
     assert.deepEqual([...taskSites].sort(), [
       ['StateIoTaskPool.execute', [canonical('new taskpool.Task(stateIoTask, this.root, this.options, request)')]],
-      ['StateCleanupTaskPool.execute', [canonical('new taskpool.Task(stateCleanupTask, this.root, this.options, request)')]]
+      ['StateCleanupTaskPool.execute', [canonical('new taskpool.Task(stateCleanupTask, this.root, this.options, request)')]],
+      ['WidgetStateReader.readCommitted', [canonical('new taskpool.Task(widgetStateReadTask, this.root, options, request)')]]
     ].sort(), 'sole writer: platform Task construction sites')
     const expected = new Map([
       [storeFile + ':ProjectStateCleanup.removeStateFilesKeepingStableLocks', [canonical('cleanup.removeStateFilesKeepingStableLocks(cleanupScope)')]]
@@ -1816,6 +1862,26 @@ function externalGraphChecks() {
     ['pool re-export', `export { StateIoTaskPool } from '../runtime/StateIoTaskPool'`],
     ['typed port writer', `import type { StateStoragePort } from '../runtime/shared/StatePort'; function write(p: StateStoragePort) { return p.commit(request) }`]
   ]) rejectStorage(name, storageFile(text))
+  for (const [name, before, after] of [
+    ['reader writer', 'load = io.readCommittedReadOnly(request.appId, request.expectedStamp)', 'load = io.load(request.appId, request.expectedStamp)'],
+    ['reader IO escape', 'load = io.readCommittedReadOnly(request.appId, request.expectedStamp)', 'consume(io); load = io.readCommittedReadOnly(request.appId, request.expectedStamp)'],
+    ['reader worker extraction', 'constructor(root: string) { this.root = root }', 'constructor(root: string) { this.root = root; let run = widgetStateReadTask }'],
+    ['reader worker argument escape', 'constructor(root: string) { this.root = root }', 'constructor(root: string) { this.root = root; consume(widgetStateReadTask) }'],
+    ['reader direct invoke', 'constructor(root: string) { this.root = root }', 'constructor(root: string) { this.root = root; widgetStateReadTask(root, options, request) }'],
+    ['reader wrong context', 'constructor(root: string) { this.root = root }', 'constructor(root: string) { this.root = root; new taskpool.Task(widgetStateReadTask, root, options, request) }'],
+    ['reader IO wrong context', 'constructor(root: string) { this.root = root }', 'constructor(root: string) { this.root = root; new StateIo(root, options).readCommittedReadOnly(appId, expectedStamp) }'],
+    ['reader worker export', 'function widgetStateReadTask(', 'export function widgetStateReadTask('],
+    ['reader worker annotation', '@Concurrent\nfunction widgetStateReadTask(', 'function widgetStateReadTask('],
+    ['reader fake Task', 'let task = new taskpool.Task(widgetStateReadTask, this.root, options, request)', 'let taskpool = { Task: class {} }; let task = new taskpool.Task(widgetStateReadTask, this.root, options, request)'],
+    ['reader empty transfer list', 'task.setTransferList([])', 'task.setTransferList([request])'],
+    ['reader worker direct dispatch', 'let task = new taskpool.Task(widgetStateReadTask, this.root, options, request)', 'let task = widgetStateReadTask(this.root, options, request)']
+  ]) rejectStorage(name, storageReplace('runtime/WidgetStateReader.ets', before, after))
+  for (const addition of ['let write = io.commit;', 'io.commit(request);', 'io.recoverLost(request.appId, request.expectedStamp);',
+    'consume(io);', 'return io;', 'let erased: Object = io;', 'let {commit} = io;']) {
+    rejectStorage('reader worker IO ' + addition, storageReplace('runtime/WidgetStateReader.ets',
+      'load = io.readCommittedReadOnly(request.appId, request.expectedStamp)',
+      addition + ' load = io.readCommittedReadOnly(request.appId, request.expectedStamp)'))
+  }
   const poolAnchor = "let storage = this.store.createStateStorage()\n    try { return await storage.load(appId, stamp) }"
   for (const [name, addition] of [
     ['pool commit', 'storage.commit(request);'], ['pool publication', 'storage.publishGeneration(request);'],
@@ -1912,6 +1978,7 @@ function externalGraphChecks() {
     ['runtime/shared/StatePort.ets', "import type { RuntimeValue } from '../../vera/VeraInterpreter'"],
     ['runtime/StateFormat.ets', "import { RuntimeValue, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/StateManager.ets', "import type { RuntimeValue } from '../vera/VeraInterpreter'"],
+    ['runtime/WidgetFrameBuilder.ets', "import { VirtualMachine, deserializeVbc2, encodeRuntimeValue, decodeRuntimeValue, RuntimeValue, VeraNumberValue, RuntimeTrap } from '../vera/VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import { BytecodeModule, VirtualMachine, EmptyHostEnvironment, NULL_VALUE, decodeRuntimeValue } from './VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import type { RuntimeValue } from './VeraInterpreter'"],
     ['vera/agent/AgentAppContract.ets', "import { BytecodeModule } from '../VeraInterpreter'"],
@@ -2104,6 +2171,25 @@ runtime/StateManager.ets
 ["this.working = tx.originalRoot",[["if","this.safety","then"],["try","body"]]]
 @StateManager.confirmCommit
 ["this.decode(loaded.encodedState, this.generation, result.revision)",[["try","body"],["try","catch"]]]
+runtime/WidgetFrameBuilder.ets
+@WidgetFrameHost.invoke
+["signature","invoke ( module: string name: string args: RuntimeValue[] awaited: boolean ) RuntimeValue"]
+["super.invoke(module, name, args, awaited)",[]]
+@WidgetFrameAdapter
+["root","state: RuntimeValue;"]
+["signature","constructor ( entry: string args: RuntimeValue[] ) RuntimeValue"]
+@projectWidgetFrame
+["!adapter.hasWidget",[["if","!adapter.hasWidget","condition"]]]
+["roots = decodeVeraUi(adapter.execute('widget', adapter.hasSize ? [adapter.state, new VeraNumberValue(size.dimension)] : [adapter.state]))",[]]
+["ops = decodeGfx(adapter.execute(node.label, [adapter.state]))",[]]
+["frame.token = program.versionId + ':' + veraStateStamp(program.vbc2) + ':' + stateDigest(adapter.encodedState())",[]]
+@buildWidgetFrame
+["state = decodeRuntimeValue(raw)",[["try","body"],["try","body"]]]
+["scope = vm.beginTurn(new Object(), state)",[["try","body"]]]
+["result = vm.executePure(entry, args)",[["try","body"],["try","body"]]]
+["result",[["try","body"],["try","body"]]]
+["state",[["try","body"]]]
+["(): string => JSON.stringify(encodeRuntimeValue(state))",[["try","body"]]]
 vera/ProjectStore.ets
 @ProjectInitialStateOptions
 ["root","initialState: RuntimeValue = NULL_VALUE;"]
@@ -2308,8 +2394,8 @@ vera/VeraLiveWidget.ets
 ["tree = encodeRuntimeValue(current) as Object",[["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["try","body"]]]
 ["this.state = current",[["if","rested","then"],["try","body"]]]
 @WidgetSession.frame
-["roots = decodeVeraUi(this.executeRead('widget', this.hasSize ? [this.state, new VeraNumberValue(size.dimension)] : [this.state]))",[]]
-["ops = decodeGfx(this.executeRead(node.label, [this.state]))",[]]
+["this.state",[]]
+["(entry: string, args: RuntimeValue[]): RuntimeValue => this.executeRead(entry, args)",[]]
 @WidgetSession.refresh
 ["next = this.vm.execute('widgetRefresh', [this.state])",[["try","body"]]]
 ["this.state = next",[["try","body"]]]

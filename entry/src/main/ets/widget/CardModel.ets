@@ -138,12 +138,48 @@ export class CardNode {
   children: CardNode[] = []
 }
 
+export interface WidgetSourceVersion {
+  readonly vmGeneration: number
+  readonly revision: number
+  readonly versionId: string
+  readonly stamp: string
+  readonly stateDigest: string
+}
+
+export interface WidgetFixedAction {
+  kind: 'fixed'
+  handler: string
+  value: number
+}
+
+export interface WidgetSwitchAction {
+  kind: 'switch'
+  handler: string
+}
+
+export interface WidgetSurfaceAction {
+  kind: 'surface'
+  handler: string
+  down: string
+  up: string
+  width: number
+  height: number
+}
+
+export interface WidgetTouchAction {
+  kind: 'TOUCH_ACTION'
+}
+
+export type WidgetActionDescriptor = WidgetFixedAction | WidgetSwitchAction | WidgetSurfaceAction | WidgetTouchAction
+
 export class LiveFrame {
   formId: string = ''
   projectId: string = ''
   title: string = 'Choose app'
   icon: string = '📱'
   versionId: string = ''
+  sourceVersion?: WidgetSourceVersion
+  actions: WidgetActionDescriptor[] = []
   token: string = ''
   /** Set by a tap's answer: another frame even when the state came out the same, so the card draws it again (a touch that changes nothing still plays). */
   seq: string = ''
@@ -224,7 +260,26 @@ export function compactFrame(frame: LiveFrame): Object {
   out['primary'] = frame.primary
   out['veil'] = frame.veil
   out['nodes'] = frame.nodes.map((node: CardNode): Object => compactNode(node))
+  if (frame.sourceVersion !== undefined) { out['sourceVersion'] = frame.sourceVersion }
+  if (frame.sourceVersion !== undefined || frame.actions.length > 0) { out['actions'] = frame.actions }
   return out
+}
+
+export function cardJsonBytes(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    let code = text.charCodeAt(i)
+    if (code < 0x80) { bytes++ }
+    else if (code < 0x800) { bytes += 2 }
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length &&
+        text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) { bytes += 4; i++ }
+    else { bytes += 3 }
+  }
+  return bytes
+}
+
+export function cardFrameBytes(frame: LiveFrame): number {
+  return cardJsonBytes(JSON.stringify(compactFrame(frame)))
 }
 
 /** What compactNode left out, put back: each node a whole CardNode again, for a card that reads every field. */

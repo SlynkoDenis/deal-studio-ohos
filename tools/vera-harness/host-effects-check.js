@@ -1655,7 +1655,17 @@ const hostBaseline = {
   'entry/src/main/ets/runtime/AppActor.ets:AppActor.dispose': ['this.host = null;'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActor.pure': ['this.host!.effectsAllowed = false;'],
   'entry/src/main/ets/runtime/InProcessHost.ets:<module>': ["import { HostEffect, VeraUiNode } from '../vera/VeraUi';"],
-  'entry/src/main/ets/vera/VeraLiveWidget.ets:<module>': ["import { UiHostEnvironment, VeraUiNode, decodeVeraUi, formatVeraNumber } from './VeraUi';"],
+  'entry/src/main/ets/runtime/WidgetFrameBuilder.ets:<module>': ["import { UiHostEnvironment, VeraUiNode, decodeVeraUi, formatVeraNumber } from '../vera/VeraUi';"],
+  'entry/src/main/ets/runtime/WidgetFrameBuilder.ets:WidgetFrameHost': [
+    'extends UiHostEnvironment',
+    'invoke(module: string, name: string, args: RuntimeValue[], awaited: boolean): RuntimeValue'
+  ],
+  'entry/src/main/ets/runtime/WidgetFrameBuilder.ets:buildWidgetFrame': [
+    'host = new WidgetFrameHost()',
+    'host.effectsAllowed = false;',
+    "vm = new VirtualMachine(module, host, maxSteps - steps, { now: clock, deadlineMs: deadlineMs }, { journalMode: 'JOURNAL' })"
+  ],
+  'entry/src/main/ets/vera/VeraLiveWidget.ets:<module>': ["import { UiHostEnvironment, VeraUiNode, decodeVeraUi } from './VeraUi';"],
   'entry/src/main/ets/vera/VeraLiveWidget.ets:WidgetSession': ['private host: UiHostEnvironment = new UiHostEnvironment();'],
   'entry/src/main/ets/vera/VeraLiveWidget.ets:WidgetSession.constructor': ['this.vm = readOnlyFlags === null ? new VirtualMachine(module, this.host, LIVE_MAX_STEPS) : new VirtualMachine(module, this.host, LIVE_MAX_STEPS, { now: (): number => Date.now(), deadlineMs: 1000 }, { journalMode: readOnlyFlags.journalMode });'],
   'entry/src/main/ets/vera/VeraLiveWidget.ets:WidgetSession.settle': ['this.host.effectsAllowed = true;', 'this.host.pendingEffects = [];', 'this.host.effectsAllowed = false;', 'this.host.pendingEffects = [];'],
