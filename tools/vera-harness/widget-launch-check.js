@@ -324,6 +324,87 @@ async function test(name, run) {
 }
 
 (async () => {
+  await test('Registry failure preserves library rows instead of publishing zero counts', async () => {
+    let unavailable = true;
+    const compiled = ts.transpileModule(fs.readFileSync(path.join(sourceRoot, 'components/ProjectRows.ets'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+    });
+    const dependencies = {
+      '../vera/ProjectStore': { Project: class {}, ProjectSummary: class {},
+        store: { listProjects: () => [project], summaryOf: () => ({ updatedAt: 1 }) } },
+      '../vera/VeraPermissions': { AbilityContext: { value: {} } },
+      '../vera/FormBindings': {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { countsByProject: () => ({}) }
+      }
+    }, mod = { exports: {} };
+    new Function('require', 'module', 'exports', compiled.outputText)(name => dependencies[name] || {}, mod, mod.exports);
+    for (const page of ['Index', 'AppsPage']) {
+      unavailable = true;
+      const state = { projects: [], reloadGeneration: 0, showApps: true, source: { replace(rows) { this.rows = rows; } } };
+      extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages', page + '.ets'), 'utf8'), ['reload'], state,
+        { ...mod.exports, console: { error() {} } });
+      const check = (cards, failed = false) => {
+        assert.deepEqual(state.projects.map(r => [r.project, r.cards]), [[project, cards]]);
+        assert.deepEqual([state.rowsUnavailable, state.cardsUnavailable], [false, failed]);
+        if (page === 'AppsPage') assert.equal(state.source.rows, state.projects);
+      };
+      const pending = state.reload(); check(null); await pending; check(null, true);
+      unavailable = false; await state.reload(); check(0);
+    }
+  });
+  await test('Registry failure preserves project widget and blocks publication until recovery', async () => {
+    let unavailable = true, publications = 0;
+    const previous = { kind: 'placed', placed: 2, canRefine: true };
+    const state = { widget: previous, widgetVbc2: 'preview', widgetSeed: 'seed', widgetRefreshGeneration: 0,
+      projectId: project.id, pageVisible: true, projectOperationPending: false,
+      getUIContext: () => ({ getHostContext: () => ({}) }), showProjectMessage() {}, watchForCard() {} };
+    extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/ProjectPage.ets'), 'utf8'),
+      ['reloadWidget', 'canRemoveWidget', 'addWidget'], state, {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { formsFor: () => [] }, store: { getLatestVersion: () => null },
+        widgetStatus: (_source, _code, placed) => ({ kind: 'none', placed }),
+        WIDGET_READY: 'ready', WIDGET_PLACED: 'placed', WIDGET_ADDED: 'added',
+        async publishLiveWidget() { publications++; return 'added'; }, console: { error() {} }
+      });
+    await state.reloadWidget();
+    assert.equal(state.widget, previous);
+    assert.equal(state.widgetVbc2, 'preview');
+    assert.equal(state.widgetSeed, 'seed');
+    assert.equal(state.widgetBindingsState, 'unavailable');
+    assert.equal(state.canRemoveWidget(), false);
+    await state.addWidget();
+    assert.equal(publications, 0);
+    unavailable = false;
+    await state.reloadWidget();
+    assert.equal(state.widgetBindingsState, 'ready');
+    assert.equal(state.widget.placed, 0);
+  });
+  await test('Registry failure preserves Generate counts and retry never publishes a card', async () => {
+    let unavailable = true;
+    const state = { projectId: project.id, widgetCards: 2, widgetCardsGeneration: 0, disposed: false,
+      bindFormId: '', hostContext: () => ({}), isSaved() { assert.fail('retry must not save or publish'); } };
+    extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/GeneratePage.ets'), 'utf8'),
+      ['readWidgetCards', 'refreshWidgetCards', 'widgetActionLabel', 'addToHomeScreen'], state, {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { formsFor: () => [] }, console: { error() {} }
+      });
+    await state.refreshWidgetCards();
+    assert.equal(state.widgetCards, 2);
+    assert.equal(state.widgetCardsState, 'unavailable');
+    assert.equal(state.widgetActionLabel(), 'Retry card status');
+    await state.addToHomeScreen(false);
+    assert.equal(state.widgetCards, 2);
+    state.widgetCards = 0;
+    await state.refreshWidgetCards();
+    assert.equal(state.widgetCardsState, 'unavailable');
+    assert.equal(state.widgetActionLabel(), 'Retry card status');
+    unavailable = false;
+    await state.addToHomeScreen(false);
+    assert.equal(state.widgetCardsState, 'ready');
+    assert.equal(state.widgetCards, 0);
+    assert.equal(state.widgetActionLabel(), 'Add to home screen');
+  });
   await test('Widget card runs its project in immersive shortcut mode', async () => {
     const widget = fs.readFileSync(path.join(sourceRoot, 'widget/pages/WidgetCard.ets'), 'utf8');
     const runner = fs.readFileSync(path.join(sourceRoot, 'pages/RunnerPage.ets'), 'utf8');

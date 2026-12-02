@@ -13,6 +13,7 @@ interface SnapshotLane {
   tail: Promise<void>
   pending: Map<number, number[]>
   count: number
+  blocked: boolean
 }
 
 const lanes: Map<string, SnapshotLane> = new Map<string, SnapshotLane>()
@@ -57,19 +58,39 @@ export class WidgetSnapshotStore {
     this.root = el1CacheRoot.replace(/\/+/g, '/').replace(/\/$/, '') || '/'
   }
 
-  private async execute(request: SnapshotRequest): Promise<SnapshotReply | null> {
+  private async execute(request: SnapshotRequest, lane?: SnapshotLane): Promise<SnapshotReply | null> {
+    let timeout: number = -1
     try {
       let completed: () => void = (): void => {}
       let terminal = new Promise<void>((resolve: () => void): void => { completed = resolve })
       let options: SnapshotOptions = { format: 1 }
       let task = new taskpool.Task(snapshotTask, this.root, options, request)
       task.setTransferList([])
-      task.onExecutionSucceeded((): void => { completed() })
-      task.onExecutionFailed((): void => { completed() })
-      let execution = taskpool.execute(task, taskpool.Priority.MEDIUM)
-      let reply: SnapshotReply | null = null
-      try { reply = await execution as SnapshotReply } catch (_error) {}
-      await terminal
+      let finished: boolean = false
+      let finish = (): void => {
+        if (finished) { return }
+        finished = true
+        if (lane !== undefined) {
+          lane.blocked = false
+          let key: string = this.root + '\u0000' + request.appId
+          if (lane.count === 0 && lanes.get(key) === lane) { lanes.delete(key) }
+        }
+        completed()
+      }
+      task.onExecutionSucceeded(finish)
+      task.onExecutionFailed(finish)
+      let execution: Promise<Object>
+      try { execution = taskpool.execute(task, taskpool.Priority.MEDIUM) }
+      catch (error) { finish(); throw error as Error }
+      let result: Promise<SnapshotReply | null> = execution.then(async (value: Object): Promise<SnapshotReply | null> => {
+        await terminal
+        return value as SnapshotReply
+      }, (): null => null)
+      let reply: SnapshotReply | null = await Promise.race([
+        result,
+        new Promise<null>((resolve): void => { timeout = setTimeout((): void => { resolve(null) }, 6000) })
+      ])
+      if (lane !== undefined && !finished) { lane.blocked = true }
       if (reply === null || !record(reply, ['operationId', 'kind', 'status', 'entryJson']) ||
           reply.operationId !== request.operationId || reply.kind !== request.kind) { return null }
       if (request.kind === 'write') {
@@ -78,6 +99,7 @@ export class WidgetSnapshotStore {
       if (reply.status === 'READY') { parseEntry(reply.entryJson as string, request.appId, request.dimension); return reply }
       return reply.entryJson === undefined && ['MISSING', 'CORRUPT', 'FAILED'].indexOf(reply.status) >= 0 ? reply : null
     } catch (_error) { return null }
+    finally { if (timeout >= 0) { clearTimeout(timeout) } }
   }
 
   async read(appId: string, size: number): Promise<WidgetSnapshotEntry | null> {
@@ -106,7 +128,8 @@ export class WidgetSnapshotStore {
       parseEntry(json, appId, size)
       key = this.root + '\u0000' + appId
       let existing = lanes.get(key)
-      lane = existing === undefined ? { tail: Promise.resolve(), pending: new Map<number, number[]>(), count: 0 } : existing
+      lane = existing === undefined ? { tail: Promise.resolve(), pending: new Map<number, number[]>(), count: 0, blocked: false } : existing
+      if (lane.blocked) { return 'FAILED' }
       let revisions = lane.pending.get(size) || []
       if (revisions.some((value: number): boolean => value > revision)) { return 'STALE' }
       revisions.push(revision)
@@ -116,7 +139,8 @@ export class WidgetSnapshotStore {
     } catch (_error) { return 'INVALID' }
     let request: SnapshotRequest = { operationId: operationId, kind: 'write', appId: appId, dimension: size, entryJson: json }
     let pending = lane.tail.then(async (): Promise<WidgetSnapshotWriteResult> => {
-      let reply = await this.execute(request)
+      if (lane.blocked) { return 'FAILED' }
+      let reply = await this.execute(request, lane)
       return reply !== null && (reply.status === 'WRITTEN' || reply.status === 'STALE') ? reply.status : 'FAILED'
     })
     lane.tail = pending.then((): void => {}, (): void => {})
@@ -125,7 +149,7 @@ export class WidgetSnapshotStore {
       let revisions = lane.pending.get(size) as number[]
       revisions.splice(revisions.indexOf(revision), 1)
       if (revisions.length === 0) { lane.pending.delete(size) }
-      if (--lane.count === 0) { lanes.delete(key) }
+      if (--lane.count === 0 && !lane.blocked) { lanes.delete(key) }
     }
   }
 }

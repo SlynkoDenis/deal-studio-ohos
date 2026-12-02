@@ -22,6 +22,8 @@ let cryptoFailure
 let cryptoCalls = []
 let poolAdapter
 let workerDepth = 0
+const snapshotTimers = new Map()
+let nextTimer = 0
 
 class PoolAdapter {
   constructor() {
@@ -103,7 +105,7 @@ class PoolAdapter {
       entry.finished = true
       this.events.push('finish:' + entry.args[2].operationId)
       const terminal = succeeded ? entry.task.succeeded : entry.task.failed
-      if (terminal) terminal()
+      if (terminal && !entry.task.plan.noTerminal) terminal()
     }
   }
 }
@@ -323,7 +325,9 @@ function load(file) {
     if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name + '.ets'))
     throw Error('Forbidden dependency: ' + name)
   }
-  new Function('require', 'module', 'exports', compiled.outputText)(importer, module, module.exports)
+  new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', compiled.outputText)(importer, module, module.exports,
+    (fn, ms) => { assert.equal(ms, 6000); const id = ++nextTimer; snapshotTimers.set(id, fn); return id },
+    id => snapshotTimers.delete(id))
   return module.exports
 }
 function createWorkerFixture(stateRoot, observe = () => {}, fault = () => '') {
@@ -1578,7 +1582,9 @@ async function asyncTest(name, run) {
     assert(active.rules.every(rule => rule.remaining === 0 || (rule.remaining === Infinity && rule.hits > 0)))
     assert.equal(cryptoFailure, null)
     assert(!imports.some(name => /VM|Interpreter|Actor/.test(name)))
+    assert.equal(snapshotTimers.size, 0)
   } catch (issue) { error = issue }
+  snapshotTimers.clear()
   poolAdapter = null
   if (error) {
     failures.push({ name, error })
@@ -2565,7 +2571,8 @@ async function checkTaskPool() {
     const store = cacheStore()
     poolAdapter.plans.push({ hold: true })
     const frame = cacheFrame()
-    frame.actions = [{ kind: 'fixed', handler: 'tap', value: 2 }]
+    const surface = { kind: 'surface', handler: 'pointer', width: 100, height: 80 }
+    frame.actions = [{ kind: 'fixed', handler: 'tap', value: 2 }, surface]
     const saving = store.writeAfterDelivery(APP, frame, 1)
     frame.sourceVersion.revision = 99
     frame.nodes[0].text = 'changed'
@@ -2577,6 +2584,7 @@ async function checkTaskPool() {
     assert.equal(first.sourceVersion.revision, 7)
     assert.equal(first.frame.nodes[0].text, 'cached')
     assert.equal(first.frame.actions[0].value, 2)
+    assert.deepEqual(first.frame.actions[1], surface)
     first.sourceVersion.revision = 111
     first.frame.nodes[0].text = 'alias'
     const second = await store.read(APP, 2)
@@ -2588,6 +2596,7 @@ async function checkTaskPool() {
     assert.deepEqual(Object.getOwnPropertyNames(WidgetSnapshotReader.prototype).sort(), ['constructor', 'read'])
     assert.equal(reader.writeAfterDelivery, undefined)
     const read = formRead(reader)
+    assert.deepEqual(read.frame.actions[1], surface)
     assert.notEqual(read.sourceVersion, read.frame.sourceVersion)
     read.frame.actions[0].value = 123
     assert.equal(formRead(reader).frame.actions[0].value, 2)
@@ -2596,7 +2605,7 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
-  await asyncTest('cache / partial IO atomically publishes complete bytes with exclusive unique temp', async () => {
+  await asyncTest('cache / partial IO atomically publishes complete bytes with unique temp', async () => {
     const store = cacheStore()
     active.maxWrite = 17
     active.maxRead = 11
@@ -2606,10 +2615,9 @@ async function checkTaskPool() {
     assert.equal(opens.length, 2)
     assert.notEqual(opens[0].path, opens[1].path)
     for (const event of opens) {
-      assert(event.flags & EXCL)
-      assert(event.flags & modes.NOFOLLOW)
-      assert.equal(event.mode, 0o600)
-      assert.equal(event.legacy, true)
+      assert.equal(event.flags, modes.CREATE | modes.WRITE_ONLY | modes.NOFOLLOW)
+      assert.equal(event.mode, undefined)
+      assert.equal(event.legacy, false)
     }
     assert.equal(active.trace.filter(event => event.op === 'rename').length, 2)
     cacheOnly()
@@ -2690,12 +2698,12 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
-  await asyncTest('cache / temp collision neither truncates nor unlinks foreign temp', async () => {
+  await asyncTest('cache / temp symlink is neither followed nor unlinked', async () => {
     const store = cacheStore()
     const oldUuid = util.generateRandomUUID
     util.generateRandomUUID = () => 'collision'
     const foreign = cacheFile() + '.collision.tmp'
-    active.put(foreign, 'foreign')
+    active.put(foreign, 'foreign', 'symlink')
     try {
       assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'FAILED')
       assert.equal(active.text(foreign), 'foreign')
@@ -2717,7 +2725,12 @@ async function checkTaskPool() {
       frame => { frame.projectId = 'wrong' }, frame => { frame.dimension = 5 }, frame => { frame.nodes[0].kind = 'web' },
       frame => { frame.nodes[0].text = 'x'.repeat(257) }, frame => { frame.nodes[0].size = Infinity },
       frame => { frame.nodes[0].children = [null] }, frame => { frame.actions = [{ kind: 'fixed', handler: 'x', value: NaN }] },
-      frame => { frame.actions = [{ kind: 'surface', handler: 'x', down: 'down', up: 'up', width: -1, height: 2 }] }]) {
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: -1, height: 2 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 0 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: Infinity, height: 2 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: NaN }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 2, down: 'down' }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 2, up: 'up' }] }]) {
       const frame = cacheFrame(); change(frame); invalid.push(frame)
     }
     for (const frame of invalid) assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'INVALID')
@@ -2795,17 +2808,46 @@ async function checkTaskPool() {
       const next = store.writeAfterDelivery(APP, cacheFrame(8), 1)
       await tick()
       if (mode === 'rejectLate') {
-        assert.equal(settled, false)
+        assert.equal(settled, true)
+        assert.equal(await next, 'FAILED')
+        assert.equal(await new WidgetSnapshotStore(CACHE_ROOT + '/').writeAfterDelivery(APP, cacheFrame(9, 4), 1), 'FAILED')
         assert.equal(poolAdapter.executions.length, 1)
         poolAdapter.finish(poolAdapter.executions[0])
       }
       assert.equal(await first, 'FAILED')
-      assert.equal(await next, 'WRITTEN')
+      assert.equal(await (mode === 'rejectLate' ? store.writeAfterDelivery(APP, cacheFrame(8), 1) : next), 'WRITTEN')
       assert.equal(cached().sourceVersion.revision, 8)
       const lane = pool()
       assert.equal((await lane.commit(request({ pre: { appId: APP, vmGeneration: 1, baseRevision: 0 } }))).result.status, 'COMMITTED')
       await lane.close()
       noTemps()
+    })
+  }
+
+  for (const noTerminal of [false, true]) {
+    await asyncTest('cache / timeout bounds caller without releasing uncertain worker, missing terminal=' + noTerminal, async () => {
+      const store = cacheStore()
+      poolAdapter.plans.push(noTerminal ? { noTerminal: true } : { hold: true })
+      let settled = false
+      const first = store.writeAfterDelivery(APP, cacheFrame(), 1).then(value => { settled = true; return value })
+      const queued = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+      await tick()
+      assert.equal(settled, false)
+      assert.equal(snapshotTimers.size, 1)
+      for (const fire of [...snapshotTimers.values()]) fire()
+      await tick()
+      assert.equal(settled, true)
+      assert.equal(await first, 'FAILED')
+      assert.equal(await queued, 'FAILED')
+      assert.equal(await new WidgetSnapshotStore(CACHE_ROOT + '/').writeAfterDelivery(APP, cacheFrame(9, 4), 1), 'FAILED')
+      assert.equal(poolAdapter.executions.length, 1)
+      assert.equal(await store.writeAfterDelivery('other/app', cacheFrame(1, 2, 'other/app'), 1), 'WRITTEN')
+      const entry = poolAdapter.executions[0]
+      if (noTerminal) entry.task.succeeded()
+      else poolAdapter.finish(entry)
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'WRITTEN')
+      assert.equal(cached().sourceVersion.revision, 8)
+      cacheOnly()
     })
   }
 

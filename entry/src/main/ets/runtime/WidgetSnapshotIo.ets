@@ -1,5 +1,4 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
-import fileIo from '@ohos.fileio'
 import { util } from '@kit.ArkTS'
 import { LiveFrame, CardNode, WidgetSourceVersion, WidgetActionDescriptor, cardFrameBytes } from '../widget/CardModel'
 
@@ -34,7 +33,6 @@ export interface SnapshotOptions {
 
 const SNAPSHOT_MAX_BYTES: number = 24576
 const FRAME_MAX_BYTES: number = 8000
-const SNAPSHOT_EXCL: number = 0o200
 
 function record(value: Object, keys: string[]): boolean {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -77,15 +75,14 @@ function sameSource(a: WidgetSourceVersion, b: WidgetSourceVersion): boolean {
 }
 
 function action(value: WidgetActionDescriptor): boolean {
-  if (!record(value, ['kind', 'handler', 'value', 'down', 'up', 'width', 'height'])) { return false }
+  if (!record(value, ['kind', 'handler', 'value', 'width', 'height'])) { return false }
   if (value.kind === 'TOUCH_ACTION') { return record(value, ['kind']) }
   if (!text(value.handler) || value.handler.length === 0) { return false }
   if (value.kind === 'fixed') {
     return record(value, ['kind', 'handler', 'value']) && typeof value.value === 'number' && Number.isFinite(value.value)
   }
   if (value.kind === 'switch') { return record(value, ['kind', 'handler']) }
-  return value.kind === 'surface' && record(value, ['kind', 'handler', 'down', 'up', 'width', 'height']) &&
-    text(value.down) && value.down.length > 0 && text(value.up) && value.up.length > 0 &&
+  return value.kind === 'surface' && record(value, ['kind', 'handler', 'width', 'height']) &&
     typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0 &&
     typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0
 }
@@ -218,7 +215,7 @@ function writeEntry(root: string, request: SnapshotRequest): SnapshotReply {
     }
     let bytes = encode(request.entryJson as string)
     temp = path + '.' + util.generateRandomUUID() + '.tmp'
-    fd = fileIo.openSync(temp, fs.OpenMode.CREATE | SNAPSHOT_EXCL | fs.OpenMode.WRITE_ONLY | fs.OpenMode.NOFOLLOW, 0o600)
+    fd = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.NOFOLLOW).fd
     owned = true
     let offset = 0
     while (offset < bytes.byteLength) {
@@ -227,14 +224,14 @@ function writeEntry(root: string, request: SnapshotRequest): SnapshotReply {
       if (!Number.isInteger(count) || count <= 0 || count > chunk.byteLength) { throw new Error('cache-write-count') }
       offset += count
     }
-    fileIo.closeSync(fd)
+    fs.closeSync(fd)
     fd = null
     fs.renameSync(temp, path)
     owned = false
     reply.status = 'WRITTEN'
   } catch (_error) { reply.status = 'FAILED' }
   finally {
-    if (fd !== null) { try { fileIo.closeSync(fd) } catch (_error) {} }
+    if (fd !== null) { try { fs.closeSync(fd) } catch (_error) {} }
     if (owned) { try { fs.unlinkSync(temp) } catch (_error) {} }
   }
   return reply

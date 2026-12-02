@@ -3,7 +3,7 @@ import { versionCountText } from '../vera/ProjectText'
 import { SymbolGlyphModifier } from '@kit.ArkUI'
 import { projectIconResource } from '../vera/ProjectIcons'
 import { app, DangerButton } from '../components/AppStyle'
-import { ProjectRow, RowSource, loadProjectRows, confirmDeleteProject, tileTint } from '../components/ProjectRows'
+import { ProjectRow, RowSource, reloadProjectRows, confirmDeleteProject, tileTint } from '../components/ProjectRows'
 import { AppRouteParams } from '../vera/AppNavigation'
 import { settingsMenuItem } from '../components/SettingsEntry'
 
@@ -14,7 +14,10 @@ export struct AppsPage {
   @Consume('navPathStack') pathStack: NavPathStack
 
   @State projects: ProjectRow[] = []
+  @State rowsUnavailable: boolean = false
+  @State cardsUnavailable: boolean = false
   private source: RowSource = new RowSource()
+  private reloadGeneration: number = 0
 
   aboutToAppear(): void {
     let context = this.getUIContext().getHostContext()
@@ -27,14 +30,32 @@ export struct AppsPage {
     this.reload()
   }
 
-  private reload(): void {
-    this.projects = loadProjectRows()
-    this.source.replace(this.projects)
+  aboutToDisappear(): void {
+    this.reloadGeneration++
+  }
+
+  private async reload(): Promise<void> {
+    const generation: number = ++this.reloadGeneration
+    await reloadProjectRows((): boolean => generation === this.reloadGeneration,
+      (rows: ProjectRow[] | null, rowsUnavailable: boolean, cardsUnavailable: boolean): void => {
+        this.rowsUnavailable = rowsUnavailable
+        this.cardsUnavailable = cardsUnavailable
+        if (rows !== null) {
+          this.projects = rows
+          this.source.replace(rows)
+        }
+      })
   }
 
   build() {
     NavDestination() {
       List({ space: 12 }) {
+        if (this.rowsUnavailable || this.cardsUnavailable) {
+          ListItem() {
+            Text(this.rowsUnavailable ? 'Projects unavailable. Tap to retry.' : 'Card status unavailable. Tap to retry.').fontSize(13).fontColor(app.inkMuted)
+              .onClick(() => { this.reload() })
+          }
+        }
         LazyForEach(this.source, (row: ProjectRow) => {
           ListItem() {
             this.projectRow(row)
@@ -46,7 +67,7 @@ export struct AppsPage {
           })
         // Keyed by what a row shows, so a rename, a new picture or a saved version redraws it.
         }, (row: ProjectRow) => row.project.id + '|' + row.project.name + '|' + row.project.icon + '|' +
-          row.summary.versions.toString() + '|' + row.summary.updatedAt.toString() + '|' + row.cards.toString())
+          row.summary.versions.toString() + '|' + row.summary.updatedAt.toString() + '|' + (row.cards === null ? 'unknown' : row.cards.toString()))
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 16 })
@@ -76,7 +97,7 @@ export struct AppsPage {
           Row({ space: 6 }) {
             Text(versionCountText(row.summary.versions) + ' · ' + new Date(row.summary.updatedAt).toLocaleDateString())
               .fontSize(12).fontColor(app.inkMuted)
-            if (row.cards > 0) {
+            if (row.cards !== null && row.cards > 0) {
               // The app has a card on the home screen.
               SymbolGlyph($r('sys.symbol.square_grid_2x2')).fontSize(12).fontColor([app.primaryInk])
               Text('Widget').fontSize(12).fontColor(app.primaryInk)

@@ -1,16 +1,23 @@
-import { FormExtensionAbility, formBindingData, formProvider } from '@kit.FormKit'
+import { FormExtensionAbility, formBindingData, formProvider, formInfo } from '@kit.FormKit'
 import { Want } from '@kit.AbilityKit'
 import { store } from '../vera/ProjectStore'
 import { buildFormBinding, refreshProjectCards } from '../vera/FormUpdater'
 import { formBindings, refreshLedger } from '../vera/FormBindings'
 import { liveBinding, liveFormTap, liveFormRefresh, LiveRefresh } from '../vera/LiveFormService'
 import { StateLifecycleDiag } from '../runtime/trace/StageTrace'
+import { FormBindingReceiver } from '../vera/FormBindingReceiver'
+import { bindForm, unbindForm, setFormDimension } from '../vera/FormBindingWriter'
+import { validFormId, validFormProject, validFormDimension } from '../vera/FormBindingIo'
 
 export default class VeraFormAbility extends FormExtensionAbility {
+  private bindingReceiver: FormBindingReceiver = new FormBindingReceiver()
   private init(): void {
     store.init(this.context.filesDir)
-    formBindings.init(this.context.filesDir)
+    formBindings.initForm(this.context)
     refreshLedger.init(this.context.filesDir)
+    this.bindingReceiver.start(this.context, async (formId: string): Promise<void> => {
+      await formProvider.updateForm(formId, liveBinding(formBindings.projectFor(formId), formId))
+    }).catch((): void => { console.warn('VERA-FORM binding subscriber unavailable') })
   }
 
   onAddForm(want: Want): formBindingData.FormBindingData {
@@ -18,15 +25,17 @@ export default class VeraFormAbility extends FormExtensionAbility {
     this.init()
     let params = want.parameters as Record<string, Object>
     if (params !== null && params !== undefined && params['ohos.extra.param.key.form_name'] === 'live') {
-      let id = params['ohos.extra.param.key.form_identity']
+      let id: Object = params['ohos.extra.param.key.form_identity']
+      if (typeof id === 'string' && validFormId(id)) { this.bindingReceiver.added(id) }
       // The size the card is added at (FormDimension: 2 is 2x2, 3 is 2x4, 4 is 4x4): the widget is fitted to it.
-      let dimension = params['ohos.extra.param.key.form_dimension']
-      if (typeof id === 'string' && typeof dimension === 'number') { formBindings.setDimension(id, dimension) }
+      let dimension: Object = params['ohos.extra.param.key.form_dimension']
       // requestPublishForm passes the project; a card placed in the system widget manager takes the one Add widget offered.
-      let passed = params['projectId']
-      let projectId = typeof passed === 'string' && passed.length > 0 ? passed : formBindings.takeOffer()
-      if (typeof id === 'string' && typeof projectId === 'string' && store.getProject(projectId) !== null) {
-        formBindings.bind(id, projectId)
+      let passed: Object = params['projectId']
+      let projectId: string = typeof passed === 'string' && passed.length > 0 ? passed : formBindings.takeOffer()
+      if (typeof id === 'string' && validFormId(id) && validFormProject(projectId) &&
+          store.getProject(projectId) !== null) {
+        bindForm(this.context, id, projectId,
+          typeof dimension === 'number' && validFormDimension(dimension) ? dimension : 2)
       }
       return liveBinding(typeof id === 'string' ? formBindings.projectFor(id) : '', typeof id === 'string' ? id : '')
     }
@@ -57,8 +66,21 @@ export default class VeraFormAbility extends FormExtensionAbility {
 
   onRemoveForm(formId: string): void {
     StateLifecycleDiag.emit('FORM', 'FORM_REMOVE')
+    this.bindingReceiver.removed(formId)
     this.init()
-    formBindings.unbind(formId)
+    unbindForm(this.context, formId)
+  }
+
+  onStop(): void { this.bindingReceiver.stop() }
+
+  onSizeChanged(formId: string, dimension: formInfo.FormDimension, _rect: formInfo.Rect): void {
+    this.bindingReceiver.resized(formId)
+    this.init()
+    if (!validFormDimension(dimension)) {
+      console.warn('VERA_FORM unsupported form dimension: ' + dimension)
+      return
+    }
+    if (formBindings.projectFor(formId).length > 0) { setFormDimension(this.context, formId, dimension) }
   }
 
   async onFormEvent(formId: string, message: string): Promise<void> {

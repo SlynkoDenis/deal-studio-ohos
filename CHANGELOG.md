@@ -1,10 +1,10 @@
 # Changelog
 
-## Widget Snapshot Pipeline: Stage 1C — Steps 0 and 1, partial Step 2
+## Widget Snapshot Pipeline: Stage 1C — Steps 0/1, partial Step 2, Step 3.1
 
 ### Status and sequencing
 
-- Stage 1B handoff is administratively accepted, not empirically passed. Steps 0/2 remain partial; Steps 2.1/2.2 retain inactive foundations and Main/Form retain compatibility rendering. Production Main push, actions, binding writer, cache and new fallback are not activated; permissions/signing remain unchanged.
+- Stage 1B handoff is administratively accepted, not empirically passed. Steps 0/2 remain partial; Steps 2.1/2.2 retain inactive foundations and Main/Form retain compatibility rendering. Step 3.1 binding ownership is implemented locally, pending review/device verification. Strict Main push (3.2/3.3), actions, cache and new fallback remain inactive; permissions/signing are unchanged.
 - User deferred S1C-P1 and Step 2.3 implementation/acceptance on 2026-12-01, selecting `formRenderBudgetMs = 2000` as inactive policy, not a measured guarantee, and releasing only that Step 2 → 3 dependency. P1 lifecycle/overrun/interrupted-write, BFU/EL2 and full S1C-AC-01 obligations remain. S1C-P2 is OPEN and gates Step 4: authenticated action delivery/identity, duplicates/identifiers/order, cold start, denial and background commit/delivery/cache/effect budgets remain unverified.
 - S1C-P3 CLOSED by user-scoped acceptance on 2026-12-02: maxima, sustained rate/payload boundaries and larger installed cards are waived (accepted 2×2 equivalence), not empirically passed. This releases the Step 3 prerequisite only, not production integration or full Stage 1C acceptance. Serialized/coalesced provider updates are conservative policy, not guaranteed throughput.
 
@@ -13,6 +13,12 @@
 - [Digest](entry/src/main/ets/runtime/WidgetFrameDigest.ets): synchronous `sha256:` over exact canonical UTF-8 payload, distinct from preview/StateManager digests and Format 2 `payloadHash`; LEGACY retains revision `0`/empty digest. [Builder](entry/src/main/ets/runtime/WidgetFrameBuilder.ets): resolved immutable program identity plus committed encoded state/metadata; pure journaled widget/draw execution, no ambient time, initialization or effects; aggregate 100000 steps/default 100 ms. Shared projector preserves compatibility; strict limits are 40 nodes, depth 4, text 256 and 8000 UTF-8 bytes including metadata/actions, versus compatibility’s 8000 characters. UI slice/yield policy remains provisional at 8 ms pending Step 3 measurements.
 - [Snapshot store/reader](entry/src/main/ets/runtime/WidgetSnapshotStore.ets) and [I/O](entry/src/main/ets/runtime/WidgetSnapshotIo.ets): EL1 `(appId, dimension)` cache, Main sole writer/Form read-only; positive successful delivery required, per-app FIFO, stale-revision rejection, atomic rename without fsync, 24576-byte file cap independent of strict frame cap. Invalid/failed writes preserve the previous entry; cache failure is isolated from AppState/delivery.
 - [WidgetStateReader](entry/src/main/ets/runtime/WidgetStateReader.ets) uses an independent Task Pool task for MAIN-only `StateIo.readCommittedReadOnly`, outside the actor queue: owned readonly results, no lock, recovery, publication or writes; malformed/miscorrelated replies fail closed. Stage 1B ownership is unchanged.
+
+### Step 3.1 — asynchronous binding ownership
+
+- Main reads both registries through Task Pool with independent stat tokens, nanosecond-change detection where supported and rereads otherwise. Missing files are empty; failed refresh preserves the last good view and blocks freshness-dependent operations. Removed-card pruning is memory-only; UI counts and compatibility publication now await fresh bindings.
+- Form alone persists BIND/rebind, UNBIND (including dimension removal) and bound-only SET_DIMENSION. Main uses correlated request/ACK, bounded wake/retries and native publisher-restricted subscriptions, never optimistic registry writes. APPLIED follows per-file atomic write/fsync/readback and Main reload; duplicate requests are idempotent and removal/resize generations fence stale lookups. REJECTED/timeout means unconfirmed, not cross-file rollback. Main-owned offers remain separate.
+- Clean unsigned ArkTS/HAP build passed before host checks: live Form/widget, project deletion (167), state I/O (547/0), state-carry ownership, Gfx, immutable golden (54), smoke and caller snapshots (58/0). Extended existing tests only; corrected the caller fixture's missing pre-existing selector mock. JavaScript syntax/whitespace checks passed. No device operations or deployment: native sender filtering, cold wake, real persistence failures and lifecycle integration remain unverified. Stop here for review; no Steps 3.2/3.3.
 
 ### P1 bounded device evidence — 2026-12-01
 

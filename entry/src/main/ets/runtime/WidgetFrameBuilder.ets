@@ -1,5 +1,5 @@
-import { VirtualMachine, deserializeVbc2, encodeRuntimeValue, decodeRuntimeValue, RuntimeValue,
-  VeraNumberValue, RuntimeTrap } from '../vera/VeraInterpreter'
+import { VirtualMachine, deserializeVbc2, decodeRuntimeValue, RuntimeValue,
+  VeraNumberValue, RuntimeTrap, BytecodeModule } from '../vera/VeraInterpreter'
 import { UiHostEnvironment, VeraUiNode, decodeVeraUi, formatVeraNumber } from '../vera/VeraUi'
 import { CATALOG } from '../vera/VeraUiCatalog'
 import { resolveTheme, pathFill, toneInk, toneEdge, toneFill, buttonFill, buttonInk, textWeight, textInk } from '../vera/VeraTheme'
@@ -22,17 +22,64 @@ export interface WidgetFrameProgram {
   vbc2: string
 }
 
-export interface WidgetFrameMetadata {
+export interface WidgetStatePreparationMetadata {
   vmGeneration: number
   revision: number
   stamp: string
+  stateDigest?: string
+}
+
+export interface WidgetFrameMetadata extends WidgetStatePreparationMetadata {
   stateDigest: string
+}
+
+export interface PreparedWidgetFrame {
+  readonly encodedState: string
+  readonly stateDigest: string
+}
+
+interface PreparedWidgetFrameData {
+  encodedState: string
+  raw: Object
+  program: WidgetFrameProgram
+  module: BytecodeModule
+  hasSize: boolean
+  tokenDigest: string
+  metadata: WidgetFrameMetadata
+}
+
+const preparedWidgetFrames: WeakMap<PreparedWidgetFrame, PreparedWidgetFrameData> = new WeakMap<PreparedWidgetFrame, PreparedWidgetFrameData>()
+
+class PreparedWidgetFrameHandle implements PreparedWidgetFrame {
+  get encodedState(): string { return preparedWidgetFrames.get(this)!.encodedState }
+  get stateDigest(): string { return preparedWidgetFrames.get(this)!.metadata.stateDigest }
+}
+
+export interface WidgetFrameBudget {
+  readonly deadlineMs: number
+}
+
+interface WidgetFrameBudgetData {
+  deadlineMs: number
+  clock: () => number
+}
+
+const widgetFrameBudgets: WeakMap<WidgetFrameBudget, WidgetFrameBudgetData> = new WeakMap<WidgetFrameBudget, WidgetFrameBudgetData>()
+
+class WidgetFrameBudgetHandle implements WidgetFrameBudget {
+  get deadlineMs(): number { return widgetFrameBudgets.get(this)!.deadlineMs }
+}
+
+export interface WidgetFrameBudgetOptions {
+  deadlineMs: number
+  now?: () => number
 }
 
 export interface WidgetFrameLimits {
   maxSteps?: number
   deadlineMs?: number
   now?: () => number
+  budget?: WidgetFrameBudget
 }
 
 export type WidgetFrameResult = 'CARD_LIMIT' | 'OVERRUN' | 'INVALID_STATE' | 'RENDER_ERROR'
@@ -67,6 +114,8 @@ export interface WidgetFrameProjectionOptions {
   strict?: boolean
   checkBudget?: () => void
   checkSize?: (frame: LiveFrame) => void
+  stateStamp?: string
+  tokenDigest?: string
 }
 
 export const LIVE_MAX_DEPTH: number = 4
@@ -784,7 +833,7 @@ export function projectWidgetFrame(program: WidgetFrameProgram, dimension: numbe
   frame.veil = veilShare(frame)
   // Rejects taps from an older frame or state. A digest, not the state itself: the token is in the card's data, which has
   // a size budget, and in every key of its layout, so it must not grow with the app's data.
-  frame.token = program.versionId + ':' + veraStateStamp(program.vbc2) + ':' + stateDigest(adapter.encodedState())
+  frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigest(adapter.encodedState()) : options.tokenDigest)
   frame.live = true
   check()
   options.checkSize?.(frame)
@@ -812,7 +861,7 @@ function frameActions(nodes: CardNode[]): WidgetActionDescriptor[] {
           add({ kind: 'switch', handler: node.action })
         }
         if (node.kind === 'surface' && node.pointer.length > 0) {
-          add({ kind: 'surface', handler: node.pointer, down: 'down', up: 'up', width: node.w, height: node.h })
+          add({ kind: 'surface', handler: node.pointer, width: node.w, height: node.h })
         }
         if ((node.kind === 'layers' && node.links !== undefined && node.links.length > 0) ||
             (node.kind === 'motion' && node.links === undefined && pictured(node.children))) {
@@ -865,56 +914,72 @@ export function placeholderFrame(dimension: number, versionId: string): LiveFram
   return frame
 }
 
-export function buildWidgetFrame(program: WidgetFrameProgram, encodedState: string, metadata: WidgetFrameMetadata,
-    dimension: number, limits: WidgetFrameLimits = {}): LiveFrame {
+function widgetFrameClock(limits: WidgetFrameLimits): () => number {
+  let deadlineMs = limits.deadlineMs === undefined ? 100 : limits.deadlineMs
+  let shared = limits.budget === undefined ? undefined : widgetFrameBudgets.get(limits.budget)
+  if (limits.budget !== undefined && (shared === undefined || limits.now !== undefined)) {
+    throw new WidgetFrameError('OVERRUN')
+  }
+  let now = shared === undefined ? (limits.now === undefined ? (): number => Date.now() : limits.now) : shared.clock
+  if (!Number.isFinite(deadlineMs) || deadlineMs < 0 || typeof now !== 'function') {
+    throw new WidgetFrameError('OVERRUN')
+  }
+  let started = -1
+  let last = -1
+  return (): number => {
+    let current: number
+    try { current = now() } catch (_error) { throw new WidgetFrameError('OVERRUN') }
+    if (!Number.isFinite(current) || current < 0 || current < last) { throw new WidgetFrameError('OVERRUN') }
+    if (started < 0) { started = current }
+    last = current
+    if (current - started >= deadlineMs) { throw new WidgetFrameError('OVERRUN') }
+    return current
+  }
+}
+
+export function createWidgetFrameBudget(options: WidgetFrameBudgetOptions): WidgetFrameBudget {
+  let clock = widgetFrameClock({ deadlineMs: options.deadlineMs, now: options.now })
+  clock()
+  let budget: WidgetFrameBudget = new WidgetFrameBudgetHandle()
+  widgetFrameBudgets.set(budget, { deadlineMs: options.deadlineMs, clock: clock })
+  return budget
+}
+
+export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: string, metadata: WidgetStatePreparationMetadata,
+    limits: WidgetFrameLimits = {}): PreparedWidgetFrame {
   try {
-    let maxSteps = limits.maxSteps === undefined ? LIVE_MAX_STEPS : limits.maxSteps
-    let deadlineMs = limits.deadlineMs === undefined ? 100 : limits.deadlineMs
-    let now = limits.now === undefined ? (): number => Date.now() : limits.now
-    if (!Number.isSafeInteger(maxSteps) || maxSteps < 0 || !Number.isFinite(deadlineMs) || deadlineMs < 0 || typeof now !== 'function') {
-      throw new WidgetFrameError('OVERRUN')
-    }
-    let started = -1
-    let last = -1
-    let clock = (): number => {
-      let current: number
-      try { current = now() } catch (_error) { throw new WidgetFrameError('OVERRUN') }
-      if (!Number.isFinite(current) || current < 0 || current < last) { throw new WidgetFrameError('OVERRUN') }
-      if (started < 0) { started = current }
-      last = current
-      if (current - started >= deadlineMs) { throw new WidgetFrameError('OVERRUN') }
-      return current
-    }
+    let clock = widgetFrameClock(limits)
     let check = (): void => { clock() }
     check()
     let source: WidgetFrameProgram = { appId: program.appId, projectId: program.projectId, versionId: program.versionId,
       title: program.title, icon: program.icon, vbc2: program.vbc2 }
-    let snapshot: WidgetFrameMetadata = { vmGeneration: metadata.vmGeneration, revision: metadata.revision,
+    let snapshot: WidgetStatePreparationMetadata = { vmGeneration: metadata.vmGeneration, revision: metadata.revision,
       stamp: metadata.stamp, stateDigest: metadata.stateDigest }
     for (let part of [source.projectId, source.versionId]) {
       if (typeof part !== 'string' || part.length === 0 || part === '.' || part === '..' || /[\/\\\u0000-\u001f]/.test(part)) {
         throw new WidgetFrameError('INVALID_STATE')
       }
     }
-    if (source.appId !== source.projectId + '/' + source.versionId ||
+    if (typeof encodedState !== 'string' || encodedState.length === 0 ||
+        typeof source.vbc2 !== 'string' || source.appId !== source.projectId + '/' + source.versionId ||
         !Number.isSafeInteger(snapshot.vmGeneration) || snapshot.vmGeneration < 0 ||
         !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0 ||
-        snapshot.stamp !== veraStateStamp(source.vbc2) || typeof snapshot.stateDigest !== 'string' ||
-        (snapshot.stateDigest.length === 0 && snapshot.revision !== 0)) {
+        typeof snapshot.stamp !== 'string' || snapshot.stamp.length === 0 ||
+        (snapshot.stateDigest !== undefined && typeof snapshot.stateDigest !== 'string') ||
+        (snapshot.stateDigest === '' && snapshot.revision !== 0) || snapshot.stamp !== veraStateStamp(source.vbc2)) {
       throw new WidgetFrameError('INVALID_STATE')
     }
-    if (encodedState.length === 0) { throw new WidgetFrameError('INVALID_STATE') }
-    let state: RuntimeValue
+    let raw: Object
     try {
-      let raw = JSON.parse(encodedState) as Object
+      raw = JSON.parse(encodedState) as Object
       validateSavedValue(raw, check)
-      state = decodeRuntimeValue(raw)
     } catch (error) {
       if (error instanceof WidgetFrameError) { throw error }
       throw new WidgetFrameError('INVALID_STATE')
     }
     check()
-    if (snapshot.stateDigest.length > 0 && snapshot.stateDigest !== stateDigestOf(encodedState)) {
+    let digest = snapshot.stateDigest === '' ? '' : stateDigestOf(encodedState)
+    if (snapshot.stateDigest !== undefined && snapshot.stateDigest !== digest) {
       throw new WidgetFrameError('INVALID_STATE')
     }
     check()
@@ -922,6 +987,43 @@ export function buildWidgetFrame(program: WidgetFrameProgram, encodedState: stri
     check()
     let widget = module.functions.find((fn): boolean => fn.name === 'widget')
     if (widget === undefined) { cardLimit('widget entry required') }
+    let tokenDigest = stateDigest(JSON.stringify(raw))
+    check()
+    let prepared: PreparedWidgetFrame = new PreparedWidgetFrameHandle()
+    preparedWidgetFrames.set(prepared, { encodedState: encodedState, raw: raw, program: source, module: module,
+      hasSize: widget.parameterCount === 2, tokenDigest: tokenDigest, metadata: { vmGeneration: snapshot.vmGeneration,
+        revision: snapshot.revision, stamp: snapshot.stamp, stateDigest: digest } })
+    check()
+    return prepared
+  } catch (error) {
+    throw error instanceof WidgetFrameError ? error : new WidgetFrameError('RENDER_ERROR')
+  }
+}
+
+export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: number,
+    limits: WidgetFrameLimits = {}): LiveFrame {
+  try {
+    let maxSteps = limits.maxSteps === undefined ? LIVE_MAX_STEPS : limits.maxSteps
+    let deadlineMs = limits.deadlineMs === undefined ? 100 : limits.deadlineMs
+    if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) { throw new WidgetFrameError('OVERRUN') }
+    let clock = widgetFrameClock(limits)
+    let check = (): void => { clock() }
+    check()
+    let saved = preparedWidgetFrames.get(prepared)
+    if (saved === undefined) { throw new WidgetFrameError('INVALID_STATE') }
+    let source = saved.program
+    let encodedState = saved.encodedState
+    let snapshot = saved.metadata
+    let state: RuntimeValue
+    try {
+      let raw = saved.raw
+      state = decodeRuntimeValue(raw)
+    } catch (error) {
+      if (error instanceof WidgetFrameError) { throw error }
+      throw new WidgetFrameError('INVALID_STATE')
+    }
+    check()
+    let module = saved.module
     let host = new WidgetFrameHost()
     host.effectsAllowed = false
     let steps = 0
@@ -943,9 +1045,9 @@ export function buildWidgetFrame(program: WidgetFrameProgram, encodedState: stri
         throw error as Error
       }
     }
-    let frame = projectWidgetFrame(source, dimension, { hasWidget: true, hasSize: widget.parameterCount === 2,
-      state: state, execute: execute, encodedState: (): string => JSON.stringify(encodeRuntimeValue(state)) },
-      { maxNodes: 40, strict: true, checkBudget: check })
+    let frame = projectWidgetFrame(source, dimension, { hasWidget: true, hasSize: saved.hasSize,
+      state: state, execute: execute, encodedState: (): string => encodedState },
+      { maxNodes: 40, strict: true, checkBudget: check, stateStamp: snapshot.stamp, tokenDigest: saved.tokenDigest })
     frame.sourceVersion = { vmGeneration: snapshot.vmGeneration, revision: snapshot.revision,
       versionId: source.versionId, stamp: snapshot.stamp, stateDigest: snapshot.stateDigest }
     frame.actions = frameActions(frame.nodes)

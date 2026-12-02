@@ -1,9 +1,17 @@
+import { common } from '@kit.AbilityKit'
 import { formBindingData, formProvider } from '@kit.FormKit'
 import { store, STATE_MAX_BYTES } from './ProjectStore'
 import { LiveFrame, WidgetSession, compactFrame } from './VeraLiveWidget'
 import { veraStateStamp } from './VeraStateStamp'
-import { formBindings } from './FormBindings'
+import { formBindings, refreshFormBindings } from './FormBindings'
 import { liveBinding } from './LiveFormService'
+import { AbilityContext } from './VeraPermissions'
+
+async function refreshMainBindings(): Promise<void> {
+  let context: common.UIAbilityContext | null = AbilityContext.value
+  if (context === null) { throw new Error('Main ability context is unavailable') }
+  await refreshFormBindings(context)
+}
 
 export function buildFormBinding(): formBindingData.FormBindingData {
   let projects = store.listProjects()
@@ -61,7 +69,8 @@ class CardReadIdentity {
 }
 
 export async function mainLiveBinding(projectId: string, formId: string = ''): Promise<formBindingData.FormBindingData> {
-  let identity = new CardReadIdentity(projectId, formId)
+  let identity: CardReadIdentity = new CardReadIdentity(projectId, formId)
+  if (!identity.current()) { throw new Error('Widget refresh superseded') }
   let frame = new LiveFrame()
   frame.projectId = projectId
   frame.dimension = formId.length > 0 ? formBindings.dimensionFor(formId) : 2
@@ -142,6 +151,7 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
 export async function refreshForms(excludeFormId: string = ''): Promise<void> {
   let request = beginCardRefresh()
   try {
+    await refreshMainBindings()
     let infos = await formProvider.getPublishedRunningFormInfos()
     for (let info of infos) {
       if (info.formId === excludeFormId) { continue }
@@ -158,6 +168,7 @@ export async function refreshForms(excludeFormId: string = ''): Promise<void> {
 export async function refreshProjectCards(projectId: string, excludeFormId: string = '', mainProcess: boolean = false): Promise<void> {
   let request = beginCardRefresh()
   try {
+    if (mainProcess) { await refreshMainBindings() }
     for (let formId of formBindings.formsFor(projectId)) {
       if (formId === excludeFormId) { continue }
       try {
@@ -177,13 +188,17 @@ let pendingProjects: Set<string> = new Set<string>()
  * last save in a burst is never lost. A project with no card costs one read of the bindings and nothing else.
  */
 export function scheduleCardRefresh(projectId: string): void {
-  if (projectId.length === 0 || formBindings.formsFor(projectId).length === 0) { return }
+  if (projectId.length === 0) { return }
   pendingProjects.add(projectId)
   if (refreshTimer >= 0) { return }
   refreshTimer = setTimeout(() => {
     refreshTimer = -1
     let projects = Array.from(pendingProjects)
     pendingProjects.clear()
-    for (let id of projects) { refreshProjectCards(id, '', true) }
+    for (let id of projects) {
+      refreshProjectCards(id, '', true).catch((error: Error): void => {
+        console.warn('VERA-FORM scheduled refresh: ' + error.message)
+      })
+    }
   }, CARD_REFRESH_MS)
 }

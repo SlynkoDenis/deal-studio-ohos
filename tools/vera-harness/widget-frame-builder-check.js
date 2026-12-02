@@ -38,22 +38,28 @@ function inputFor(text, state = encoded(7), overrides = {}) {
   const metadata = { vmGeneration: 3, revision: 9, stamp: veraStateStamp(vbc2), stateDigest: stateDigestOf(state) }
   return { program, encodedState: state, metadata }
 }
+function prepare(input, limits = {}) {
+  return builder.prepareWidgetFrame(input.program, input.encodedState, input.metadata, { ...(limits.budget ? {} : { now: () => 0 }), ...limits })
+}
+function renderPrepared(prepared, dimension = 2, limits = {}) {
+  return quiet(() => builder.buildWidgetFrame(prepared, dimension, { ...(limits.budget ? {} : { now: () => 0 }), ...limits }))
+}
 function render(input, dimension = 2, limits = {}) {
-  return quiet(() => builder.buildWidgetFrame(input.program, input.encodedState, input.metadata, dimension, { now: () => 0, ...limits }))
+  return renderPrepared(prepare(input), dimension, limits)
 }
 function fromEnvelope(program, envelope, dimension) {
   const saved = format.validateStateFile(envelope, program.appId)
   assert.equal(saved.format, 'FORMAT2')
-  const stateDigest = stateDigestOf(saved.encodedState)
-  const frame = render({ program, encodedState: saved.encodedState,
-    metadata: { vmGeneration: saved.vmGeneration, revision: saved.revision, stamp: saved.stamp, stateDigest } }, dimension)
-  return { pid: process.pid, encodedState: saved.encodedState, stateDigest, frame: card.compactFrame(frame) }
+  const prepared = prepare({ program, encodedState: saved.encodedState,
+    metadata: { vmGeneration: saved.vmGeneration, revision: saved.revision, stamp: saved.stamp } })
+  const frame = renderPrepared(prepared, dimension)
+  return { pid: process.pid, encodedState: saved.encodedState, stateDigest: prepared.stateDigest, frame: card.compactFrame(frame) }
 }
 function tracePure(run, before = () => {}) {
   const original = interpreter.VirtualMachine.prototype.executePure
   const calls = []
   interpreter.VirtualMachine.prototype.executePure = function(entry, args) {
-    const call = { entry, steps: 0, host: this.host }
+    const call = { entry, steps: 0, host: this.host, state: args[0] }
     calls.push(call)
     before(entry, calls.length)
     try { return original.call(this, entry, args) } finally { call.steps = this.stepsExecuted() }
@@ -154,6 +160,118 @@ if (process.argv[2] === '--host-child') {
     }
   })
 
+  test('preparation hashes once and all dimensions and repeated builds reuse the verified pair', () => {
+    const digestModule = loadSource(path.join(sourceRoot, 'runtime/WidgetFrameDigest.ets'))
+    const stamps = loadVera('VeraStateStamp'), stamp = stamps.veraStateStamp, tokenDigest = stamps.stateDigest
+    const original = digestModule.stateDigestOf, deserialize = interpreter.deserializeVbc2, parse = JSON.parse
+    let hashes = 0, modules = 0, states = 0, stampCalls = 0, tokens = 0
+    stamps.veraStateStamp = code => { stampCalls++; return stamp(code) }
+    stamps.stateDigest = state => { tokens++; return tokenDigest(state) }
+    digestModule.stateDigestOf = payload => { hashes++; return original(payload) }
+    interpreter.deserializeVbc2 = code => { modules++; return deserialize(code) }
+    JSON.parse = (...args) => { if (args[0] === basic.encodedState) states++; return parse(...args) }
+    try {
+      for (const metadata of [basic.metadata, { ...basic.metadata, stateDigest: undefined }]) {
+        const before = hashes, beforeModules = modules, beforeStates = states, beforeStamps = stampCalls, beforeTokens = tokens
+        const prepared = prepare({ ...basic, metadata })
+        assert.equal(hashes, before + 1)
+        assert.equal(prepared.encodedState, basic.encodedState)
+        assert.equal(prepared.stateDigest, digest(basic.encodedState))
+        for (const dimension of [2, 3, 4, 2, 3, 4]) {
+          const frame = renderPrepared(prepared, dimension)
+          assert.deepEqual(frame.sourceVersion, { ...basic.metadata, versionId: basic.program.versionId })
+          assert(flatten(frame.nodes).some(node => node.text === '7'))
+        }
+        assert.equal(hashes, before + 1, 'building a frame must not compute SHA-256')
+        assert.equal(modules, beforeModules + 1, 'bytecode is deserialized once')
+        assert.equal(states, beforeStates + 1, 'tagged state is parsed once')
+        assert.equal(stampCalls, beforeStamps + 1, 'stamp is checked once')
+        assert.equal(tokens, beforeTokens + 1, 'canonical token digest is computed once')
+      }
+      const before = hashes
+      assert.throws(() => prepare({ ...basic, metadata: { ...basic.metadata, stateDigest: digest('other') } }),
+        error => error instanceof builder.WidgetFrameError && error.result === 'INVALID_STATE')
+      assert.equal(hashes, before + 1, 'mismatched payload must still be checked')
+      const legacy = prepare({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } })
+      for (const dimension of [2, 3, 4]) assert.equal(renderPrepared(legacy, dimension).sourceVersion.stateDigest, '')
+      assert.equal(hashes, before + 1, 'LEGACY must not hash its payload')
+    } finally { digestModule.stateDigestOf = original; interpreter.deserializeVbc2 = deserialize; JSON.parse = parse; stamps.veraStateStamp = stamp; stamps.stateDigest = tokenDigest }
+  })
+
+  test('prepared frame owns immutable payload and metadata and rejects forged or copied handles', () => {
+    const input = { ...basic, program: { ...basic.program }, metadata: { ...basic.metadata } }
+    const prepared = prepare(input)
+    assert.equal(prepared.encodedState, basic.encodedState)
+    assert.equal(prepared.stateDigest, basic.metadata.stateDigest)
+    assert.throws(() => { prepared.encodedState = encoded(99) }, TypeError)
+    assert.throws(() => { prepared.stateDigest = digest('other') }, TypeError)
+    input.metadata.revision++
+    input.metadata.stamp = 'wrong'
+    input.metadata.stateDigest = digest('other')
+    input.encodedState = encoded(99)
+    input.program.vbc2 = 'broken'
+    input.program.versionId = 'wrong'
+    input.program.title = 'changed'
+    const initial = tracePure(() => renderPrepared(prepared))
+    const first = initial.value
+    initial.calls[0].state.fields.set('count', new interpreter.VeraNumberValue(99))
+    const repeated = tracePure(() => renderPrepared(prepared))
+    assert.notEqual(initial.calls[0].state, repeated.calls[0].state)
+    assert.notEqual(initial.calls[0].host, repeated.calls[0].host)
+    assert.deepEqual(repeated.value, first)
+    assert.deepEqual(first.sourceVersion, { ...basic.metadata, versionId: basic.program.versionId })
+    first.sourceVersion.revision++
+    assert.deepEqual(renderPrepared(prepared).sourceVersion, { ...basic.metadata, versionId: basic.program.versionId })
+    for (const forged of [{ ...prepared }, Object.create(prepared), { encodedState: encoded(99), stateDigest: prepared.stateDigest }, null]) {
+      assert.throws(() => renderPrepared(forged),
+        error => error instanceof builder.WidgetFrameError && error.result === 'INVALID_STATE')
+    }
+    assert.deepEqual({ ...renderPrepared(prepared) }, { ...first, sourceVersion: { ...basic.metadata, versionId: basic.program.versionId } })
+  })
+
+  test('different committed revisions prepare independently without replacing earlier verified state', () => {
+    const old = prepare(basic)
+    const nextState = encoded(8)
+    const nextMetadata = { ...basic.metadata, revision: basic.metadata.revision + 1, vmGeneration: basic.metadata.vmGeneration + 1 }
+    delete nextMetadata.stateDigest
+    const next = prepare({ program: basic.program, encodedState: nextState, metadata: nextMetadata })
+    for (const dimension of [2, 3, 4]) {
+      const oldFrame = renderPrepared(old, dimension)
+      const nextFrame = renderPrepared(next, dimension)
+      assert.equal(oldFrame.sourceVersion.revision, basic.metadata.revision)
+      assert.equal(nextFrame.sourceVersion.revision, nextMetadata.revision)
+      assert.equal(nextFrame.sourceVersion.vmGeneration, nextMetadata.vmGeneration)
+      assert.equal(nextFrame.sourceVersion.stateDigest, digest(nextState))
+      assert(flatten(oldFrame.nodes).some(node => node.text === '7'))
+      assert(flatten(nextFrame.nodes).some(node => node.text === '8'))
+    }
+  })
+
+  test('preparation checks its own deadline including hashing before returning a reusable handle', () => {
+    const digestModule = loadSource(path.join(sourceRoot, 'runtime/WidgetFrameDigest.ets'))
+    const original = digestModule.stateDigestOf
+    let now = 0
+    digestModule.stateDigestOf = payload => { now += 10; return original(payload) }
+    try {
+      assert.throws(() => prepare(basic, { now: () => now, deadlineMs: 5 }),
+        error => error instanceof builder.WidgetFrameError && error.result === 'OVERRUN')
+      now = 0
+      const budget = builder.createWidgetFrameBudget({ now: () => now, deadlineMs: 15 })
+      const prepared = prepare(basic, { budget })
+      assert(tracePure(() => renderPrepared(prepared, 2, { budget }), () => { now += 3 }).value.live)
+      assert.throws(() => tracePure(() => renderPrepared(prepared, 3, { budget }), () => { now += 3 }), error => error.result === 'OVERRUN')
+      assert(renderPrepared(prepared, 3).live, 'handles are independent of operation budgets')
+      for (const forged of [{ ...budget }, Object.create(budget), { deadlineMs: 15 }, null]) {
+        assert.throws(() => prepare(basic, { budget: forged }), error => error.result === 'OVERRUN')
+      }
+    } finally { digestModule.stateDigestOf = original }
+    for (const limits of [{ deadlineMs: 0 }, { deadlineMs: -1 }, { deadlineMs: Infinity },
+      { now: () => NaN }, { now: () => -1 }, { now: () => { throw Error('clock failed') } },
+      { now: (() => { let value = 10; return () => value-- })() }]) {
+      assert.throws(() => prepare(basic, limits), error => error instanceof builder.WidgetFrameError && error.result === 'OVERRUN')
+    }
+  })
+
   test('render uses saved state only, never init/view/handlers/refresh, and grants no effects capability', () => {
     const input = inputFor(source('ui.Column("default", [ui.NumberText("metric", state.count, "", "", 1), ui.Button("primary", "Change", "change", 1, true)])',
       'function widgetRefresh(state: AppState): AppState { state.count = 777; return state; }'))
@@ -243,6 +361,7 @@ if (process.argv[2] === '--host-child') {
     }
     const padded = JSON.stringify(JSON.parse(basic.encodedState), null, 1)
     rejects({ ...basic, encodedState: padded }, 'INVALID_STATE')
+    assert.equal(render({ ...basic, encodedState: padded, metadata: { ...basic.metadata, stateDigest: digest(padded) } }).token, previous.token)
     assert(render({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } }).live)
     for (const patch of [{ appId: 'other/v1' }, { projectId: '..' }, { versionId: '.' }, { versionId: 'a/b' },
       { projectId: 'a\\b' }, { versionId: 'bad\u0000id' }]) {
@@ -333,8 +452,8 @@ if (process.argv[2] === '--host-child') {
       'widget-counter': [{ kind: 'fixed', handler: 'change', value: -1 }, { kind: 'fixed', handler: 'change', value: 1 }],
       'widget-drum-motion': [{ kind: 'TOUCH_ACTION' }, { kind: 'fixed', handler: 'hit', value: 1 }],
       'widget-switch': [{ kind: 'switch', handler: 'setFocus' }, { kind: 'switch', handler: 'setDone' }],
-      'widget-panda': [{ kind: 'TOUCH_ACTION' }, { kind: 'surface', handler: 'pandaTouch', down: 'down', up: 'up', width: 100, height: 100 }],
-      'widget-rich': [{ kind: 'TOUCH_ACTION' }, { kind: 'surface', handler: 'onTouch', down: 'down', up: 'up', width: 100, height: 100 }]
+      'widget-panda': [{ kind: 'TOUCH_ACTION' }, { kind: 'surface', handler: 'pandaTouch', width: 100, height: 100 }],
+      'widget-rich': [{ kind: 'TOUCH_ACTION' }, { kind: 'surface', handler: 'onTouch', width: 100, height: 100 }]
     }
     const { WidgetSession } = loadVera('VeraLiveWidget')
     for (const [name, actions] of Object.entries(expected)) {

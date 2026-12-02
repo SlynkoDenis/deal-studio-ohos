@@ -1978,7 +1978,7 @@ function externalGraphChecks() {
     ['runtime/shared/StatePort.ets', "import type { RuntimeValue } from '../../vera/VeraInterpreter'"],
     ['runtime/StateFormat.ets', "import { RuntimeValue, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/StateManager.ets', "import type { RuntimeValue } from '../vera/VeraInterpreter'"],
-    ['runtime/WidgetFrameBuilder.ets', "import { VirtualMachine, deserializeVbc2, encodeRuntimeValue, decodeRuntimeValue, RuntimeValue, VeraNumberValue, RuntimeTrap } from '../vera/VeraInterpreter'"],
+    ['runtime/WidgetFrameBuilder.ets', "import { VirtualMachine, deserializeVbc2, decodeRuntimeValue, RuntimeValue, VeraNumberValue, RuntimeTrap, BytecodeModule } from '../vera/VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import { BytecodeModule, VirtualMachine, EmptyHostEnvironment, NULL_VALUE, decodeRuntimeValue } from './VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import type { RuntimeValue } from './VeraInterpreter'"],
     ['vera/agent/AgentAppContract.ets', "import { BytecodeModule } from '../VeraInterpreter'"],
@@ -2182,14 +2182,13 @@ runtime/WidgetFrameBuilder.ets
 ["!adapter.hasWidget",[["if","!adapter.hasWidget","condition"]]]
 ["roots = decodeVeraUi(adapter.execute('widget', adapter.hasSize ? [adapter.state, new VeraNumberValue(size.dimension)] : [adapter.state]))",[]]
 ["ops = decodeGfx(adapter.execute(node.label, [adapter.state]))",[]]
-["frame.token = program.versionId + ':' + veraStateStamp(program.vbc2) + ':' + stateDigest(adapter.encodedState())",[]]
+["frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigest(adapter.encodedState()) : options.tokenDigest)",[]]
 @buildWidgetFrame
 ["state = decodeRuntimeValue(raw)",[["try","body"],["try","body"]]]
 ["scope = vm.beginTurn(new Object(), state)",[["try","body"]]]
 ["result = vm.executePure(entry, args)",[["try","body"],["try","body"]]]
 ["result",[["try","body"],["try","body"]]]
 ["state",[["try","body"]]]
-["(): string => JSON.stringify(encodeRuntimeValue(state))",[["try","body"]]]
 vera/ProjectStore.ets
 @ProjectInitialStateOptions
 ["root","initialState: RuntimeValue = NULL_VALUE;"]

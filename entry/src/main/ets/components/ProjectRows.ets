@@ -1,7 +1,8 @@
 import { Project, ProjectSummary, store } from '../vera/ProjectStore'
 import { projectOperations, ProjectOperationStatus } from '../vera/ProjectOperations'
 import { refreshForms } from '../vera/FormUpdater'
-import { formBindings } from '../vera/FormBindings'
+import { formBindings, refreshFormBindings } from '../vera/FormBindings'
+import { AbilityContext } from '../vera/VeraPermissions'
 import { common } from '@kit.AbilityKit'
 import { app } from './AppStyle'
 
@@ -14,23 +15,56 @@ export class ProjectRow {
   project: Project = new Project()
   summary: ProjectSummary = new ProjectSummary()
   /** Cards on the home screen that show it. */
-  cards: number = 0
+  cards: number | null = null
 }
 
 /** Newest work first: by when a project's latest version was saved, or when it was made if it has none. */
 export function loadProjectRows(): ProjectRow[] {
   let rows: ProjectRow[] = []
-  let cards: Record<string, number> = {}
-  try { cards = formBindings.countsByProject() } catch (e) { console.error('Read widget bindings failed: ' + (e as Error).message) }
   for (let project of store.listProjects()) {
     let row = new ProjectRow()
     row.project = project
     row.summary = store.summaryOf(project)
-    row.cards = cards[project.id] || 0
     rows.push(row)
   }
   rows.sort((a: ProjectRow, b: ProjectRow): number => b.summary.updatedAt - a.summary.updatedAt)
   return rows
+}
+
+export async function loadProjectCardRows(rows: ProjectRow[]): Promise<ProjectRow[]> {
+  let context: common.UIAbilityContext | null = AbilityContext.value
+  if (context === null) { throw new Error('Main ability context is unavailable') }
+  await refreshFormBindings(context)
+  let cards: Record<string, number> = formBindings.countsByProject()
+  return rows.map((row: ProjectRow): ProjectRow => {
+    let updated = new ProjectRow()
+    updated.project = row.project
+    updated.summary = row.summary
+    updated.cards = cards[row.project.id] || 0
+    return updated
+  })
+}
+
+export async function reloadProjectRows(isCurrent: () => boolean,
+  publish: (rows: ProjectRow[] | null, rowsUnavailable: boolean, cardsUnavailable: boolean) => void): Promise<void> {
+  if (!isCurrent()) { return }
+  let rows: ProjectRow[]
+  try {
+    rows = loadProjectRows()
+  } catch (e) {
+    if (isCurrent()) { publish(null, true, false) }
+    console.error('Read project rows failed: ' + (e as Error).message)
+    return
+  }
+  if (!isCurrent()) { return }
+  publish(rows, false, false)
+  try {
+    let updated: ProjectRow[] = await loadProjectCardRows(rows)
+    if (isCurrent()) { publish(updated, false, false) }
+  } catch (e) {
+    if (isCurrent()) { publish(null, false, true) }
+    console.error('Read card status failed: ' + (e as Error).message)
+  }
 }
 
 /** The rows, handed to a LazyForEach so only the ones on screen build their picture. */

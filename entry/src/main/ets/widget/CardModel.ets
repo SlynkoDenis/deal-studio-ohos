@@ -160,8 +160,6 @@ export interface WidgetSwitchAction {
 export interface WidgetSurfaceAction {
   kind: 'surface'
   handler: string
-  down: string
-  up: string
   width: number
   height: number
 }
