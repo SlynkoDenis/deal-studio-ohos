@@ -221,10 +221,46 @@ export class ProjectStore {
   private root: string = ''
   private migration: ProjectStateMigration | null = null
   private lifecycles: ProjectStateLifecycles = new ProjectStateLifecycles()
+  private liveVersionChanged: ((projectId: string) => void) | null = null
+  private liveVersionSelections: Map<string, string> = new Map<string, string>()
+  private widgetStateRemovedListener: ((projectId: string, versionId?: string) => void) | null = null
+
+  setWidgetStateRemovedListener(listener: ((projectId: string, versionId?: string) => void) | null): void {
+    this.widgetStateRemovedListener = listener
+  }
+
+  private notifyWidgetStateRemoved(projectId: string, versionId?: string): void {
+    if (this.widgetStateRemovedListener === null) { return }
+    try { this.widgetStateRemovedListener(projectId, versionId) } catch (_error) {}
+  }
+
+  setLiveVersionChanged(listener: ((projectId: string) => void) | null): void {
+    this.liveVersionChanged = listener
+    this.liveVersionSelections = new Map<string, string>()
+  }
+
+  private captureLiveVersion(projectId: string): Version | null | undefined {
+    if (this.liveVersionChanged === null) { return undefined }
+    try { return this.getLatestVersion(projectId) } catch (_error) { return undefined }
+  }
+
+  private notifyLiveVersionChanged(projectId: string, previous: Version | null | undefined): void {
+    if (previous === undefined || this.liveVersionChanged === null) { return }
+    let latest = this.captureLiveVersion(projectId)
+    if (latest === undefined || latest === null ||
+        (previous !== null && previous.id === latest.id && previous.vbc2 === latest.vbc2)) { return }
+    this.emitLiveVersionChanged(projectId, latest)
+  }
+
+  private emitLiveVersionChanged(projectId: string, latest: Version): void {
+    this.liveVersionSelections.set(projectId, latest.id)
+    try { this.liveVersionChanged!(projectId) } catch (_error) {}
+  }
 
   init(filesDir: string): void {
     let root = filesDir + '/vera'
     if (this.root.length > 0 && this.root !== root) { throw new Error('Project state root already initialized') }
+    if (this.root !== root) { this.liveVersionSelections = new Map<string, string>() }
     this.root = root
     ensureDir(this.root)
   }
@@ -318,7 +354,9 @@ export class ProjectStore {
   }
 
   clearState(projectId: string, versionId: string): Promise<void> {
-    return this.stateMigration().clearState(projectId, versionId)
+    return this.stateMigration().clearState(projectId, versionId).then((): void => {
+      this.notifyWidgetStateRemoved(projectId, versionId)
+    })
   }
 
   private readIndex(maxBytes: number = 0): Project[] {
@@ -419,7 +457,9 @@ export class ProjectStore {
 
   deleteProject(id: string): Promise<void> {
     if (this.getProject(id) === null && !this.canRetryProjectRemoval(id)) { return Promise.resolve() }
-    return this.stateMigration().deleteProject(id)
+    return this.stateMigration().deleteProject(id).then((): void => {
+      this.notifyWidgetStateRemoved(id)
+    })
   }
 
   listVersions(projectId: string, maxBytes: number = 0, canRead: (() => boolean) | null = null): Version[] {
@@ -475,10 +515,21 @@ export class ProjectStore {
       parentVersionId: parentVersionId, metrics: metrics, initialState: initialState, initialStamp: initialStamp })
   }
 
+  private requireNewVersion(projectId: string, versionId: string): void {
+    try {
+      fs.statSync(this.versionPath(projectId, versionId))
+    } catch (error) {
+      if (error !== null && error !== undefined && (error as BusinessError).code === 13900002) { return }
+      throw error as Error
+    }
+    throw new Error('PROJECT_VERSION_ALREADY_EXISTS: create a new versionId')
+  }
+
   private prepareVersion(input: ProjectVersionInput): Version {
     let v = new Version()
     v.id = generateId()
     v.projectId = input.projectId
+    this.requireNewVersion(v.projectId, v.id)
     v.source = input.source
     v.vbc2 = input.vbc2
     v.note = input.note
@@ -493,6 +544,7 @@ export class ProjectStore {
   }
 
   private publishVersion(v: Version): void {
+    this.requireNewVersion(v.projectId, v.id)
     ensureDir(this.projectDir(v.projectId))
     let obj: Record<string, Object> = {}
     obj['id'] = v.id
@@ -507,8 +559,10 @@ export class ProjectStore {
     obj['composition'] = v.composition
     if (v.metrics !== null) { obj['metrics'] = v.metrics }
     obj['createdAt'] = v.createdAt
+    let previous = this.captureLiveVersion(v.projectId)
     writeJson(this.versionPath(v.projectId, v.id), JSON.stringify(obj))
     this.summaries.delete(v.projectId)
+    this.notifyLiveVersionChanged(v.projectId, previous)
   }
 
   migrationMetadata(): ProjectMigrationMetadata {
@@ -537,23 +591,8 @@ export class ProjectStore {
 
   updateVersionVbc2(projectId: string, versionId: string, vbc2: string): void {
     let v = this.getVersion(projectId, versionId)
-    if (v === null) { return }
-    v!.vbc2 = vbc2
-    let obj: Record<string, Object> = {}
-    obj['id'] = v!.id
-    obj['projectId'] = v!.projectId
-    obj['source'] = v!.source
-    obj['vbc2'] = v!.vbc2
-    obj['note'] = v!.note
-    // Rewriting the bytecode must not drop the request this version came from.
-    obj['prompt'] = v!.prompt
-    obj['lastPrompt'] = v!.lastPrompt
-    obj['parentVersionId'] = v!.parentVersionId
-    obj['origin'] = v!.origin
-    obj['composition'] = v!.composition
-    if (v!.metrics !== null) { obj['metrics'] = v!.metrics! }
-    obj['createdAt'] = v!.createdAt
-    writeJson(this.versionPath(projectId, versionId), JSON.stringify(obj))
+    if (v === null || v.vbc2 === vbc2) { return }
+    throw new Error('PROJECT_VERSION_IMMUTABLE: bytecode changes require a new versionId')
   }
 
   canRetryProjectRemoval(projectId: string): boolean {
@@ -565,7 +604,31 @@ export class ProjectStore {
   }
 
   deleteVersion(projectId: string, versionId: string): Promise<boolean> {
-    return this.stateMigration().deleteVersion(projectId, versionId)
+    let hasVersion: boolean
+    try {
+      hasVersion = this.canRetryVersionRemoval(projectId, versionId) || this.getVersion(projectId, versionId) !== null
+    } catch (error) { return Promise.reject(error) }
+    let selections: Map<string, string> | null = null
+    {
+      let previous = this.captureLiveVersion(projectId)
+      if (previous !== undefined) {
+        selections = this.liveVersionSelections
+        selections.set(projectId, previous === null ? '' : previous.id)
+      }
+    }
+    return this.stateMigration().deleteVersion(projectId, versionId).then((projectDeleted: boolean): boolean => {
+      if (hasVersion) { this.notifyWidgetStateRemoved(projectId, projectDeleted ? undefined : versionId) }
+      if (selections !== null && selections === this.liveVersionSelections) {
+        if (projectDeleted) { selections.delete(projectId) }
+        else {
+          let latest = this.captureLiveVersion(projectId)
+          if (latest !== undefined && latest !== null && selections.get(projectId) !== latest.id) {
+            this.emitLiveVersionChanged(projectId, latest)
+          }
+        }
+      }
+      return projectDeleted
+    })
   }
 
   private metricNumber(obj: Record<string, Object>, key: string): number {

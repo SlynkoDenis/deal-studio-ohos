@@ -61,7 +61,8 @@ function load(name, overrides = {}, modules = cache, timers = globalThis) {
   if (modules.has(file)) return modules.get(file).exports
   if (['VeraLiveWidget', 'VeraStateStamp', 'VeraSource', 'VeraInterpreter'].includes(path.basename(name))) return loadVera(path.basename(name))
   const module = { exports: {} }; modules.set(file, module)
-  const source = fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, '')
+  const source = fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, '') +
+    (path.basename(name) === 'FormUpdater' ? overrides.__sourceProbe || '' : '')
   const compiled = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'),
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true })
   assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [])
@@ -217,7 +218,7 @@ function bindingFixture({nanoseconds = true} = {}) {
     }}},
     './ProjectStore': {store: {getProject: id => ['target', 'other'].includes(id) ? {id} : null}},
     './VeraPermissions': {AbilityContext: {value: ctx}},
-    './FormUpdater': {mainLiveBinding: async projectId => ({projectId})}
+    './FormUpdater': {prepareInitialLiveBinding: async projectId => ({projectId})}
   }
   const bindings = load('FormBindings', overrides, modules, clock)
   const writer = load('FormBindingWriter', overrides, modules, clock)
@@ -287,6 +288,30 @@ function bindingFixture({nanoseconds = true} = {}) {
 }
 
 async function bindingChecks() {
+  {
+    const f = bindingFixture(); f.seed()
+    const removed = [], before = [f.disk.get(f.formsPath), f.disk.get(f.sizesPath)]
+    f.bindings.setFormRemoved(id => {
+      removed.push({id, forms: f.disk.get(f.formsPath), sizes: f.disk.get(f.sizesPath)})
+    })
+    assert.throws(() => f.writer.unbindForm(f.ctx, 'bad-id'), /Invalid form ID/)
+    assert.throws(() => f.writer.unbindForm({...f.ctx, filesDir: 'relative'}, '101'), /Invalid form registry directory/)
+    f.writer.bindForm(f.ctx, '101', 'target', 2)
+    f.writer.setFormDimension(f.ctx, '101', 2)
+    assert.deepEqual(removed, [], 'invalid removals and non-removal writes never notify')
+    f.memory.fail('stat', event => event.path === f.formsPath)
+    assert.throws(() => f.writer.unbindForm(f.ctx, '101'), /injected native error/)
+    assert.deepEqual(removed, [{id: '101', forms: before[0], sizes: before[1]}],
+      'real removal notification precedes even a failed registry read')
+    assert.deepEqual([f.disk.get(f.formsPath), f.disk.get(f.sizesPath)], before)
+    f.writer.unbindForm(f.ctx, '101')
+    assert.deepEqual(removed[1], removed[0], 'successful removal notifies before either registry changes')
+    assert.deepEqual(JSON.parse(f.disk.get(f.formsPath)), {})
+    assert.deepEqual(JSON.parse(f.disk.get(f.sizesPath)), {})
+    f.writer.unbindForm(f.ctx, '101')
+    assert.deepEqual(removed[2], {id: '101', forms: '{}', sizes: '{}'}, 'a no-op unbind still fences older work')
+    f.clean()
+  }
   for (const operation of ['BIND', 'UNBIND', 'SET_DIMENSION']) {
     const f = bindingFixture(); f.seed({'101': 'other', '102': 'other'}, {'101': 3, '102': 2})
     const apply = () => operation === 'BIND' ? f.writer.bindForm(f.ctx, '101', 'target', 4) :
@@ -1167,46 +1192,625 @@ async function bindingProtocolChecks() {
 }
 
 async function updaterChecks(version, saved) {
-  function fixture(count = 1) {
+  function fixture(count = 1, {formProcess = false} = {}) {
     const entries = Object.fromEntries(Array.from({length: count}, (_, i) => [String(101 + i), {projectId: 'target', dimension: 2}]))
-    const f = {entries, latest: {...version}, refreshes: 0, loads: 0, sent: [],
-      loadState: async () => saved, send: async () => {}}
+    const f = {entries, latest: {...version}, exists: true, registryChanged: () => {}, refreshing: async () => {},
+      refreshes: 0, loads: 0, sent: [], cached: [], format: 'FORMAT2', revision: 1,
+      hashes: 0, preparations: 0, builds: 0, buildDimensions: [], snapshot: undefined, now: 10000,
+      clock: () => f.now, preparing: () => {}, building: () => {}, binding: () => {},
+      loadState: async () => saved, send: async () => {}, built: () => {}}
     const cached = {
+      runningIds: () => Object.keys(entries),
       formsFor: projectId => Object.keys(entries).filter(id => entries[id].projectId === projectId),
       projectFor: id => entries[id]?.projectId || '', dimensionFor: id => entries[id]?.dimension || 2
     }
-    f.updater = load('FormUpdater', {
-      './FormBindings': {formBindings: cached, async refreshFormBindings(given) {
+    const {statePayloadBytes, statePayloadHash} = load('../runtime/StateFileFormat')
+    const modules = new Map(), {stateDigestOf} = load('../runtime/WidgetFrameDigest')
+    let bindings = {formBindings: cached, setFormRegistryChanged(listener) { f.registryChanged = listener },
+      setFormRemoved(listener) { f.formRemoved = listener },
+      notifyFormRemoved(id) { if (f.formRemoved) f.formRemoved(id) },
+      async refreshFormBindings(given) {
         assert.strictEqual(given, context); f.refreshes++
-      }},
+        await f.refreshing()
+        f.registryChanged()
+      }}
+    if (formProcess) {
+      const storage = require('./state-io-check').createWorkerFixture('/updater/files/vera')
+      const ctx = {filesDir: '/updater/files', applicationInfo: {name: 'fixture.vera'}}
+      const overrides = {'@kit.CoreFileKit': {fileIo: platformFilesystem(storage)},
+        '@kit.ArkTS': {util: storage.util, taskpool: storage.taskpool}}
+      const realBindings = load('FormBindings', overrides, modules)
+      realBindings.formBindings.initForm(ctx)
+      const writer = load('FormBindingWriter', overrides, modules)
+      for (const [id, entry] of Object.entries(entries)) writer.bindForm(ctx, id, entry.projectId, entry.dimension)
+      f.form = {...storage, ctx, writer, bindings: realBindings, frames: [],
+        formsPath: ctx.filesDir + '/vera/forms.json', sizesPath: ctx.filesDir + '/vera/form-sizes.json'}
+      bindings = {...realBindings,
+        setFormRegistryChanged() { assert.fail('Form must not install a Main registryChanged hook') },
+        refreshFormBindings() { assert.fail('Form must not refresh the Main registry') }}
+    }
+    const builder = load('../runtime/WidgetFrameBuilder', {
+      './WidgetFrameDigest': {stateDigestOf(payload) { f.hashes++; return stateDigestOf(payload) }}
+    }, modules)
+    f.updater = load('FormUpdater', {
+      __sourceProbe: '\nexport function inspectCaches() { return {known: knownSources.size, prepared: preparedSources.size, stamps: residentSources.size, pending: pendingLivePrograms.size, publications: cardPublications.size, identities: activeIdentities.size, requests: activeRequests.size, heavy: Array.from(residentSources.values()).filter(p => p.prepared !== null || p.frames.size > 0).length, bytes: Array.from(residentSources.values()).reduce((sum, p) => sum + p.bytes, 0), byteLimit: INACTIVE_WIDGET_CACHE_BYTES, compact: Array.from(knownSources.values()).every(p => p.encoded === undefined) && Array.from(preparedSources.values()).every(p => p.source.encoded === undefined && p.program === undefined && p.prepared === undefined && p.frames === undefined) && Array.from(pendingLivePrograms.values()).every(p => p.vbc2 === undefined)} }',
+      '../runtime/WidgetFrameBuilder': {...builder,
+        prepareWidgetFrame(...args) {
+          f.preparations++
+          f.preparing(builder)
+          return builder.prepareWidgetFrame(...args)
+        },
+        buildWidgetFrame(...args) {
+          f.builds++
+          f.buildDimensions.push(args[1])
+          f.building(args[1], builder)
+          const frame = builder.buildWidgetFrame(...args)
+          f.built(frame)
+          return frame
+        }
+      },
+      './FormBindings': bindings,
       './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
-        getProject: id => id === 'target' ? {id, createdAt: 1, name: 'Counter', icon: ''} : null,
+        getProject: id => id === 'target' && f.exists ? {id, createdAt: 1, name: 'Counter', icon: ''} : null,
         getLatestVersion: () => f.latest, runtimeFlags: () => store.runtimeFlags(),
-        async loadState(...args) { f.loads++; return f.loadState(...args) }
+        stateRoot: () => store.stateRoot()
       }},
-      './LiveFormService': {liveBinding() { assert.fail('Main must use the actual mainLiveBinding') }},
-      '@kit.FormKit': {formBindingData: {createFormBindingData: value => value}, formProvider: {
+      '../runtime/WidgetStateReader': {WidgetStateReader: class {
+        async readCommitted(appId, stamp) {
+          f.loads++
+          const encodedState = await f.loadState(appId, stamp)
+          if (encodedState === undefined) return {kind: 'ABSENT'}
+          const payload = statePayloadBytes(encodedState)
+          return {kind: 'READY', format: f.format, source: 'MAIN', stamp, encodedState, matchingStamp: true,
+            recovered: false, header: f.format === 'LEGACY' ? undefined :
+              {format: 2, appId, schemaVersion: 1, vmGeneration: 1, revision: f.revision,
+                payloadLength: payload.byteLength, payloadHash: statePayloadHash(stamp, payload)}}
+        }
+      }},
+      '../runtime/WidgetSnapshotStore': {WidgetSnapshotStore: class {
+        async writeAfterDelivery(appId, frame, successfulDeliveries) {
+          f.cached.push({appId, frame: structuredClone(frame), successfulDeliveries})
+          return 'WRITTEN'
+        }
+      }},
+      '@kit.AbilityKit': {application: {
+        createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})
+      }, contextConstant: {AreaMode: {EL1: 0}}},
+      './LiveFormService': {liveBinding(projectId, formId) {
+        assert(formProcess, 'Main must use the actual prepareInitialLiveBinding')
+        const frame = {live: true, projectId, formId, frame: f.form.frames.length + 1}
+        f.form.frames.push(frame)
+        return frame
+      }},
+      '@kit.BasicServicesKit': {systemDateTime: {TimeType: {STARTUP: 0}, getUptime: () => f.clock()}},
+      '@kit.FormKit': {formBindingData: {createFormBindingData(value) { f.binding(value); return value }}, formProvider: {
         getPublishedRunningFormInfos: async () => Object.keys(entries).map(formId => ({formId, formName: 'live'})),
         async updateForm(id, data) { f.sent.push({id, data}); await f.send(id, data) }
       }}
-    }, new Map())
+    }, modules)
+    if (!formProcess) f.updater.configureCardRefreshCommittedReader(() => f.snapshot)
     return f
+  }
+  const actorState = (format, encoded = saved, revision = format === 'LEGACY' ? 0 : 1) => ({
+    format,
+    identity: {appId: 'target/' + version.id, stamp: loadVera('VeraStateStamp').veraStateStamp(version.vbc2)},
+    version: {vmGeneration: format === 'LEGACY' ? 0 : 2, revision}, encoded,
+    get digest() { assert.fail('Card refresh must not read the internal StateManager digest') }
+  })
+  for (const format of ['LEGACY', 'FORMAT2']) for (const source of ['disk', 'actor']) {
+    for (const stage of ['prepare', 'build', 'binding', 'final']) {
+      const f = fixture(4)
+      f.format = format
+      f.entries['103'].dimension = 3
+      f.entries['104'].dimension = 4
+      if (source === 'actor') f.snapshot = actorState(format)
+      let overrun = true
+      f.preparing = () => {
+        if (stage === 'prepare' && overrun) { overrun = false; f.now += 100 }
+      }
+      f.building = dimension => {
+        if (stage === 'build' && dimension === 2 && overrun) { overrun = false; f.now += 100 }
+      }
+      f.binding = value => {
+        if (value.dimension !== 2 || !overrun) return
+        if (stage === 'binding') { overrun = false; f.now += 100 }
+        if (stage === 'final') {
+          overrun = false
+          let checks = 0
+          f.clock = () => { if (++checks === 2) f.now += 100; return f.now }
+        }
+      }
+      const attempts = stage === 'prepare' ? [] : [2, 3, 4]
+      const delivered = stage === 'prepare' ? [] : ['103', '104']
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(overrun, false, `${stage} deadline must be exercised`)
+      assert.equal(f.preparations, 1, `${format} ${source} ${stage} never repeats preparation`)
+      assert.deepEqual(f.buildDimensions, attempts, `${stage} overrun prevents duplicate dimension builds`)
+      assert.deepEqual(f.sent.map(item => item.id), delivered, `${stage} overrun sends no partial frame`)
+      assert.deepEqual(f.cached.map(entry => entry.frame.dimension).sort(), stage === 'prepare' ? [] : [3, 4])
+      for (const [generation, method] of ['refreshProjectCards', 'refreshForms', 'reconcileProject'].entries()) {
+        f.snapshot = actorState(format)
+        if (format === 'FORMAT2') f.snapshot.version.vmGeneration += generation + 1
+        if (method === 'refreshProjectCards') await f.updater.refreshProjectCards('target', '', true)
+        else if (method === 'refreshForms') await f.updater.refreshForms()
+        else await f.updater.reconcileProject('target')
+        await f.updater.flushCardRefreshes()
+        assert.equal(f.preparations, 1, `${stage} overrun survives later refreshes and source handoffs`)
+        assert.deepEqual(f.buildDimensions, attempts, `${stage} overrun persists until a new committed source`)
+        assert(f.sent.every(item => item.id !== '101' && item.id !== '102'))
+      }
+      await assert.rejects(f.updater.prepareInitialLiveBinding('target'), error => error.result === 'OVERRUN')
+      assert.deepEqual(f.buildDimensions, attempts, 'immediate frame preparation also reuses the recorded failure')
+      f.snapshot = actorState('FORMAT2', saved, 2)
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.preparations, 2, 'a new revision with identical payload clears the preparation failure')
+      assert.deepEqual(f.buildDimensions, [...attempts, 2, 3, 4], 'a new commit permits one build per dimension')
+      assert.deepEqual(f.sent.slice(-4).map(item => item.id), ['101', '102', '103', '104'])
+      assert(f.cached.slice(-3).every(entry => entry.frame.sourceVersion.revision === 2))
+    }
+  }
+  for (const stage of ['prepare', 'build']) {
+    const f = fixture()
+    f.snapshot = actorState('FORMAT2')
+    const supersede = () => { f.snapshot = actorState('FORMAT2', saved, 2); f.now += 100 }
+    if (stage === 'prepare') f.preparing = supersede
+    else f.building = supersede
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 0)
+    f.preparing = f.building = () => {}
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.map(item => item.id), ['101'], 'superseded failure does not poison the current source')
+    assert.equal(f.cached.length, 1)
+    assert.equal(f.cached[0].frame.sourceVersion.revision, 2)
+  }
+  for (const [format, revision] of [['LEGACY', 0], ['FORMAT2', 0], ['FORMAT2', 1]]) {
+    for (const activation of ['build', 'delivery']) {
+      const f = fixture()
+      f.format = format
+      f.revision = revision
+      if (activation === 'build') f.built = () => { f.snapshot = actorState(format, saved, revision) }
+      else f.send = async () => { f.snapshot = actorState(format, saved, revision) }
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.sent.length, 1, `${format} actor activation during ${activation} must not supersede identical state`)
+      assert.equal(f.cached.length, 1, `${format} actor activation during ${activation} must not discard a delivered frame`)
+    }
+    const f = fixture(3)
+    f.format = format
+    f.revision = revision
+    f.entries['102'].dimension = 3
+    f.entries['103'].dimension = 4
+    for (const source of ['disk', 'actor', 'disk', 'actor']) {
+      f.snapshot = source === 'actor' ? actorState(format, saved, revision) : undefined
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.preparations, 1, `${format} identical disk/actor state reuses preparation`)
+      assert.equal(f.builds, 3, `${format} identical disk/actor state reuses each dimension`)
+      assert.equal(f.hashes, format === 'LEGACY' ? 0 : 1, 'Stage 1C hashes once, never the actor digest')
+    }
+    const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(saved).digest('hex')
+    assert(f.cached.every(entry => entry.frame.sourceVersion.revision === revision &&
+      entry.frame.sourceVersion.stateDigest === (format === 'LEGACY' ? '' : digest)))
+    const changed = JSON.parse(saved)
+    changed[2].find(field => field[0] === 'count')[1][1]++
+    const stale = fixture()
+    stale.format = format
+    stale.revision = revision
+    stale.built = () => { stale.snapshot = actorState(format, JSON.stringify(changed), revision) }
+    await stale.updater.refreshProjectCards('target', '', true)
+    await stale.updater.flushCardRefreshes()
+    assert.equal(stale.sent.length, 0, 'different payload bytes remain superseded even at the same revision')
+    assert.equal(stale.cached.length, 0, 'a superseded frame cannot advance the cache')
+    f.snapshot = actorState('FORMAT2', JSON.stringify(changed), 2)
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.preparations, 2, 'a new committed revision prepares again')
+    assert.equal(f.builds, 6, 'a new committed revision rebuilds every dimension')
+    assert.equal(f.hashes, format === 'LEGACY' ? 1 : 2, 'a new committed revision hashes once')
+    assert(f.cached.slice(-3).every(entry => entry.frame.sourceVersion.revision === 2 &&
+      entry.frame.sourceVersion.stateDigest !== digest))
+  }
+  for (const format of ['LEGACY', 'FORMAT2']) for (const source of ['disk', 'actor']) {
+    for (const method of ['refreshProjectCards', 'refreshForms', 'reconcileProject']) {
+      const f = fixture(4)
+      f.format = format
+      f.entries['103'].dimension = 3
+      f.entries['104'].dimension = 4
+      if (source === 'actor') {
+        f.snapshot = {format, identity: {appId: 'target/' + version.id, stamp: loadVera('VeraStateStamp').veraStateStamp(version.vbc2)},
+          version: {vmGeneration: 3, revision: format === 'LEGACY' ? 0 : 1}, encoded: saved, digest: 'actor-internal-digest'}
+      }
+      if (method === 'refreshForms') await f.updater.refreshForms()
+      else if (method === 'reconcileProject') await f.updater.reconcileProject('target')
+      else await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.sent.length, 4)
+      assert.deepEqual(f.cached.map(entry => entry.frame.dimension).sort(), [2, 3, 4],
+        `${format} ${source} ${method} caches once per successfully delivered dimension`)
+      for (const entry of f.cached) {
+        assert.equal(entry.appId, 'target/' + version.id)
+        assert.equal(entry.successfulDeliveries, 1)
+        assert.equal(entry.frame.sourceVersion.revision, format === 'LEGACY' ? 0 : 1)
+        if (format === 'LEGACY') assert.equal(entry.frame.sourceVersion.stateDigest, '')
+        else assert.match(entry.frame.sourceVersion.stateDigest, /^sha256:[0-9a-f]{64}$/)
+        assert.equal(entry.frame.formId, '', 'the cache keeps the shared frame, not per-card delivery fields')
+      }
+    }
+    for (const succeeds of [false, true]) {
+      const f = fixture(2)
+      f.format = format
+      if (source === 'actor') {
+        f.snapshot = {format, identity: {appId: 'target/' + version.id, stamp: loadVera('VeraStateStamp').veraStateStamp(version.vbc2)},
+          version: {vmGeneration: 3, revision: format === 'LEGACY' ? 0 : 1}, encoded: saved, digest: 'actor-internal-digest'}
+      }
+      let release
+      const held = new Promise(resolve => { release = resolve })
+      f.send = async id => { await held; if (!succeeds || id === '101') throw Error('delivery refused') }
+      const pending = f.updater.refreshProjectCards('target', '', true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(f.sent.length, 2)
+      assert.equal(f.cached.length, 0, 'pending deliveries cannot advance the cache')
+      release()
+      await pending
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.cached.length, succeeds ? 1 : 0,
+        `${format} ${source} requires at least one successful delivery, not all deliveries`)
+      f.send = async () => {}
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.preparations, 1, 'delivery failure does not invalidate prepared state')
+      assert.equal(f.builds, 1, 'delivery failure retries publication without rebuilding the frame')
+      assert.equal(f.cached.length, succeeds ? 2 : 1, 'later successful delivery can advance the same-source cache')
+    }
   }
   for (const count of [1, 4]) for (const method of ['refreshProjectCards', 'refreshForms']) {
     const f = fixture(count)
     if (method === 'refreshProjectCards') await f.updater.refreshProjectCards('target', '', true)
     else await f.updater.refreshForms()
     assert.equal(f.refreshes, 1, method + ' refreshes the registry once regardless of card count')
-    assert.equal(f.loads, count)
+    assert.equal(f.loads, 1, method + ' reads committed state once per batch regardless of card count')
     assert.deepEqual(f.sent.map(item => item.id), Object.keys(f.entries))
     assert(f.sent.every(item => item.data.live && item.data.projectId === 'target'))
   }
-  for (const formId of ['', '101']) {
-    const f = fixture(), data = await f.updater.mainLiveBinding('target', formId)
-    assert.equal(f.refreshes, 0, 'mainLiveBinding never refreshes, including initial publication without a form identity')
+  {
+    const f = fixture(), data = await f.updater.prepareInitialLiveBinding('target')
+    assert.equal(f.refreshes, 0, 'initial publication preparation never refreshes the form registry')
     assert.equal(f.loads, 1)
-    assert(data.live); assert.equal(data.formId, formId)
+    assert(data.live); assert.equal(data.formId, '')
+    assert.equal(f.sent.length + f.cached.length, 0, 'preparation neither delivers nor advances the cache')
+  }
+  for (const scope of ['version', 'project']) for (const initial of [false, true]) {
+    const f = fixture()
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.updater.inspectCaches().known, 1)
+    assert.equal(f.updater.inspectCaches().prepared, 1)
+    assert.equal(f.updater.inspectCaches().stamps, 1)
+    let release
+    f.loadState = () => new Promise(resolve => { release = resolve })
+    const pending = initial ? f.updater.prepareInitialLiveBinding('target') :
+      f.updater.refreshProjectCards('target', '', true)
+    const settled = initial ? assert.rejects(pending, /superseded/) : pending
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(typeof release, 'function', scope + ' removal must interrupt an actual disk read')
+    assert.equal(f.updater.inspectCaches().identities, 1)
+    const sent = f.sent.length, cached = f.cached.length, builds = f.builds
+    if (scope === 'version') f.updater.removeWidgetState('target', version.id)
+    else f.updater.removeWidgetState('target')
+    for (const key of ['known', 'prepared', 'stamps', 'pending', 'heavy']) {
+      assert.equal(f.updater.inspectCaches()[key], 0, scope + ' removal clears ' + key)
+    }
+    release(saved)
+    await settled
+    await f.updater.flushCardRefreshes()
+    for (const key of ['known', 'prepared', 'stamps', 'pending', 'heavy', 'identities', 'requests']) {
+      assert.equal(f.updater.inspectCaches()[key], 0, scope + ' removed read cannot repopulate ' + key)
+    }
+    assert.equal(f.sent.length, sent)
+    assert.equal(f.cached.length, cached)
+    assert.equal(f.builds, builds, 'invalidated disk results never rebuild a frame')
+    f.loadState = async () => saved
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, sent + 1, 'a new identity can prepare after explicit removal')
+    assert.equal(f.preparations, 2)
+  }
+  {
+    const f = fixture(), older = {...version, id: version.id + '-older'}
+    f.latest = older
+    await f.updater.prepareInitialLiveBinding('target')
+    f.latest = {...version}
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.updater.inspectCaches().prepared, 2)
+    const entries = structuredClone(f.entries), sent = f.sent.length, cached = f.cached.length
+    const preparations = f.preparations, builds = f.builds
+    f.updater.removeWidgetState('target', older.id)
+    assert.deepEqual(f.entries, entries, 'non-live removal preserves project bindings')
+    assert.equal(f.sent.length, sent, 'non-live removal sends nothing')
+    assert.equal(f.cached.length, cached)
+    for (const key of ['known', 'prepared', 'stamps', 'heavy']) assert.equal(f.updater.inspectCaches()[key], 1)
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.preparations, preparations, 'non-live removal preserves current preparation')
+    assert.equal(f.builds, builds, 'non-live removal preserves current dimension frames')
+    assert.equal(f.sent.length, sent + 1)
+    assert.equal(f.sent.at(-1).data.versionId, version.id)
+    assert.deepEqual(f.entries, entries)
+  }
+  {
+    const f = fixture(), next = {...version, id: version.id + '-next'}
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    f.latest = next
+    await f.updater.reconcileProject('target')
+    await f.updater.flushCardRefreshes()
+    for (const key of ['known', 'prepared', 'stamps', 'heavy']) {
+      assert.equal(f.updater.inspectCaches()[key], 1, 'live reconciliation purges previous ' + key)
+    }
+    assert.equal(f.updater.inspectCaches().pending, 0)
+    assert.equal(f.sent.at(-1).data.versionId, next.id)
+    assert.equal(f.cached.at(-1).appId, 'target/' + next.id)
+    f.updater.removeWidgetState('target', next.id)
+    f.latest = {...version}
+    f.loadState = async () => undefined
+    const cached = f.cached.length
+    await f.updater.reconcileProject('target')
+    await f.updater.flushCardRefreshes()
+    const fallback = f.sent.at(-1)
+    assert.equal(fallback.id, '101')
+    assert.equal(fallback.data.projectId, 'target', 'fallback remains bound to its project')
+    assert.equal(fallback.data.versionId, version.id)
+    assert.equal(fallback.data.live, false)
+    assert.equal(f.entries['101'].projectId, 'target')
+    assert.equal(f.cached.length, cached, 'an absent fallback cannot cache the removed live frame')
+    for (const key of ['known', 'prepared', 'heavy']) assert.equal(f.updater.inspectCaches()[key], 0)
+    assert.equal(f.updater.inspectCaches().stamps, 1)
+    assert.equal(f.updater.inspectCaches().pending, 1)
+    f.updater.removeWidgetState('target')
+    for (const key of ['known', 'prepared', 'stamps', 'pending', 'heavy']) assert.equal(f.updater.inspectCaches()[key], 0)
+  }
+  {
+    const f = fixture()
+    f.revision = 2
+    await f.updater.prepareInitialLiveBinding('target')
+    f.entries['101'].dimension = 3
+    f.building = dimension => { if (dimension === 3) f.now += 100 }
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.buildDimensions, [2, 3])
+    assert.equal(f.sent.length, 0, 'the failing dimension never publishes')
+    f.building = () => {}
+    delete f.entries['101']
+    f.registryChanged()
+    await new Promise(resolve => setImmediate(resolve))
+    for (let i = 1; i <= 9; i++) {
+      f.latest = {...version, id: version.id + '-inactive-' + i}
+      if (i === 9) f.loadState = async () => saved + ' '.repeat(1024 * 1024)
+      const binding = await f.updater.prepareInitialLiveBinding('target')
+      assert.equal(binding.versionId, f.latest.id)
+      assert.equal(binding.projectId, 'target')
+      const caches = f.updater.inspectCaches()
+      assert.equal(caches.heavy, i === 9 ? 0 : Math.min(i + 1, 8), 'count and byte pressure evict inactive heavy data')
+      assert.equal(caches.known, i + 1)
+      assert.equal(caches.prepared, i + 1)
+      assert.equal(caches.stamps, i === 9 ? 0 : Math.min(i + 1, 8), 'inactive payloads and VBC2 are capped together')
+      assert(caches.bytes <= caches.byteLimit && caches.compact, 'only compact ordering/failure metadata survives eviction')
+      assert.equal(caches.identities + caches.requests, 0)
+    }
+    const preparations = f.preparations, builds = f.builds
+    f.loadState = async () => saved
+    f.latest = {...version}
+    f.revision = 1
+    await assert.rejects(f.updater.prepareInitialLiveBinding('target'), /superseded/)
+    const changed = JSON.parse(saved)
+    changed[2].find(field => field[0] === 'count')[1][1]++
+    f.revision = 2
+    f.loadState = async () => JSON.stringify(changed)
+    await assert.rejects(f.updater.prepareInitialLiveBinding('target'), /superseded/)
+    assert.equal(f.preparations, preparations, 'eviction retains revision and same-revision payload ordering')
+    assert.equal(f.builds, builds)
+    f.loadState = async () => saved
+    f.entries['101'] = {projectId: 'target', dimension: 3}
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.preparations, preparations, 'eviction preserves the per-dimension OVERRUN')
+    assert.equal(f.builds, builds, 'a previously failed dimension is never rebuilt after eviction')
     assert.equal(f.sent.length, 0)
+    delete f.entries['101']
+    const rebuilt = await f.updater.prepareInitialLiveBinding('target')
+    assert.equal(rebuilt.live, true, 'another dimension can rebuild evicted heavy state')
+    assert.equal(rebuilt.sourceVersion.revision, 2)
+    assert.equal(f.preparations, preparations + 1, 'the oldest heavy cache was actually evicted')
+    assert.equal(f.builds, builds + 1)
+    assert.equal(f.updater.inspectCaches().heavy, 1)
+    assert.equal(f.updater.inspectCaches().known, 10)
+    f.entries['101'] = {projectId: 'target', dimension: 3}
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.builds, builds + 1, 'rebuilding another dimension does not clear OVERRUN')
+    assert.equal(f.sent.length, 0)
+  }
+  {
+    const f = fixture(1, {formProcess: true}), form = f.form
+    const bindings = form.bindings.formBindings, formsFor = bindings.formsFor
+    bindings.formsFor = projectId => {
+      const ids = formsFor.call(bindings, projectId)
+      bindings.formsFor = formsFor
+      assert.equal(f.updater.inspectCaches().requests, 1, 'the request is active before reserving its publication')
+      assert.equal(f.updater.inspectCaches().publications, 0)
+      form.writer.unbindForm(form.ctx, '101')
+      form.writer.bindForm(form.ctx, '101', 'target', 2)
+      return ids
+    }
+    await f.updater.refreshProjectCards('target')
+    await f.updater.flushCardRefreshes()
+    assert.equal(form.frames.length + f.sent.length, 0, 'removal tombstones requests that have no publication yet')
+    for (const key of ['publications', 'identities', 'requests']) assert.equal(f.updater.inspectCaches()[key], 0)
+    await f.updater.refreshProjectCards('target')
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.map(item => item.id), ['101'], 'the removal tombstone does not leak into a new request')
+    form.writer.unbindForm(form.ctx, '101')
+    await new Promise(resolve => setImmediate(resolve))
+    for (const key of ['publications', 'identities', 'requests']) assert.equal(f.updater.inspectCaches()[key], 0)
+    assert.equal(form.memory.fds.size, 0)
+  }
+  for (const readded of [false, true]) for (const succeeds of [false, true]) for (const unbindFails of [false, true]) {
+    const f = fixture(1, {formProcess: true}), form = f.form
+    let release, active = 0, maximum = 0
+    const held = new Promise(resolve => { release = resolve })
+    f.send = async () => {
+      maximum = Math.max(maximum, ++active)
+      try {
+        if (f.sent.length === 1) {
+          await held
+          if (!succeeds) throw Error('retired Form delivery refused')
+        }
+      } finally { active-- }
+    }
+    const first = f.updater.refreshProjectCards('target')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(active, 1, 'Form removal interrupts an actual updateForm without a committed reader')
+    const queued = f.updater.refreshProjectCards('target')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(form.frames.length, 2, 'the old Form refresh is rendered before removal')
+    assert.equal(f.sent.length, 1, 'the old Form refresh queues behind the held updateForm')
+    assert.equal(f.updater.inspectCaches().requests, 2)
+    assert.equal(f.updater.inspectCaches().identities, 2)
+    if (unbindFails) {
+      form.memory.fail('rename', event => event.to === form.sizesPath)
+      assert.throws(() => form.writer.unbindForm(form.ctx, '101'), /injected native error/)
+      assert(form.memory.rules.every(rule => rule.remaining === 0), 'the unbind persistence fault must execute')
+      assert.deepEqual(JSON.parse(form.disk.get(form.formsPath)), {'101': 'target'})
+      assert.deepEqual(JSON.parse(form.disk.get(form.sizesPath)), {'101': 2})
+    } else {
+      form.writer.unbindForm(form.ctx, '101')
+      assert.deepEqual(JSON.parse(form.disk.get(form.formsPath)), {})
+      assert.deepEqual(JSON.parse(form.disk.get(form.sizesPath)), {})
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.updater.inspectCaches().publications, 1, 'real unbind retains the unsettled Form publication tail')
+    form.writer.bindForm(form.ctx, '101', 'target', 2)
+    let next
+    if (readded) {
+      next = f.updater.refreshProjectCards('target')
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(form.frames.length, 3, 'a new Form lifetime renders while the old send is held')
+      assert.equal(f.sent.length, 1, 'the new Form lifetime inherits the retired publication tail')
+      assert.equal(active, 1)
+    }
+    release()
+    await Promise.all([first, queued, next])
+    await f.updater.flushCardRefreshes()
+    assert.equal(maximum, 1, 'real removal/rebind never permits concurrent updateForm calls for the same ID')
+    assert.equal(active, 0)
+    assert.deepEqual(f.sent.map(item => item.data.frame), readded ? [1, 3] : [1],
+      'real unbind fences the old queued refresh even if persistence fails and the same binding returns')
+    assert(f.sent.every(item => item.id === '101'))
+    assert.equal(f.refreshes + f.loads + f.preparations + f.builds + f.cached.length, 0,
+      'default mainProcess=false uses no Main registry, committed reader, frame builder or cache writer')
+    assert.equal(f.updater.inspectCaches().publications, readded ? 1 : 0,
+      'settlement reclaims retired records without deleting a replacement publication')
+    for (const key of ['identities', 'requests']) assert.equal(f.updater.inspectCaches()[key], 0)
+    form.writer.unbindForm(form.ctx, '101')
+    await new Promise(resolve => setImmediate(resolve))
+    for (const key of ['publications', 'identities', 'requests']) {
+      assert.equal(f.updater.inspectCaches()[key], 0, 'real Form removal reclaims settled ' + key)
+    }
+    assert.equal(form.memory.fds.size, 0)
+    assert(![...form.disk.keys()].some(file => file.endsWith('.tmp')))
+  }
+  for (const readded of [false, true]) for (const succeeds of [false, true]) {
+    const f = fixture()
+    let release, active = 0, maximum = 0
+    const held = new Promise(resolve => { release = resolve })
+    f.send = async () => {
+      maximum = Math.max(maximum, ++active)
+      try {
+        if (f.sent.length === 1) {
+          await held
+          if (!succeeds) throw Error('retired delivery refused')
+        }
+      } finally { active-- }
+    }
+    const first = f.updater.refreshProjectCards('target', '', true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(active, 1, 'retirement must interrupt an actual updateForm')
+    delete f.entries['101']
+    f.registryChanged()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.updater.inspectCaches().publications, 1, 'retirement retains the unsettled publication tail')
+    let second
+    if (readded) {
+      f.entries['101'] = {projectId: 'target', dimension: 2}
+      f.registryChanged()
+      f.revision = 2
+      second = f.updater.refreshProjectCards('target', '', true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(f.loads, 2, 'the new lifetime prepares while the retired send is pending')
+      assert.equal(f.sent.length, 1, 'the re-added ID queues behind its retired updateForm tail')
+      assert.equal(f.updater.inspectCaches().publications, 1)
+    }
+    release()
+    await Promise.all([first, second])
+    await f.updater.flushCardRefreshes()
+    assert.equal(maximum, 1, 're-added form IDs never send concurrently with their retired lifetime')
+    assert.equal(active, 0)
+    assert.equal(f.sent.length, readded ? 2 : 1)
+    assert.equal(f.cached.length, readded ? 1 : 0, 'retired delivery settlement cannot advance the cache')
+    if (readded) {
+      assert.equal(f.sent[1].data.sourceVersion.revision, 2)
+      assert.equal(f.cached[0].frame.sourceVersion.revision, 2)
+      assert.equal(f.updater.inspectCaches().publications, 1, 'old-tail cleanup cannot remove a new publication')
+      delete f.entries['101']
+    }
+    f.registryChanged()
+    await new Promise(resolve => setImmediate(resolve))
+    for (const key of ['publications', 'identities', 'requests']) {
+      assert.equal(f.updater.inspectCaches()[key], 0, 'settled retirement reclaims ' + key)
+    }
+  }
+  for (const method of ['refreshProjectCards', 'refreshForms']) for (const newer of [false, true]) {
+    const f = fixture()
+    let release
+    const held = new Promise(resolve => { release = resolve })
+    f.refreshing = async () => { if (f.refreshes === 1) await held }
+    const refresh = () => method === 'refreshForms' ? f.updater.refreshForms() :
+      f.updater.refreshProjectCards('target', '', true)
+    const older = refresh()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.refreshes, 1)
+    assert.equal(f.updater.inspectCaches().requests, 1, 'the older request is waiting before registry publication')
+    assert.equal(f.updater.inspectCaches().identities, 0)
+    delete f.entries['101']
+    f.registryChanged()
+    f.entries['101'] = {projectId: 'target', dimension: 2}
+    f.registryChanged()
+    if (newer) {
+      await refresh()
+      assert.equal(f.sent.length, 1)
+      delete f.entries['101']
+      f.registryChanged()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(f.updater.inspectCaches().publications, 0)
+      f.entries['101'] = {projectId: 'target', dimension: 2}
+      f.registryChanged()
+    }
+    const sent = f.sent.length, loads = f.loads
+    release()
+    await older
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, sent, method + ' cannot resurrect an ID removed while awaiting the registry')
+    assert.equal(f.loads, loads, 'a retired request cannot even start a committed read for the re-added ID')
+    for (const key of ['publications', 'identities', 'requests']) assert.equal(f.updater.inspectCaches()[key], 0)
+    await refresh()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, sent + 1, 'a fresh request can publish the re-added form ID')
+    assert.equal(f.sent.at(-1).id, '101')
   }
   const mutations = {
     binding: f => { f.entries['101'].projectId = 'other' },
@@ -1225,7 +1829,7 @@ async function updaterChecks(version, saved) {
     release(saved)
     await pending
     assert.equal(f.refreshes, 1)
-    assert.equal(f.sent.length, 0, mode + ' cache update during loadState prevents a stale send')
+    assert.equal(f.sent.length, 0, mode + ' cache update during committed read prevents a stale send')
   }
   for (const [mode, mutate] of Object.entries(mutations)) {
     const f = fixture()

@@ -9,7 +9,7 @@ import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { publishLiveWidget, bindLiveForm, WIDGET_ADDED } from '../vera/LiveWidgetPublish'
 import { FormBindingRefreshError } from '../vera/FormBindingTransport'
-import { refreshForms } from '../vera/FormUpdater'
+import { refreshProjectListForms } from '../vera/FormUpdater'
 import { widgetRefinementPrompt, widgetRepairNote } from '../vera/VeraWidgetRefine'
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
@@ -2988,7 +2988,7 @@ host.worldGuide = this.worldGuide
       const saved = await store.createVersion(project, source, program, note,
         this.requestHistory, this.acceptedOrigin, this.acceptedComposition, this.acceptedRequest, version,
         this.acceptedMetrics, preserved, veraStateStamp(program))
-      refreshForms()
+      refreshProjectListForms()
       if (!current()) { return false }
       this.baseVersionId = saved.id
       if (this.makeWidget) { this.widgetBase = source }
@@ -4460,7 +4460,6 @@ host.worldGuide = this.worldGuide
 
   /**
    * Save the widget, and put it on the home screen: on the card it was opened for, or a new one when there are none.
-   * Cards already there draw the saved version on their own (commitSave refreshes them).
    */
   private async addToHomeScreen(leave: boolean): Promise<void> {
     if (this.disposed || this.generating || this.saving || this.widgetAdding || this.widgetChecking || this.widgetStateLoading) { return }

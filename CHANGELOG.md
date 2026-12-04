@@ -1,16 +1,38 @@
 # Changelog
 
-## Widget Snapshot Pipeline: Stage 1C — Steps 0/1, partial Step 2, Step 3.1
+## Widget Snapshot Pipeline: Stage 1C — Steps 0/1, partial Step 2, Step 3 accepted
 
 ### Status and sequencing
 
-- Stage 1B handoff is administratively accepted, not empirically passed. Steps 0/2 remain partial; Steps 2.1/2.2 retain inactive foundations and Main/Form retain compatibility rendering. Step 3.1 binding ownership is implemented locally, pending review/device verification. Strict Main push (3.2/3.3), actions, cache and new fallback remain inactive; permissions/signing are unchanged.
-- User deferred S1C-P1 and Step 2.3 implementation/acceptance on 2026-12-01, selecting `formRenderBudgetMs = 2000` as inactive policy, not a measured guarantee, and releasing only that Step 2 → 3 dependency. P1 lifecycle/overrun/interrupted-write, BFU/EL2 and full S1C-AC-01 obligations remain. S1C-P2 is OPEN and gates Step 4: authenticated action delivery/identity, duplicates/identifiers/order, cold start, denial and background commit/delivery/cache/effect budgets remain unverified.
+- Stage 1B handoff is administratively accepted, not empirically passed. Steps 0/2 remain partial; Main/Form retain compatibility rendering. Step 3 (3.1–3.3) is implemented and CLOSED by user-scoped acceptance on 2026-12-03, not full empirical coverage. Committed-state Main push, delivery-gated cache publication and live-version reconciliation are integrated; Step 4 actions and strict/new Form fallback remain inactive. Permissions/signing are unchanged.
+- User deferred S1C-P1 and Step 2.3 implementation/acceptance on 2026-12-01, selecting `formRenderBudgetMs = 2000` as inactive policy, not a measured guarantee, and releasing only that Step 2 → 3 dependency. P1 lifecycle/overrun/interrupted-write, BFU/EL2 and full S1C-AC-01 obligations remain. S1C-P2 scoped closure and retained limitations are summarized below.
 - S1C-P3 CLOSED by user-scoped acceptance on 2026-12-02: maxima, sustained rate/payload boundaries and larger installed cards are waived (accepted 2×2 equivalence), not empirically passed. This releases the Step 3 prerequisite only, not production integration or full Stage 1C acceptance. Serialized/coalesced provider updates are conservative policy, not guaranteed throughput.
 
-### Inactive architecture
+### Step 3 scoped acceptance — 2026-12-03
 
-- [Digest](entry/src/main/ets/runtime/WidgetFrameDigest.ets): synchronous `sha256:` over exact canonical UTF-8 payload, distinct from preview/StateManager digests and Format 2 `payloadHash`; LEGACY retains revision `0`/empty digest. [Builder](entry/src/main/ets/runtime/WidgetFrameBuilder.ets): resolved immutable program identity plus committed encoded state/metadata; pure journaled widget/draw execution, no ambient time, initialization or effects; aggregate 100000 steps/default 100 ms. Shared projector preserves compatibility; strict limits are 40 nodes, depth 4, text 256 and 8000 UTF-8 bytes including metadata/actions, versus compatibility’s 8000 characters. UI slice/yield policy remains provisional at 8 ms pending Step 3 measurements.
+- User explicitly accepted closing Step 3 with actual input/render latency, worst-case load and remaining failure/race scenarios unmeasured. This is scoped acceptance, not proof of every normative acceptance condition or full Stage 1C acceptance. Existing P1/Step 2.3 deferrals remain; the later P2 disposition is recorded below.
+- On one connected phone, two dedicated installed 2×2 cards bound to one isolated fixture passed all 20 persisted-update/flush samples: two successful deliveries, one shared build, one cache write and matching readback per sample. Schedule-to-last-delivery p95/max were 32/33 ms; flush p95/max were 32/33 ms. API completion and cache persistence are not launcher-render latency or launcher cache reuse.
+- A burst of 12 saves across three fixtures preserved the bound project's last revision, coalescing behind one natural fixed window that fired after 5001 ms; its final frame was built once and delivered to both cards. Selected live-version change passed delivery/cache assertions. Only one project/dimension had installed cards; this does not establish worst-case multi-project/multi-dimension rendering capacity.
+- With dirty state in all three fixtures, real backgrounding saved all three; both card deliveries and cache readback completed before BG_SETTLED at 58 ms, without observed grant expiration. Foreground status verified all three committed states; user reported counter 26 on the home screen. This sample does not establish a universal suspension deadline.
+- The 8 ms UI slice and 100 ms frame deadline remain provisional policy, not validated input/render thresholds. No exact failure threshold is required for a bounded pass, but these measurements do not establish an unmeasured limit.
+- Isolated fixtures/cards, device data, private evidence and backups are retained. Following separate explicit approval on 2026-12-04, reusable P2 code/integration was archived in git-ignored `.local-s1c-p2/` and active hooks/isolation were removed to restore normal startup/Form callbacks; Step 3 production changes remain intact.
+
+### S1C-P2 scoped closure — 2026-12-04
+
+- Administratively CLOSED by owner-scoped acceptance on 2026-12-04, not an empirical full pass; only the P2 prerequisite is released, Step 4 stays inactive, and P1/Step 2.3 are unaffected.
+- Selected Call and `PER_FRAME`, without an ID deduplication window; these are policy choices, not implemented production Actor admission.
+- Cold 20 / warm 20 isolated commit/update observations, not production Actor work: median tap→receiver/API was 245/277.5 ms cold and 10.5/38 ms warm; API completion ≠ render.
+- B: 103 spaced receipts had no observed ID collisions; fast callbacks/recreation remain untested. One noncommit refusal had no observed repeats over ~139 s, not a retry guarantee.
+- Two cold resource trials were denied on their first request (`9900002`), with zero state advances; successful retention and expiry remain unverified.
+- Selected transient-task protection, one process-wide chain coordinated with checkpoint/flush and busy rejection; action/effect budgets are 10000/5000 ms policy, not guarantees.
+- Denial policy rejects before activation, Actor dispatch, mutation or effects, with no automatic retry and the card unchanged; production enforcement is unverified.
+- Expiry/deadline policy stops new turns/effects, fences late callbacks, preserves completed commits and forbids automatic retry; busy remains until outstanding writes/updates settle.
+- Fail-closed: state-changing actions stay disabled until trusted authorization; `callerAuthentication=unverified`. Current manifest/signing baseline accepted unchanged, not proven minimal.
+- With explicit owner approval, P2 sources, integration snapshots and a checked reactivation patch are retained in git-ignored `.local-s1c-p2/`; active hooks/registrations/isolation were removed. `./update-phone.sh` built and updated in place with identity/first-install time preserved; device data, fixtures, evidence and backups remain untouched.
+
+### Architecture foundations
+
+- [Digest](entry/src/main/ets/runtime/WidgetFrameDigest.ets): synchronous `sha256:` over exact canonical UTF-8 payload, distinct from preview/StateManager digests and Format 2 `payloadHash`; LEGACY retains revision `0`/empty digest. [Builder](entry/src/main/ets/runtime/WidgetFrameBuilder.ets): resolved immutable program identity plus committed encoded state/metadata; pure journaled widget/draw execution, no ambient time, initialization or effects; aggregate 100000 steps/default 100 ms. Shared projector preserves compatibility; strict limits are 40 nodes, depth 4, text 256 and 8000 UTF-8 bytes including metadata/actions, versus compatibility’s 8000 characters. UI slice/yield policy remains provisional at 8 ms; the scoped Step 3 samples do not establish worst-case input/render responsiveness.
 - [Snapshot store/reader](entry/src/main/ets/runtime/WidgetSnapshotStore.ets) and [I/O](entry/src/main/ets/runtime/WidgetSnapshotIo.ets): EL1 `(appId, dimension)` cache, Main sole writer/Form read-only; positive successful delivery required, per-app FIFO, stale-revision rejection, atomic rename without fsync, 24576-byte file cap independent of strict frame cap. Invalid/failed writes preserve the previous entry; cache failure is isolated from AppState/delivery.
 - [WidgetStateReader](entry/src/main/ets/runtime/WidgetStateReader.ets) uses an independent Task Pool task for MAIN-only `StateIo.readCommittedReadOnly`, outside the actor queue: owned readonly results, no lock, recovery, publication or writes; malformed/miscorrelated replies fail closed. Stage 1B ownership is unchanged.
 

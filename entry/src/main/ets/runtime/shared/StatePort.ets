@@ -17,6 +17,7 @@ export interface StateVersion {
 }
 
 export interface StateSnapshot {
+  readonly format: 'FORMAT2' | 'LEGACY'
   readonly identity: StateIdentity
   readonly version: StateVersion
   readonly encoded: string

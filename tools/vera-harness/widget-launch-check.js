@@ -4,6 +4,10 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript');
 const { loadSource, loadVera, sourceRoot } = require('./source-loader');
+function syntaxErrors(compiled) {
+  return (compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error)
+    .map(d => ({ code: d.code, start: d.start, message: ts.flattenDiagnosticMessageText(d.messageText, '\n') }));
+}
 const navigation = loadVera('AppNavigation');
 const file = path.join(sourceRoot, 'entryability/EntryAbility.ets');
 const source = fs.readFileSync(file, 'utf8');
@@ -12,7 +16,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   reportDiagnostics: true
 });
-assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [],
+assert.deepEqual(syntaxErrors(compiled), [],
   'EntryAbility must transpile without syntax errors');
 
 const project = { id: 'project-1' };
@@ -212,7 +216,7 @@ function extractMethods(source, names, state, dependencies = {}) {
   const compiled = ts.transpileModule('class ComponentMethods {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
   });
-  assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+  assert.deepEqual(syntaxErrors(compiled), []);
   const prototype = new Function(...Object.keys(dependencies), compiled.outputText + '\nreturn ComponentMethods.prototype;')
     (...Object.values(dependencies));
   for (const name of names) { state[name] = prototype[name].bind(state); }
@@ -233,7 +237,7 @@ function nativeControl(source, marker, state, scope = {}) {
       const compiled = ts.transpileModule('function value() { return (' + expression.arguments[0].getText(parsed) + '); }', {
         compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
       });
-      assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+      assert.deepEqual(syntaxErrors(compiled), []);
       const value = new Function(...Object.keys(scope), compiled.outputText + '\nreturn value;')(...Object.values(scope));
       Object.defineProperty(control, name, { get: () => value.call(state) });
     }
@@ -272,7 +276,7 @@ function projectModalFixture() {
   extractMethods(source, ['clearPanels', 'closePanels', 'handleBack', 'viewSource', 'viewMetrics',
     'openRename', 'openIconPicker', 'previewWidget', 'setIcon', 'changeRename', 'finishRename', 'submitRename', 'doRename',
     'destinationHidden', 'aboutToDisappear'], state, {
-    store, refreshForms: refresh, ProjectShortcutState: { Unknown: 'unknown' }, projectOperations,
+    store, refreshProjectListForms: refresh, ProjectShortcutState: { Unknown: 'unknown' }, projectOperations,
     ProjectOperationStatus: { Failed: 'failed' }
   });
   const cancellations = [];
@@ -836,7 +840,7 @@ async function test(name, run) {
       const compiled = ts.transpileModule('class PageMethods {\n' + match[0] + '\n}', {
         compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
       });
-      assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+      assert.deepEqual(syntaxErrors(compiled), []);
       return new Function('AppRouteParams', compiled.outputText + '\nreturn PageMethods.prototype.' + name + ';')
         (navigation.AppRouteParams).bind(state);
     };
@@ -890,12 +894,12 @@ async function test(name, run) {
     assert.doesNotMatch(source, /@Entry|Navigation\(|\.overlay\(/);
     assert.match(shell, /import\s*\{ AppsPage \}\s*from '\.\/AppsPage'/);
     assert.match(shell, /else if \(name === 'apps'\)\s*\{\s*AppsPage\(\{ params: params \}\)/);
-    const click = source.match(/\.onClick\(\(\) => \{([\s\S]*?)^    \}\)/m);
+    const click = source.match(/^    \.onClick\(\(\) => \{([\s\S]*?)^    \}\)/m);
     assert(click, 'an app row must navigate to its project');
     const compiled = ts.transpileModule('function open(row: any) {\n' + click[1] + '\n}', {
       compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
     });
-    assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+    assert.deepEqual(syntaxErrors(compiled), []);
     const routes = [];
     new Function('AppRouteParams', compiled.outputText + '\nreturn open;')(navigation.AppRouteParams)
       .call({ pathStack: { pushPath(route) { routes.push(snapshot(route)); } } }, { project });

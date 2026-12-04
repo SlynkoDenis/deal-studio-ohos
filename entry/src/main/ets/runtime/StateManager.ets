@@ -368,8 +368,10 @@ export class StateManager implements StatePort {
     }, encoded), this.appId).value
   }
 
-  private makeSnapshot(encoded: string, generation: number, revision: number): StateSnapshot {
+  private makeSnapshot(encoded: string, generation: number, revision: number,
+      format: 'FORMAT2' | 'LEGACY'): StateSnapshot {
     return {
+      format: format,
       identity: { appId: this.appId, stamp: this.stamp },
       version: { vmGeneration: generation, revision: revision },
       encoded: encoded, digest: snapshotDigest(encoded)
@@ -380,6 +382,7 @@ export class StateManager implements StatePort {
     let current = this.snapshot
     if (current === null) { return null }
     return {
+      format: current.format,
       identity: { appId: current.identity.appId, stamp: current.identity.stamp },
       version: { vmGeneration: current.version.vmGeneration, revision: current.version.revision },
       encoded: current.encoded, digest: current.digest
@@ -475,7 +478,7 @@ export class StateManager implements StatePort {
       if (result.kind === 'READY' && result.stamp === this.stamp) {
         if (result.encodedState === undefined) { throw new StateManagerError('STATE_CORRUPTED', 'load-payload') }
         let decoded = this.decode(result.encodedState, generation, revision)
-        snapshot = this.makeSnapshot(result.encodedState, generation, revision)
+        snapshot = this.makeSnapshot(result.encodedState, generation, revision, result.format as 'FORMAT2' | 'LEGACY')
         if (!preserve) { root = decoded }
       }
       this.assertLive()
@@ -602,6 +605,7 @@ export class StateManager implements StatePort {
         if (this.loaded.header !== undefined) { this.loaded.header.vmGeneration = generation }
         if (this.snapshot !== null) {
           this.snapshot = {
+            format: 'FORMAT2',
             identity: { appId: this.appId, stamp: this.stamp },
             version: { vmGeneration: generation, revision: this.revision },
             encoded: this.snapshot.encoded, digest: this.snapshot.digest
@@ -938,7 +942,7 @@ export class StateManager implements StatePort {
     let snapshot: StateSnapshot | null = null
     let committed: LoadResult
     try {
-      snapshot = this.makeSnapshot(capture.encoded, this.generation, result.revision)
+      snapshot = this.makeSnapshot(capture.encoded, this.generation, result.revision, 'FORMAT2')
       committed = {
         kind: 'READY', format: 'FORMAT2', source: 'MAIN', stamp: this.stamp,
         matchingStamp: true, encodedState: capture.encoded, recovered: false,
@@ -960,7 +964,7 @@ export class StateManager implements StatePort {
           throw new StateManagerError('STATE_COMMIT_UNCERTAIN', 'snapshot-reread')
         }
         this.decode(loaded.encodedState, this.generation, result.revision)
-        snapshot = this.makeSnapshot(loaded.encodedState, this.generation, result.revision)
+        snapshot = this.makeSnapshot(loaded.encodedState, this.generation, result.revision, 'FORMAT2')
         committed = this.copyLoad(loaded)
       } catch (_error) { this.fault('STATE_COMMIT_UNCERTAIN', 'snapshot-reread'); return }
     }

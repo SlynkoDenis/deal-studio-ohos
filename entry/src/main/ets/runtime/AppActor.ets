@@ -13,7 +13,7 @@ import { ProgramRef, AcquireOptions, RuntimeMode } from './shared/Messages'
 import { StageTrace, StateLifecycleDiag } from './trace/StageTrace'
 import { HostActor } from './InProcessHost'
 import type { StatePort, StateTransaction, StateAcceptanceResult, ReloadResult, StateStorageFactory,
-  StateStoragePort, StateDiagnostic } from './shared/StatePort'
+  StateStoragePort, StateDiagnostic, StateSnapshot } from './shared/StatePort'
 import type { CommitResult } from './StateIo'
 import { CommitPolicy, StateTurnSource } from './CommitPolicy'
 
@@ -126,6 +126,14 @@ export class AppActorTurnCoordinator {
   phase(): AppActorTurnPhase {
     this.observeFault()
     return this.currentPhase
+  }
+
+  committedStateAvailable(): boolean {
+    let status = this.state.status()
+    return !this.fenced && !this.closed && !this.exclusive && !this.recoveryGate &&
+      this.shutdownPromise === null && this.currentPhase !== 'FAULTED' &&
+      status.mode === this.mode && status.vmGeneration === this.generation && !status.needsReload &&
+      (status.phase === 'READY' || status.phase === 'DEGRADED')
   }
 
   private observeFault(): void {
@@ -920,6 +928,20 @@ export class AppActor implements HostActor {
     let phase = this.manager!.status().phase
     return phase !== 'NEW' && phase !== 'STARTING' && phase !== 'CLOSED' && phase !== 'FAULTED' &&
       this.coordinator!.phase() !== 'FAULTED'
+  }
+
+  committedState(): StateSnapshot | null {
+    if (this.disposed || this.cancelled || !this.active || this.pendingInitializations !== 0 ||
+        this.mode !== 'LIVE_PERSISTENT' || this.manager === null || this.coordinator === null ||
+        this.program === null || !this.coordinator!.committedStateAvailable()) { return null }
+    let status = this.manager!.status()
+    let snapshot = this.manager!.committedSnapshot()
+    if (snapshot === null || snapshot.identity.appId !== this.persistKey ||
+        snapshot.identity.stamp !== this.program!.stamp || status.mode !== this.mode ||
+        snapshot.version.vmGeneration !== status.vmGeneration || snapshot.version.revision !== status.baseRevision) {
+      return null
+    }
+    return snapshot
   }
 
   durablePublished(): boolean { return this.durable }

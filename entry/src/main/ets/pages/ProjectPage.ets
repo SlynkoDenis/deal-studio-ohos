@@ -1,6 +1,6 @@
 import { copyText } from '../components/Clipboard'
 import { Project, Version, VersionMetrics, store } from '../vera/ProjectStore'
-import { refreshForms } from '../vera/FormUpdater'
+import { refreshProjectListForms } from '../vera/FormUpdater'
 import { projectIconResource } from '../vera/ProjectIcons'
 import { IconPicker } from '../components/IconPicker'
 import { confirmDeleteProject } from '../components/ProjectRows'
@@ -587,7 +587,7 @@ export struct ProjectPage {
       }
       await store.createVersion(projectId, removal.source, removal.vbc2, WIDGET_REMOVED_NOTE, removal.prompt, latest.origin,
         latest.composition, '', latest.id, null, saved, veraStateStamp(removal.vbc2))
-      refreshForms()
+      refreshProjectListForms()
       if (this.pageVisible && projectId === this.projectId) { this.showProjectMessage('Widget removed') }
     } catch (e) {
       if (this.pageVisible && projectId === this.projectId) {
@@ -657,7 +657,7 @@ export struct ProjectPage {
       this.showProjectMessage('Mini-application was deleted, but its shortcut cannot be removed.')
     }
     this.reload()
-    refreshForms();
+    refreshProjectListForms();
     if (status === ProjectOperationStatus.ProjectDeleted || status === ProjectOperationStatus.NotFound ||
         status === ProjectOperationStatus.ProjectDeletedShortcutRemovalFailed) {
       this.returnToIndex()
@@ -1084,7 +1084,7 @@ export struct ProjectPage {
     if (icon === this.project!.icon) { return }
     store.updateProject(this.projectId, this.project!.name, icon)
     this.reload()
-    refreshForms()
+    refreshProjectListForms()
 
 
     if (this.project !== null && this.versions.length >= 0) {
@@ -1147,7 +1147,7 @@ export struct ProjectPage {
     store.updateProject(this.projectId, name, this.project!.icon)
     this.closePanels()
     this.reload()
-    refreshForms()
+    refreshProjectListForms()
 
     if (this.project !== null && this.versions.length >= 0) {
       let context = (): common.UIAbilityContext => this.getUIContext().getHostContext() as common.UIAbilityContext

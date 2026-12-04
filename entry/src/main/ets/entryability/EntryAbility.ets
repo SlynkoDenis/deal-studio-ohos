@@ -2,7 +2,7 @@ import { UIAbility, Want, AbilityConstant, contextConstant } from '@kit.AbilityK
 import { window } from '@kit.ArkUI'
 import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 import { hilog } from '@kit.PerformanceAnalysisKit'
-import { refreshForms } from '../vera/FormUpdater'
+import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { settings } from '../vera/SettingsStore'
@@ -86,6 +86,13 @@ export default class EntryAbility extends UIAbility {
     store.init(this.context.filesDir)
     formBindings.init(this.context.filesDir)
     AbilityContext.value = this.context
+    configureCardRefreshCommittedReader((appId: string) => InProcessHost.get().committedState(appId))
+    store.setWidgetStateRemovedListener(removeWidgetState)
+    store.setLiveVersionChanged((projectId: string): void => {
+      reconcileProject(projectId).catch((e: Error): void => {
+        hilog.error(DOMAIN, 'VERA', 'Live-version widget reconciliation failed: ' + e.message)
+      })
+    })
     refreshFormBindings(this.context).catch((e: Error): void => {
       hilog.error(DOMAIN, 'VERA', 'Initial widget bindings refresh failed: ' + e.message)
     })
@@ -1005,6 +1012,10 @@ export default class EntryAbility extends UIAbility {
       try { hilog.error(DOMAIN, 'VERA', 'Background state checkpoint failed') } catch {}
     }
     finally {
+      try { await flushCardRefreshes() }
+      catch {
+        try { hilog.error(DOMAIN, 'VERA', 'Background widget flush failed') } catch {}
+      }
       cancelGrant()
       StateLifecycleDiag.emit('MAIN', 'BG_SETTLED', operation, hostResolved ? 'HOST_RESOLVED' : 'HOST_REJECTED',
         StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)

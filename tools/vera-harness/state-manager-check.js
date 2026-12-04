@@ -657,6 +657,7 @@ test('committed snapshots and status are defensive; dirty capture is distinct an
   const original = c.manager.committedSnapshot()
   assert.equal(original.version.vmGeneration, 4)
   assert.equal(original.version.revision, 7)
+  assert.equal(original.format, 'FORMAT2')
   assert.equal(original.digest, 'sha256:' + crypto.createHash('sha256').update(original.encoded).digest('hex'))
   assert.notEqual(original.digest, disk.header.payloadHash)
   const exposed = c.manager.committedSnapshot()
@@ -666,6 +667,7 @@ test('committed snapshots and status are defensive; dirty capture is distinct an
   exposed.version.revision = 90
   exposed.encoded = 'wrong'
   exposed.digest = 'wrong'
+  exposed.format = 'LEGACY'
   const status = c.manager.status()
   status.phase = 'FAULTED'
   status.baseRevision = 90
@@ -1298,6 +1300,9 @@ for (const variant of ['ABSENT', 'MAIN', 'LEGACY', 'BAK', 'MISMATCH']) {
     assert.equal(c.manager.status().phase, 'STARTING')
     fails(() => c.manager.beginTurn('IMMEDIATE'), 'STATE_NOT_READY')
     const oldEncoded = c.storage.disk.encodedState
+    if (!['ABSENT', 'MISMATCH'].includes(variant)) {
+      assert.equal(c.manager.committedSnapshot().format, disk.format)
+    }
     const publication = await c.manager.publishGeneration()
     assert.equal(c.manager.status().phase, 'READY')
     if (variant === 'ABSENT') {
@@ -1315,10 +1320,15 @@ for (const variant of ['ABSENT', 'MAIN', 'LEGACY', 'BAK', 'MISMATCH']) {
     }
     assert.equal(get(c.manager), ['ABSENT', 'MISMATCH'].includes(variant) ? 99 : 3)
     assert.equal(c.manager.committedSnapshot() === null, ['ABSENT', 'MISMATCH'].includes(variant))
+    if (c.manager.committedSnapshot() !== null) {
+      assert.equal(c.manager.committedSnapshot().format, 'FORMAT2')
+      assert.equal(c.manager.committedSnapshot().version.revision, variant === 'LEGACY' ? 0 : 7)
+    }
     if (variant === 'BAK') assert(c.events.some(event => event.code === 'STATE_RECOVERY'))
     const tx = c.manager.beginTurn('IMMEDIATE', 'INIT')
     const accepted = await c.manager.commitTurn(tx)
     assert.equal(accepted.status, ['ABSENT', 'MISMATCH'].includes(variant) ? 'COMMITTED' : 'UNCHANGED')
+    assert.equal(c.manager.committedSnapshot().format, 'FORMAT2')
     if (variant === 'ABSENT') {
       const request = c.storage.calls.find(call => call.kind === 'commit').input
       assert.deepEqual(request.pre, { appId: APP, vmGeneration: 1, baseRevision: 0 })

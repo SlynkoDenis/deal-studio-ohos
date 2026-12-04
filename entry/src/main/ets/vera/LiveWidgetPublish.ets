@@ -6,7 +6,7 @@ import { AbilityContext } from './VeraPermissions'
 import { FormBindRequest } from './FormBindingContract'
 import { requestFormBinding } from './FormBindingTransport'
 import { validFormId, validFormProject } from './FormBindingIo'
-import { mainLiveBinding } from './FormUpdater'
+import { prepareInitialLiveBinding } from './FormUpdater'
 
 /** What publishLiveWidget answers when the card is on the home screen; anything else says what to do next. */
 export const WIDGET_ADDED: string = 'Widget added to home screen'
@@ -34,7 +34,7 @@ export async function publishLiveWidget(projectId: string): Promise<string> {
       formProvider.openFormManager(want)
       return 'Your launcher opened its widget list. Pick VERA live app: it will show this app.'
     }
-    await formProvider.requestPublishForm(want, await mainLiveBinding(projectId))
+    await formProvider.requestPublishForm(want, await prepareInitialLiveBinding(projectId))
     return WIDGET_ADDED
   } catch (error) { throw error as Error }
 }

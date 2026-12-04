@@ -15,6 +15,7 @@ interface FormRegistryView {
   forms: Record<string, string>
   sizes: Record<string, number>
   running: string[]
+  owned: string[]
   tail: Promise<void>
 }
 
@@ -29,7 +30,7 @@ function viewFor(root: string): FormRegistryView {
   let known: FormRegistryView | undefined = views.get(root)
   if (known !== undefined) { return known }
   let created: FormRegistryView = {
-    formsStatToken: null, formSizesStatToken: null, forms: {}, sizes: {}, running: [], tail: Promise.resolve()
+    formsStatToken: null, formSizesStatToken: null, forms: {}, sizes: {}, running: [], owned: [], tail: Promise.resolve()
   }
   views.set(root, created)
   return created
@@ -62,6 +63,13 @@ function copyValidatedFormSizes(value: Record<string, number>): Record<string, n
   return result
 }
 
+let registryChanged: (() => void) | null = null
+let formRemoved: ((formId: string) => void) | null = null
+
+export function setFormRegistryChanged(listener: () => void): void { registryChanged = listener }
+export function setFormRemoved(listener: (formId: string) => void): void { formRemoved = listener }
+export function notifyFormRemoved(formId: string): void { if (formRemoved !== null) { formRemoved(formId) } }
+
 export async function refreshFormBindings(context: common.Context,
   appliedOperation: 'BIND' | 'UNBIND' | 'SET_DIMENSION' | '' = ''): Promise<void> {
   let root: string = formRegistryRoot(context.filesDir)
@@ -88,15 +96,19 @@ export async function refreshFormBindings(context: common.Context,
     let nextSizes: Record<string, number> = reply.sizes === null ? view.sizes :
       copyValidatedFormSizes(reply.sizes)
     let infos: formInfo.RunningFormInfo[] = await formProvider.getPublishedRunningFormInfos()
-    let running: string[] = infos.filter((info: formInfo.RunningFormInfo): boolean =>
+    let owned = infos.filter((info: formInfo.RunningFormInfo): boolean =>
       info.bundleName === context.applicationInfo.name && info.moduleName === 'entry' &&
-      info.abilityName === 'VeraFormAbility' && info.formName === 'live' && validFormId(info.formId))
+      info.abilityName === 'VeraFormAbility' &&
+      (info.formName === 'live' || info.formName === 'widget') && validFormId(info.formId))
+    let running: string[] = owned.filter((info: formInfo.RunningFormInfo): boolean => info.formName === 'live')
       .map((info: formInfo.RunningFormInfo): string => info.formId)
     view.formsStatToken = reply.formsStatToken
     view.formSizesStatToken = reply.formSizesStatToken
     view.forms = nextForms
     view.sizes = nextSizes
     view.running = running
+    view.owned = owned.map((info: formInfo.RunningFormInfo): string => info.formId)
+    if (registryChanged !== null) { registryChanged() }
   })
   view.tail = pending.then((): void => {}, (): void => {})
   await pending
@@ -156,6 +168,8 @@ export class FormBindings {
       return empty
     }
   }
+
+  runningIds(): string[] { return viewFor(this.root()).owned.slice() }
 
   projectFor(formId: string): string { return this.read()[formId] || '' }
 

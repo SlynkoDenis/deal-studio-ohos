@@ -566,7 +566,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
         localRequests.push({prefix: loadVera('LlamaEngine').engine.buildPrompt(request)})
         return Object.assign(new GenerateResult(), {text: localResponse})
       }},
-      initTrace() {}, trace() {}, refreshForms() {}, appAgentHost: () => ({}),
+      initTrace() {}, trace() {}, refreshProjectListForms() {}, appAgentHost: () => ({}),
       window: {getLastWindow: async () => ({on() {}})},
       async writeWidget(program, ask, history, state) {
         writes.push({program, ask, history, state})

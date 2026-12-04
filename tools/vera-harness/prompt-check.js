@@ -227,7 +227,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const globals={...load(path.join(base,'SelectorMetrics.ets')),
       RunLogRecord:load(path.join(base,'VeraRunLog.ets')).RunLogRecord,appendRunLog:(_dir,rec)=>runLogs.push(rec),AppRouteParams:load(path.join(base,'AppNavigation.ets')).AppRouteParams,
       ...load(path.join(base,'AppName.ets')),withoutWidgetRequests:load(path.join(base,'ProjectText.ets')).withoutWidgetRequests,
-      veraStateStamp:load(path.join(base,'VeraStateStamp.ets')).veraStateStamp,hasWidgetFunction:load(path.join(base,'WidgetStatus.ets')).hasWidgetFunction,refreshForms:()=>{},
+      veraStateStamp:load(path.join(base,'VeraStateStamp.ets')).veraStateStamp,hasWidgetFunction:load(path.join(base,'WidgetStatus.ets')).hasWidgetFunction,refreshProjectListForms:()=>{},
       store:{createProject(name,icon){const project={id:'project-'+(projects.length+1),name,icon};projects.push(project);return project;},
         createVersion(projectId,source,vbc2,note,prompt,origin,composition,lastPrompt,parentVersionId,metrics){const version={id:'version-'+(versions.length+1),projectId,source,vbc2,note,prompt,origin,composition,lastPrompt,parentVersionId,metrics};versions.push(version);return version;},
         listVersions:projectId=>versions.filter(version=>version.projectId===projectId),

@@ -3340,6 +3340,9 @@ components/WidgetPreview.ets
 ["WidgetPreview.run","this.session = new WidgetSession(this.vbc2, 'preview', before)",[["if","session === this.session","then"],["try","catch"]]]
 runtime/AppActor.ets
 ["AppActor.ready","phase = this.manager!.status().phase",[]]
+["AppActor.committedState","this.disposed || this.cancelled || !this.active || this.pendingInitializations !== 0 ||\n    this.mode !== 'LIVE_PERSISTENT' || this.manager === null || this.coordinator === null ||\n    this.program === null || !this.coordinator!.committedStateAvailable()",[["if","this.disposed || this.cancelled || !this.active || this.pendingInitializations !== 0 ||\n    this.mode !== 'LIVE_PERSISTENT' || this.manager === null || this.coordinator === null ||\n    this.program === null || !this.coordinator!.committedStateAvailable()","condition"]]]
+["AppActor.committedState","status = this.manager!.status()",[]]
+["AppActor.committedState","snapshot = this.manager!.committedSnapshot()",[]]
 ["AppActor.version","status = this.manager!.status()",[]]
 ["AppActor.closeRuntime","manager !== null",[["if","manager !== null","condition"],["if","coordinator !== null","else"],["try","body"]]]
 ["AppActor.closeRuntime","await manager.close()",[["if","manager !== null","then"],["if","coordinator !== null","else"],["try","body"]]]
@@ -3462,8 +3465,6 @@ runtime/StateManager.ets
 ["StateManager.checkOnResume","this.active !== null",[["if","this.active !== null","condition"]]]
 ["StateManager.preparePromotion","this.mode === 'LIVE_PERSISTENT' || this.active !== null || this.pending !== 0",[["if","this.mode === 'LIVE_PERSISTENT' || this.active !== null || this.pending !== 0","condition"]]]
 ["StateManager.close","this.active !== null",[["if","this.active !== null","condition"]]]
-vera/FormUpdater.ets
-["mainLiveBinding","frame = new WidgetSession(version.vbc2, version.id, saved, flags)\n    .frame(projectId, project.name, project.icon, frame.dimension)",[["if","saved.length === 0","else"],["if","version === null || version.vbc2.length === 0","else"],["if","project === null","else"],["if","projectId.length === 0","else"],["try","body"]]]
 vera/LiveFormService.ets
 ["liveFrame","session = new WidgetSession(version.vbc2, version.id, result.encodedState, store.runtimeFlags())",[["try","body"]]]
 ["liveFrame","session.frame(projectId, project.name, project.icon, dimension)",[["try","body"]]]

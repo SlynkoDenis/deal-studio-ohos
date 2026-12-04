@@ -1,6 +1,6 @@
 import { Project, ProjectSummary, store } from '../vera/ProjectStore'
 import { projectOperations, ProjectOperationStatus } from '../vera/ProjectOperations'
-import { refreshForms } from '../vera/FormUpdater'
+import { refreshProjectListForms } from '../vera/FormUpdater'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { AbilityContext } from '../vera/VeraPermissions'
 import { common } from '@kit.AbilityKit'
@@ -121,7 +121,7 @@ async function deleteProject(ui: UIContext, id: string, done: (deleted: boolean)
   }
   done(status === ProjectOperationStatus.Success || status === ProjectOperationStatus.NotFound ||
     status === ProjectOperationStatus.ProjectDeletedShortcutRemovalFailed)
-  refreshForms()
+  refreshProjectListForms()
   if (status !== ProjectOperationStatus.Success) {
     const message = status === ProjectOperationStatus.ProjectDeletedShortcutRemovalFailed ?
       'Mini-application was deleted, but its shortcut cannot be removed.' : 'Error deleting mini-app.'

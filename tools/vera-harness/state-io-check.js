@@ -2523,6 +2523,24 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
+  await asyncTest('cache / delivered LEGACY frames round-trip with an empty digest until the first commit', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    for (const size of [2, 3, 4]) {
+      const frame = cacheFrame(0, size)
+      frame.sourceVersion.stateDigest = ''
+      assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'WRITTEN')
+      assert.deepEqual((await store.read(APP, size)).frame, structuredClone(frame))
+      assert.deepEqual(formRead(reader, APP, size).frame, structuredClone(frame))
+      const invalid = cacheFrame(1, size)
+      invalid.sourceVersion.stateDigest = ''
+      assert.equal(await store.writeAfterDelivery(APP, invalid, 1), 'INVALID')
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(1, size), 1), 'WRITTEN')
+      assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'STALE')
+      assert.equal(formRead(reader, APP, size).sourceVersion.revision, 1)
+    }
+    cacheOnly()
+  })
+
   await asyncTest('cache / pending and stored revisions monotonic independently per dimension', async () => {
     const store = cacheStore()
     poolAdapter.plans.push({ hold: true })

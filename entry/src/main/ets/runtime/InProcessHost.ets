@@ -13,6 +13,7 @@ import { GfxOp, pointerValue } from '../vera/VeraGfx'
 import { sceneEventValue, WorldSpec } from '../vera/VeraScene'
 import { StageTrace } from './trace/StageTrace'
 import { EffectResultHost } from './HostEffectsBridge'
+import type { StateSnapshot } from './shared/StatePort'
 
 export interface HostActor {
   ready(): boolean
@@ -21,6 +22,7 @@ export interface HostActor {
   reconcileState(): void | Promise<void>
   resume(): void | Promise<void>
   snapshot(): string | Promise<string>
+  committedState?(): StateSnapshot | null
   notifyStateSnapshot(): void | Promise<void>
   runWidgetRefresh(): void | Promise<void>
   saveNow(): boolean | Promise<boolean>
@@ -700,6 +702,40 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     entry.effectId = effectId
     entry.text = text
     return this.admit(lease.record!, entry, true)
+  }
+
+  committedState(appId: string): StateSnapshot | null | undefined {
+    let record = this.registry.get(appId)
+    if (record === undefined || record.options.mode !== 'LIVE_PERSISTENT' && !record.transitioning) {
+      return undefined
+    }
+    if (this.disposed || record.destroyed || record.fenced || record.closing || record.starting ||
+        record.transitioning || !record.initialized || record.retiring !== null || record.actor === null ||
+        record.appId !== appId || record.options.mode !== 'LIVE_PERSISTENT' || record.options.persistKey !== appId) {
+      return null
+    }
+    let actor = record.actor!
+    let fence = this.publicationFence(record)
+    let stamp = record.program.stamp
+    let revision = record.stateRevision
+    try {
+      this.assertRecordAdmission(record)
+      if (actor.committedState === undefined) { return null }
+      let snapshot = actor.committedState!()
+      if (snapshot === null || this.disposed || record.destroyed || record.fenced || record.closing ||
+          record.starting || record.transitioning || !record.initialized || record.retiring !== null ||
+          this.registry.get(appId) !== record || !this.records.has(record) || record.options.persistKey !== appId ||
+          record.program.stamp !== stamp || record.stateRevision !== revision ||
+          fence.incarnation !== record.actor || fence.appId !== record.appId ||
+          fence.runtimeMode !== record.options.mode || fence.vmGeneration !== record.vmGeneration ||
+          snapshot.identity.appId !== appId || snapshot.identity.stamp !== stamp ||
+          snapshot.version.vmGeneration !== fence.vmGeneration || snapshot.version.revision !== revision ||
+          !publicationCounter(snapshot.version.vmGeneration) || !publicationCounter(snapshot.version.revision)) {
+        return null
+      }
+      this.assertRecordAdmission(record)
+      return snapshot
+    } catch (_error) { return null }
   }
 
   requestSnapshot(handle: ActorHandle): Promise<string> {

@@ -259,8 +259,10 @@ function fixture(versionCount = 2) {
   }, logger)
   const operations = new operationsModule.ProjectOperations(store)
   const context = () => { assert.fail('An absent shortcut needs no launcher context') }
+  const removedStates = []
+  store.setWidgetStateRemovedListener((projectId, versionId) => removedStates.push([projectId, versionId]))
   memory.calls.length = 0
-  return {...memory, store, project, other, versions, operations, context,
+  return {...memory, store, project, other, versions, operations, context, removedStates,
     status: operationsModule.ProjectOperationStatus, errors, warnings, platformCalls}
 }
 
@@ -307,6 +309,7 @@ function preserved(f, index, other) {
   assert([...worker.memory.nodes.values()].every(node => node.owner === null), 'No worker locks may leak')
 }
 function deleted(f, other) {
+  assert.deepEqual(f.removedStates, [[f.project.id, undefined]], 'Notify once for the whole deleted project')
   assert.deepEqual(f.snapshot(projectDir), [
     [projectDir, null], [projectDir + '/assets', null], [projectDir + '/assets/nested', null],
     [projectDir + '/assets/nested/data.bin', 'nested saved data'],
@@ -337,6 +340,7 @@ check('missing directory code 13900002 still cleans up the index', async () => {
   const cached = f.store.summaryOf(f.project)
   f.erase(projectDir)
   await f.store.deleteProject(f.project.id)
+  assert.deepEqual(f.removedStates, [[f.project.id, undefined]])
   assert.deepEqual(deletionCalls(f), expectedDeletion(0))
   assert.deepEqual(f.snapshot(projectDir), [])
   assert.deepEqual(f.store.listProjects().map(p => p.id), [f.other.id])
@@ -369,6 +373,7 @@ for (const [name, makeError] of failures) {
       assert.equal(caught.stage, error == null ? 'cleanup-worker' : 'removal-list')
       return true
     })
+    assert.deepEqual(f.removedStates, [], 'Failed cleanup must not notify widget state removal')
     assert.deepEqual(indexCalls(f), [], 'Failed worker cleanup must not open the index for writing')
     assert.deepEqual(deletionCalls(f), [])
     assert.deepEqual(f.snapshot(), before)
@@ -397,6 +402,9 @@ check('unknown project leaves even an orphan directory untouched', async () => {
   f.file(root + '/unknown/nested/keep.json', '{"keep":true}')
   const before = f.snapshot()
   await f.store.deleteProject('unknown')
+  assert.equal(await f.store.deleteVersion('unknown', 'v0'), false)
+  assert.equal(await f.store.deleteVersion(f.project.id, 'missing'), false)
+  assert.deepEqual(f.removedStates, [], 'No-op deletions must not notify widget state removal')
   assert.deepEqual(mutations(f), [])
   assert.deepEqual(f.snapshot(), before)
 })
@@ -408,6 +416,7 @@ check('index open failure follows cleanup, invalidates summary, and retry remove
   assert.equal(cached.versions, 2)
   f.inject('open', isIndexTemp, error)
   await assert.rejects(f.store.deleteProject(f.project.id), caught => caught === error)
+  assert.deepEqual(f.removedStates, [], 'Failed metadata publication must not notify widget state removal')
   assert.deepEqual(deletionCalls(f), [
     ...expectedDeletion(2).slice(0, -4),
     {method: 'unlink', path: indexPath + '.tmp'}
@@ -433,6 +442,7 @@ check('partial metadata removal invalidates summary while preserving the index f
   assert.equal(cached.request, 'Request 1')
   f.inject('unlink', projectDir + '/v0.json', error)
   await assert.rejects(f.store.deleteProject(f.project.id), caught => caught === error)
+  assert.deepEqual(f.removedStates, [], 'Failed metadata publication must not notify widget state removal')
   assert.deepEqual(indexCalls(f), [])
   preserved(f, index, other)
   const summary = f.store.summaryOf(f.project)
@@ -449,6 +459,7 @@ check('last-version deletion propagates cleanup failure and retry deletes the pr
   const before = f.snapshot(), index = f.entries.get(indexPath), other = f.snapshot(root + '/' + f.other.id)
   f.inject('open', projectDir + '/v0.state.json.commit.lock', error)
   await assert.rejects(f.store.deleteVersion(f.project.id, f.versions[0].id), {code: 'STATE_UNAVAILABLE'})
+  assert.deepEqual(f.removedStates, [], 'Failed last-version deletion must not notify widget state removal')
   assert.deepEqual(indexCalls(f), [])
   assert.deepEqual(f.snapshot(), before)
   preserved(f, index, other)
@@ -520,6 +531,25 @@ for (const method of ['deleteProject', 'deleteVersion']) {
     deleted(f, before)
   })
 }
+
+check('published versions reject bytecode changes and duplicate publication without side effects', () => {
+  const f = fixture(), version = f.versions[1], notifications = []
+  f.store.setLiveVersionChanged(projectId => notifications.push(projectId))
+  const summary = f.store.summaryOf(f.project), summaryValue = {...summary}, before = f.snapshot()
+  f.calls.length = 0
+  assert.throws(() => f.store.updateVersionVbc2(f.project.id, version.id, 'changed bytecode'), /PROJECT_VERSION_IMMUTABLE/)
+  assert.equal(f.store.updateVersionVbc2(f.project.id, version.id, version.vbc2), undefined)
+  assert.throws(() => f.store.migrationMetadata().publishVersion(version), /PROJECT_VERSION_ALREADY_EXISTS/)
+  assert.throws(() => f.store.migrationMetadata().publishVersion({...version, vbc2: 'changed bytecode'}),
+    /PROJECT_VERSION_ALREADY_EXISTS/)
+  assert.deepEqual(f.snapshot(), before, 'Published metadata and state must remain unchanged')
+  assert.deepEqual(mutations(f), [])
+  assert(f.calls.every(call => ['stat', 'read', 'list'].includes(call.method)), 'Only reads are permitted')
+  assert.deepEqual(notifications, [])
+  assert.deepEqual(f.removedStates, [])
+  assert.strictEqual(f.store.summaryOf(f.project), summary, 'The cached summary must not be invalidated')
+  assert.deepEqual({...summary}, summaryValue)
+})
 
 const atomicTargets = [
   {
@@ -1040,7 +1070,63 @@ const removalRaces = [
 const removalOutcomes = events => events.filter(event =>
   ['CLEARED', 'VERSION_DELETED', 'PROJECT_DELETED', 'FAILED'].includes(event))
 
+check('widget state removal listener can be replaced and disabled', async () => {
+  const f = fixture(), replacement = []
+  f.store.setWidgetStateRemovedListener((...args) => replacement.push(args))
+  await f.store.clearState('target', 'v0')
+  assert.deepEqual(replacement, [['target', 'v0']])
+  assert.deepEqual(f.removedStates, [], 'Replacing the listener must detach the previous one')
+  f.store.setWidgetStateRemovedListener(null)
+  await f.store.clearState('target', 'v0')
+  await f.store.deleteProject('target')
+  assert.deepEqual(replacement, [['target', 'v0']], 'Null disables notifications')
+})
+
+check('failed clearState stays silent and successful retry invalidates only the cleared version', async () => {
+  const f = fixture(), before = f.snapshot()
+  f.inject('open', projectDir + '/v0.state.json.commit.lock', businessError(13900012, 'Clear denied'))
+  await assert.rejects(f.store.clearState('target', 'v0'), {code: 'STATE_UNAVAILABLE'})
+  assert.deepEqual(f.removedStates, [])
+  assert.deepEqual(f.snapshot(), before)
+  await f.store.clearState('target', 'v0')
+  assert.deepEqual(f.removedStates, [['target', 'v0']])
+  assert(f.store.getVersion('target', 'v0'))
+  assert(f.entries.has(projectDir + '/v1.state.json'))
+  f.store.assertStateAdmission('target/v0')
+})
+
+for (const retryMethod of ['deleteVersion', 'deleteProject']) {
+  check('last-version metadata retry through ' + retryMethod + ' notifies despite already removed version metadata', async () => {
+    const f = fixture(1), other = f.snapshot(root + '/' + f.other.id)
+    const error = businessError(13900012, 'Index denied')
+    f.inject('open', isIndexTemp, error)
+    await assert.rejects(f.store.deleteVersion('target', 'v0'), caught => caught === error)
+    assert.equal(f.store.getVersion('target', 'v0'), null)
+    assert.equal(f.store.canRetryVersionRemoval('target', 'v0'), true)
+    assert.deepEqual(f.removedStates, [])
+    assert.equal(await f.store[retryMethod]('target', 'v0'), retryMethod === 'deleteVersion' ? true : undefined)
+    deleted(f, other)
+  })
+}
+
 for (const removal of removalRaces) {
+  check(removal.name + ' notifies after cleanup and lifecycle release without propagating or logging listener errors', async () => {
+    const f = fixture(removal.versions), lifecycle = recoveryLifecycle(f), observed = []
+    const secret = 'fixture-private-listener-error'
+    f.store.setWidgetStateRemovedListener((...args) => {
+      observed.push({args, statePresent: f.entries.has(projectDir + '/v0.state.json'),
+        versionPresent: f.store.getVersion('target', 'v0') !== null,
+        projectPresent: f.store.getProject('target') !== null, outcomes: removalOutcomes(lifecycle.events)})
+      throw new Error(secret)
+    })
+    assert.equal(await f.store[removal.method]('target', 'v0'), removal.method === 'deleteVersion' ? removal.versions === 1 : undefined)
+    assert.deepEqual(observed, [{args: ['target', removal.outcome === 'PROJECT_DELETED' ? undefined : 'v0'],
+      statePresent: false, versionPresent: removal.outcome === 'CLEARED',
+      projectPresent: removal.outcome !== 'PROJECT_DELETED', outcomes: [removal.outcome]}])
+    assert.deepEqual(f.errors, [])
+    assert.deepEqual(f.warnings, [])
+  })
+
   removalRaceCheck(removal.name + ' drains escaped recovery cancellation and all peers before cleanup', async () => {
     const f = fixture(removal.versions), gate = deferred(), peerGate = deferred(), hostGate = deferred()
     const before = f.snapshot(), index = f.entries.get(indexPath), other = f.snapshot(root + '/' + f.other.id)
@@ -1066,11 +1152,13 @@ for (const removal of removalRaces) {
     assert.deepEqual(f.snapshot(), before)
     peerGate.resolve(); await peer; await recoveryTick()
     assert.equal(settled, false, 'A cancelled activation must not bypass host storage drain')
+    assert.deepEqual(f.removedStates, [], 'Do not notify before deletion completes')
     assert(host.events.includes('removal-drain'))
     assert.deepEqual(mutations(f), [])
     assert.deepEqual(f.snapshot(), before)
     hostGate.resolve()
     assert.equal(await removing, removal.method === 'deleteVersion' ? removal.versions === 1 : undefined)
+    assert.deepEqual(f.removedStates, [['target', removal.outcome === 'PROJECT_DELETED' ? undefined : 'v0']])
     assert.equal(entered, false)
     for (const current of [lifecycle, host]) {
       assert.deepEqual(current.events, ['removal-fence', 'removal-quiesce', 'removal-drain', removal.outcome])
@@ -1162,6 +1250,7 @@ for (const removal of removalRaces) {
       assert.deepEqual(mutations(f), [])
       assert.deepEqual(f.snapshot(), before)
       hostGate.resolve(); await failed
+      assert.deepEqual(f.removedStates, [], 'Failed lifecycle drain must not notify widget state removal')
       assert.equal(entered, false)
       for (const current of [lifecycle, host]) {
         assert.deepEqual(current.events, ['removal-fence', 'removal-quiesce', 'removal-drain', 'FAILED'])
