@@ -12,7 +12,8 @@ import { WidgetStateReader } from '../runtime/WidgetStateReader'
 import { WidgetSnapshotStore } from '../runtime/WidgetSnapshotStore'
 import { veraStateStamp } from './VeraStateStamp'
 import { formBindings, refreshFormBindings, setFormRegistryChanged, setFormRemoved } from './FormBindings'
-import { liveBinding } from './LiveFormService'
+import { liveBinding, liveFormRefresh, formRenderNow, STRICT_FORM_RENDER_ENABLED,
+  FORM_RENDER_BUDGET_MS } from './LiveFormService'
 import { AbilityContext } from './VeraPermissions'
 
 export type CardRefreshCommittedReader = (appId: string) => StateSnapshot | null | undefined
@@ -223,7 +224,8 @@ function residentProgram(program: WidgetFrameProgram): ResidentCardSource {
 function trimPreparedSources(): void {
   let inactive: string[] = []
   let bytes = 0
-  for (let [appId, resident] of residentSources) {
+  for (let appId of residentSources.keys()) {
+    let resident = residentSources.get(appId)!
     let pinned = Array.from(activeIdentities).some((identity: CardReadIdentity): boolean =>
       identity.program.appId === appId)
     let program = resident.program
@@ -487,7 +489,7 @@ function track<T>(work: Promise<T>, active: Set<Promise<void>>): Promise<T> {
 
 function retirePublication(formId: string): void {
   for (let request of activeRequests) { request.removed.add(formId) }
-  let publication = cardPublications.get(formId)
+  const publication = cardPublications.get(formId)
   if (publication === undefined) { return }
   publication.retired = true
   let tail = publication.tail
@@ -587,17 +589,23 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
   try {
     await publicationWork(publication, async (ready: Promise<void>): Promise<void> => {
       let data: MainCardBinding | null = null
+      let formStarted = !mainProcess && live && STRICT_FORM_RENDER_ENABLED ? formRenderNow() : 0
       let binding: formBindingData.FormBindingData
       if (live && mainProcess) {
-        let pending = pendingLivePrograms.get(projectId)
+        const pending = pendingLivePrograms.get(projectId)
         let allowAbsent = pending !== undefined && pending.appId === identity.program.appId &&
           identity.program.vbc2.length > 0 && await frameTask((): boolean =>
             pending.programKey === residentProgram(identity.program).programKey, current, false)
         data = await prepareMainBinding(identity, current, batch, false, allowAbsent)
         binding = data.binding
+      } else if (live && STRICT_FORM_RENDER_ENABLED) {
+        let refreshed = await liveFormRefresh(formId, formStarted)
+        if (!refreshed.publish) { return }
+        binding = refreshed.binding
       } else { binding = live ? liveBinding(projectId, formId) : buildFormBinding() }
       await ready
       if (!current() || data !== null && !sourceCurrent(identity, data.source)) { return }
+      if (!mainProcess && live && STRICT_FORM_RENDER_ENABLED && formRenderNow() - formStarted >= FORM_RENDER_BUDGET_MS) { return }
       await formProvider.updateForm(formId, binding)
       if (data !== null) { cacheDelivered(identity, data, current, batch) }
     })

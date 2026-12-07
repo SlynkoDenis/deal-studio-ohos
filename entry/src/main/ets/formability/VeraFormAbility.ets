@@ -3,7 +3,8 @@ import { Want } from '@kit.AbilityKit'
 import { store } from '../vera/ProjectStore'
 import { buildFormBinding, refreshProjectCards } from '../vera/FormUpdater'
 import { formBindings, refreshLedger } from '../vera/FormBindings'
-import { liveBinding, liveFormTap, liveFormRefresh, LiveRefresh } from '../vera/LiveFormService'
+import { liveBinding, liveFormTap, liveFormRefresh, LiveRefresh, initFormSnapshotReader,
+  formRenderNow, STRICT_FORM_RENDER_ENABLED, FORM_RENDER_BUDGET_MS } from '../vera/LiveFormService'
 import { StateLifecycleDiag } from '../runtime/trace/StageTrace'
 import { FormBindingReceiver } from '../vera/FormBindingReceiver'
 import { bindForm, unbindForm, setFormDimension } from '../vera/FormBindingWriter'
@@ -15,12 +16,17 @@ export default class VeraFormAbility extends FormExtensionAbility {
     store.init(this.context.filesDir)
     formBindings.initForm(this.context)
     refreshLedger.init(this.context.filesDir)
+    initFormSnapshotReader(this.context)
     this.bindingReceiver.start(this.context, async (formId: string): Promise<void> => {
-      await formProvider.updateForm(formId, liveBinding(formBindings.projectFor(formId), formId))
+      let started = formRenderNow()
+      let refreshed = await liveFormRefresh(formId, started)
+      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && formRenderNow() - started >= FORM_RENDER_BUDGET_MS)) { return }
+      await formProvider.updateForm(formId, refreshed.binding)
     }).catch((): void => { console.warn('VERA-FORM binding subscriber unavailable') })
   }
 
   onAddForm(want: Want): formBindingData.FormBindingData {
+    let started = formRenderNow()
     StateLifecycleDiag.emit('FORM', 'FORM_ADD')
     this.init()
     let params = want.parameters as Record<string, Object>
@@ -37,12 +43,13 @@ export default class VeraFormAbility extends FormExtensionAbility {
         bindForm(this.context, id, projectId,
           typeof dimension === 'number' && validFormDimension(dimension) ? dimension : 2)
       }
-      return liveBinding(typeof id === 'string' ? formBindings.projectFor(id) : '', typeof id === 'string' ? id : '')
+      return liveBinding(typeof id === 'string' ? formBindings.projectFor(id) : '', typeof id === 'string' ? id : '', started)
     }
     return buildFormBinding()
   }
 
   async onUpdateForm(formId: string): Promise<void> {
+    let started = formRenderNow()
     StateLifecycleDiag.emit('FORM', 'FORM_UPDATE')
     this.init()
     // Which card this is; when the system cannot say, a card bound to a project is a live one and any other the list.
@@ -55,8 +62,8 @@ export default class VeraFormAbility extends FormExtensionAbility {
         await formProvider.updateForm(formId, buildFormBinding())
         return
       }
-      // The periodic update: the program's widgetRefresh, if it has one, brings the state up to date with the clock.
-      let refreshed: LiveRefresh = await liveFormRefresh(formId)
+      let refreshed: LiveRefresh = await liveFormRefresh(formId, started)
+      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && formRenderNow() - started >= FORM_RENDER_BUDGET_MS)) { return }
       await formProvider.updateForm(formId, refreshed.binding)
       if (refreshed.ran) { await refreshProjectCards(formBindings.projectFor(formId), formId) }
     } catch (e) { console.warn('VERA-FORM update: ' + (e as Error).message) }

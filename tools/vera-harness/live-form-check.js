@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path')
 const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
 const { loadVera, sourceRoot } = require('./source-loader')
+const compiledCache = new Map()
 let readingForm = false
 const formOperations = []
 function metadataMutation(operation) {
@@ -61,11 +62,17 @@ function load(name, overrides = {}, modules = cache, timers = globalThis) {
   if (modules.has(file)) return modules.get(file).exports
   if (['VeraLiveWidget', 'VeraStateStamp', 'VeraSource', 'VeraInterpreter'].includes(path.basename(name))) return loadVera(path.basename(name))
   const module = { exports: {} }; modules.set(file, module)
-  const source = fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, '') +
+  const source = fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, '')
+    .replace('STRICT_FORM_RENDER_ENABLED: boolean = false', 'STRICT_FORM_RENDER_ENABLED: boolean = ' + !!overrides.__strictFormRender) +
     (path.basename(name) === 'FormUpdater' ? overrides.__sourceProbe || '' : '')
-  const compiled = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'),
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true })
-  assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [])
+  const cacheKey = file + '\0' + source
+  let compiled = compiledCache.get(cacheKey)
+  if (compiled === undefined) {
+    compiled = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'),
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true })
+    assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [])
+    compiledCache.set(cacheKey, compiled)
+  }
   new Function('require','module','exports', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', compiled.outputText)(dep => {
     if (Object.hasOwn(overrides, dep)) return typeof overrides[dep] === 'function' ? overrides[dep](file) : overrides[dep]
     if (dep === '@kit.CoreFileKit') return { fileIo: file === path.join(sourceRoot, 'runtime/StateIo.ets') ? committedFilesystem : filesystem }
@@ -1152,7 +1159,7 @@ async function bindingProtocolChecks() {
       '../vera/ProjectStore': {store: {getProject: id => id === 'target' ? {id} : null}},
       '../vera/FormUpdater': {},
       '../vera/FormBindings': {formBindings: formReader},
-      '../vera/LiveFormService': {liveBinding: (projectId, formId) => ({projectId, formId})},
+      '../vera/LiveFormService': {formRenderNow: () => 10000, liveBinding: (projectId, formId) => ({projectId, formId})},
       '../runtime/trace/StageTrace': {StateLifecycleDiag: {emit() {}}},
       '../vera/FormBindingReceiver': {FormBindingReceiver: class {added(id) { added.push(id) }}},
       '../vera/FormBindingWriter': f.writer,
@@ -1395,6 +1402,94 @@ async function updaterChecks(version, saved) {
     const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(saved).digest('hex')
     assert(f.cached.every(entry => entry.frame.sourceVersion.revision === revision &&
       entry.frame.sourceVersion.stateDigest === (format === 'LEGACY' ? '' : digest)))
+    if (format === 'FORMAT2' && revision === 1) {
+      const root = '/fixture/el1-cache', {WidgetSnapshotStore} = load('../runtime/WidgetSnapshotStore')
+      memory.put(root, '', 'dir')
+      const delivered = f.cached[0], snapshots = new WidgetSnapshotStore(root), builder = load('../runtime/WidgetFrameBuilder')
+      assert.equal(await snapshots.writeAfterDelivery(delivered.appId, delivered.frame, delivered.successfulDeliveries), 'WRITTEN')
+      appCommit('target', version, saved)
+      let preparations = 0, limited = false
+      const initDiagnostics = []
+      const strictOverrides = {__strictFormRender: true,
+        '@kit.PerformanceAnalysisKit': {hilog: {info() {}, warn(domain, tag, format, payload) {
+          assert.equal(domain, 0); assert.equal(tag, 'VERA-FORM'); assert.equal(format, '%{public}s')
+          initDiagnostics.push(JSON.parse(payload))
+        }}},
+        './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
+          getProject: () => ({name: 'Counter', icon: ''}), getLatestVersion: () => version, stateRoot: () => store.stateRoot()}},
+        './FormBindings': {formBindings: {projectFor: () => 'target', dimensionFor: () => 2}},
+        '@kit.AbilityKit': {contextConstant: {AreaMode: {EL1: 0}}},
+        '../runtime/WidgetFrameBuilder': {...builder, prepareWidgetFrame(...args) {
+          preparations++
+          if (limited) throw new builder.WidgetFrameError('CARD_LIMIT')
+          return builder.prepareWidgetFrame(...args)
+        }}
+      }
+      const strict = load('LiveFormService', strictOverrides, new Map())
+      strict.initFormSnapshotReader({createModuleContext: () => ({cacheDir: root})})
+      assert.deepEqual(initDiagnostics, [], 'successful reader initialization emits no warning')
+      const reused = await readOnly(() => strict.liveBinding('target', '101'))
+      assert.equal(preparations, 0, 'delivered FORMAT2 cache ignores generation-only differences')
+      assert.deepEqual(reused.sourceVersion, delivered.frame.sourceVersion)
+      assert.equal(reused.formId, '101'); assert(reused.seq && reused.seq !== delivered.frame.seq)
+      appCommit('target', version, saved, 2)
+      await readOnly(() => strict.liveBinding('target', '101'))
+      assert.equal(preparations, 1, 'a mismatching revision uses the strict builder')
+      limited = true
+      assert.equal((await readOnly(() => strict.liveFormRefresh('101'))).publish, false, 'CARD_LIMIT preserves the previous frame')
+      limited = false
+      assert.equal((await readOnly(() => strict.liveFormRefresh('101', 8000))).publish, false)
+      assert.equal((await readOnly(() => strict.liveBinding('target', '101', 8000))).sourceVersion.revision, 1)
+      const main = statePath('target', version.id)
+      const cacheFile = load('../runtime/WidgetSnapshotIo').cachePath(root, delivered.appId, 2)
+      const placeholder = data => {
+        assert.equal(data.live, false)
+        assert.equal(data.sourceVersion, undefined)
+      }
+      for (const cached of [true, false]) {
+        const node = memory.nodes.get(cacheFile)
+        if (!cached) memory.nodes.delete(cacheFile)
+        memory.fail('open', event => event.path === main, 13900012)
+        try {
+          const data = await readOnly(() => strict.liveBinding('target', '101'))
+          assert.equal(memory.rules.at(-1).remaining, 0, 'EL2 read failure was exercised')
+          if (cached) assert.deepEqual(data.sourceVersion, delivered.frame.sourceVersion, 'UNAVAILABLE uses EL1 cache')
+          else placeholder(data)
+        } finally { if (!cached) memory.nodes.set(cacheFile, node) }
+      }
+      for (const kind of ['ABSENT', 'LOST']) {
+        if (kind === 'ABSENT') memory.nodes.delete(main)
+        else disk.set(main, '{')
+        placeholder(await readOnly(() => strict.liveBinding('target', '101')))
+      }
+      disk.set(main, JSON.stringify({stamp: loadVera('VeraStateStamp').veraStateStamp(version.vbc2), value: JSON.parse(saved)}))
+      const beforeLegacy = preparations, operations = formOperations.length
+      for (let i = 0; i < 2; i++) {
+        const data = await readOnly(() => strict.liveBinding('target', '101'))
+        assert.equal(data.sourceVersion.revision, 0)
+        assert.equal(data.sourceVersion.stateDigest, '')
+      }
+      assert.equal(preparations, beforeLegacy + 2, 'LEGACY always builds despite an existing cache')
+      assert(!formOperations.slice(operations).some(event => event.path === cacheFile), 'LEGACY does not read cache first')
+      appCommit('target', version, saved)
+      memory.fail('open', event => event.path === cacheFile, 13900001)
+      const beforeCacheFailure = preparations
+      assert.equal((await readOnly(() => strict.liveBinding('target', '101'))).sourceVersion.revision, 1)
+      assert.equal(memory.rules.at(-1).remaining, 0, 'EL1 cache read failure was exercised')
+      assert.equal(preparations, beforeCacheFailure + 1, 'unreadable cache rebuilds from committed state')
+      const noReader = load('LiveFormService', strictOverrides, new Map())
+      await readOnly(() => noReader.initFormSnapshotReader({createModuleContext() {
+        throw new Error('/private/cache/context details')
+      }}))
+      await readOnly(() => noReader.initFormSnapshotReader({createModuleContext: () => ({cacheDir: 'invalid-relative-root'})}))
+      assert.deepEqual(initDiagnostics, [
+        {event: 'CACHE_READER_INIT_FAILED', stage: 'context', code: 'EL1_CONTEXT_UNAVAILABLE'},
+        {event: 'CACHE_READER_INIT_FAILED', stage: 'reader', code: 'SNAPSHOT_READER_UNAVAILABLE'}
+      ], 'initialization diagnostics expose only safe failure categories')
+      const beforeInitFailure = preparations
+      assert.equal((await readOnly(() => noReader.liveBinding('target', '101'))).sourceVersion.revision, 1)
+      assert.equal(preparations, beforeInitFailure + 1, 'reader constructor failure still permits committed-state rendering')
+    }
     const changed = JSON.parse(saved)
     changed[2].find(field => field[0] === 'count')[1][1]++
     const stale = fixture()
