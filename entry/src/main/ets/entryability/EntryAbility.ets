@@ -2,7 +2,7 @@ import { UIAbility, Want, AbilityConstant, contextConstant } from '@kit.AbilityK
 import { window } from '@kit.ArkUI'
 import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 import { hilog } from '@kit.PerformanceAnalysisKit'
-import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes } from '../vera/FormUpdater'
+import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes, BACKGROUND_FLUSH_MS, sweepWidgetSnapshots } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { settings } from '../vera/SettingsStore'
@@ -88,6 +88,7 @@ export default class EntryAbility extends UIAbility {
     AbilityContext.value = this.context
     configureCardRefreshCommittedReader((appId: string) => InProcessHost.get().committedState(appId))
     store.setWidgetStateRemovedListener(removeWidgetState)
+    sweepWidgetSnapshots()
     store.setLiveVersionChanged((projectId: string): void => {
       reconcileProject(projectId).catch((e: Error): void => {
         hilog.error(DOMAIN, 'VERA', 'Live-version widget reconciliation failed: ' + e.message)
@@ -964,6 +965,7 @@ export default class EntryAbility extends UIAbility {
       }
     }
     let grantUnavailable = false
+    let grantsMs = 0
     try {
       grantUnavailable = typeof backgroundTaskManager.requestSuspendDelay !== 'function'
       let grant = backgroundTaskManager.requestSuspendDelay('VERA state checkpoint', (): void => {
@@ -974,6 +976,7 @@ export default class EntryAbility extends UIAbility {
       })
       if (Number.isSafeInteger(grant.requestId) && grant.requestId >= 0) {
         requestId = grant.requestId
+        grantsMs = Number.isFinite(grant.actualDelayTime) && grant.actualDelayTime > 0 ? grant.actualDelayTime : 0
         StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation,
           !Number.isFinite(grant.actualDelayTime) || grant.actualDelayTime <= 0 ? 'INVALID' : 'GRANTED',
           StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
@@ -1012,7 +1015,11 @@ export default class EntryAbility extends UIAbility {
       try { hilog.error(DOMAIN, 'VERA', 'Background state checkpoint failed') } catch {}
     }
     finally {
-      try { await flushCardRefreshes() }
+      let flushBudget: number | undefined = undefined
+      if (grantsMs > 0) {
+        flushBudget = expired ? 0 : Math.min(BACKGROUND_FLUSH_MS, Math.max(0, grantsMs - StateLifecycleDiag.elapsed(started)))
+      }
+      try { await flushCardRefreshes(flushBudget) }
       catch {
         try { hilog.error(DOMAIN, 'VERA', 'Background widget flush failed') } catch {}
       }

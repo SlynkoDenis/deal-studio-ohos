@@ -2,7 +2,8 @@ import { taskpool, util } from '@kit.ArkTS'
 import { LiveFrame } from '../widget/CardModel'
 import {
   WidgetSnapshotEntry, SnapshotRequest, SnapshotReply, SnapshotOptions,
-  SNAPSHOT_MAX_BYTES, validRoot, cachePath, createEntry, parseEntry, snapshotJsonBytes, runWidgetSnapshotIoTask
+  SNAPSHOT_MAX_BYTES, validRoot, cachePath, createEntry, parseEntry, snapshotJsonBytes, runWidgetSnapshotIoTask,
+  purgeSnapshots, sweepSnapshots
 } from './WidgetSnapshotIo'
 
 export { WidgetSnapshotEntry } from './WidgetSnapshotIo'
@@ -103,6 +104,16 @@ export class WidgetSnapshotStore {
     } catch (_error) { return null }
     finally { if (timeout >= 0) { clearTimeout(timeout) } }
   }
+
+  purge(scope: string, exact: boolean): void {
+    purgeSnapshots(this.root, scope, exact)
+    let prefix = this.root + '\u0000' + scope
+    for (let key of Array.from(this.lastWritten.keys())) {
+      if (exact ? key === prefix : key.startsWith(prefix)) { this.lastWritten.delete(key) }
+    }
+  }
+
+  sweep(keep: (appid: string) => boolean): void { sweepSnapshots(this.root, keep) }
 
   async read(appId: string, size: number): Promise<WidgetSnapshotEntry | null> {
     try {

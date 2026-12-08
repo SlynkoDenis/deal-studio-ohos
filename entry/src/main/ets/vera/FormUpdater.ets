@@ -53,6 +53,13 @@ export function buildFormBinding(): formBindingData.FormBindingData {
   return formBindingData.createFormBindingData(obj)
 }
 
+class CardSourceUnavailableError extends Error {
+  constructor() {
+    super('Widget committed actor unavailable')
+    this.name = 'CardSourceUnavailableError'
+  }
+}
+
 class CardReadIdentity {
   projectId: string
   formId: string
@@ -121,7 +128,10 @@ async function drainFrameTasks(): Promise<void> {
       let task = frameTasks.splice(priority >= 0 ? priority : 0, 1)[0]
       task.run()
     }
-  } finally { frameTasksRunning = false }
+  } finally {
+    frameTasksRunning = false
+    chargedFrameMs = 0
+  }
 }
 
 function frameTask<T>(work: (budget: WidgetFrameBudget, started: number) => T, current: () => boolean,
@@ -215,6 +225,8 @@ const pendingLivePrograms: Map<string, PendingCardProgram> = new Map<string, Pen
 const knownSources: Map<string, CardSourceMetadata> = new Map<string, CardSourceMetadata>()
 const preparedSources: Map<string, PreparedCardSource> = new Map<string, PreparedCardSource>()
 const residentSources: Map<string, ResidentCardSource> = new Map<string, ResidentCardSource>()
+const CARD_UNAVAILABLE_RETRY_LIMIT: number = 3
+const unavailableRetries: Map<string, number> = new Map<string, number>()
 
 function residentIfCurrent(program: WidgetFrameProgram): ResidentCardSource | null {
   let resident = residentSources.get(program.appId)
@@ -271,12 +283,50 @@ function forgetWidgetSources(projectId: string, versionId?: string, keepAppId: s
   for (let appId of residentSources.keys()) { if (matches(appId)) { residentSources.delete(appId) } }
   let pending = pendingLivePrograms.get(projectId)
   if (pending !== undefined && matches(pending.appId)) { pendingLivePrograms.delete(projectId) }
+  unavailableRetries.delete(projectId)
+}
+
+function purgeWidgetSnapshots(projectId: string, versionId?: string): void {
+  let scope = versionId === undefined ? projectId + '/' : projectId + '/' + versionId
+  deliveryCache().then((cache: WidgetSnapshotStore): void => {
+    cache.purge(scope, versionId !== undefined)
+  }).catch((error: Error): void => {
+    console.warn('VERA-FORM snapshot purge: ' + error.message)
+  })
+}
+
+export function sweepWidgetSnapshots(): Promise<void> {
+  return deliveryCache().then((cache: WidgetSnapshotStore): void => {
+    let projects = new Map<string, boolean>()
+    let versions = new Map<string, boolean>()
+    cache.sweep((appId: string): boolean => {
+      let parts = appId.split('/')
+      if (parts.length !== 2 || parts[0].length === 0 || parts[1].length === 0) { return false }
+      let projectId = parts[0]
+      let known = projects.get(projectId)
+      if (known === undefined) {
+        try { known = store.getProject(projectId) !== null } catch (_error) { return true }
+        projects.set(projectId, known)
+      }
+      if (!known) { return false }
+      let key = projectId + '/' + parts[1]
+      let versionKnown = versions.get(key)
+      if (versionKnown === undefined) {
+        try { versionKnown = store.getVersion(projectId, parts[1]) !== null } catch (_error) { return true }
+        versions.set(key, versionKnown)
+      }
+      return versionKnown
+    })
+  }).catch((error: Error): void => {
+    console.warn('VERA-FORM snapshot sweep: ' + error.message)
+  })
 }
 
 export function removeWidgetState(projectId: string, versionId?: string): void {
   forgetWidgetSources(projectId, versionId)
   if (versionId === undefined) { pendingProjects.delete(projectId) }
   trimPreparedSources()
+  purgeWidgetSnapshots(projectId, versionId)
 }
 
 function pruneWidgetCaches(): void {
@@ -345,7 +395,7 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
   }
   if (!current()) { throw new Error('Widget refresh superseded') }
   let snapshot = actorSnapshot(program.appId)
-  if (snapshot === null) { throw new Error('Widget committed actor unavailable') }
+  if (snapshot === null) { throw new CardSourceUnavailableError() }
   let source: CardSource
   if (snapshot !== undefined) {
     source = snapshotSource(snapshot)
@@ -353,7 +403,8 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
     let load = await new WidgetStateReader(store.stateRoot()).readCommitted(program.appId, stamp)
     if (!current()) { throw new Error('Widget refresh superseded') }
     snapshot = actorSnapshot(program.appId)
-    if (snapshot === null) { throw new Error('Widget committed actor unavailable') }
+    if (snapshot === null) { throw new CardSourceUnavailableError() }
+    unavailableRetries.delete(program.projectId)
     if (snapshot !== undefined) {
       source = snapshotSource(snapshot)
     } else {
@@ -371,7 +422,7 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
   if (source.appId !== program.appId || source.stamp !== stamp) { throw new Error('Widget committed identity mismatch') }
   return frameTask((): CardSource => {
     let latest = actorSnapshot(program.appId)
-    if (latest === null) { throw new Error('Widget committed actor unavailable') }
+    if (latest === null) { throw new CardSourceUnavailableError() }
     let committed = latest !== undefined ? snapshotSource(latest) : source
     if (committed.appId !== program.appId || committed.stamp !== stamp) {
       throw new Error('Widget committed identity mismatch')
@@ -432,7 +483,7 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
   return frameTask((budget: WidgetFrameBudget, buildStarted: number): MainCardBinding => {
     if (program.versionId.length > 0 && program.vbc2.length > 0) {
       let latest = actorSnapshot(program.appId)
-      if (latest === null) { throw new Error('Widget committed actor unavailable') }
+      if (latest === null) { throw new CardSourceUnavailableError() }
       if (latest !== undefined) {
         let committed = snapshotSource(latest)
         if (source !== null && committed.stamp !== source.stamp) { throw new Error('Widget committed identity mismatch') }
@@ -664,10 +715,12 @@ function refreshRunningForms(excludeFormId: string, includeLive: boolean): Promi
 
       await Promise.all(formBindings.runningIds().filter((formId: string): boolean => formId !== excludeFormId &&
         (live.has(formId) ? includeLive : true)).map(async (formId: string): Promise<void> => {
+        let projectId = formBindings.projectFor(formId)
         try {
-          await updateCardById(formId, live.has(formId), formBindings.projectFor(formId), true, request, batch)
+          await updateCardById(formId, live.has(formId), projectId, true, request, batch)
         } catch (error) {
           console.warn('VERA-FORM refresh: ' + (error as Error).message)
+          if (error instanceof CardSourceUnavailableError) { retryUnavailableCard(projectId) }
         }
       }))
     } catch (error) {
@@ -705,6 +758,7 @@ function refreshBoundProject(projectId: string, excludeFormId: string, mainProce
             await updateCardById(formId, true, projectId, mainProcess, request, batch)
           } catch (error) {
             console.warn('VERA-FORM refresh ' + formId + ': ' + (error as Error).message)
+            if (error instanceof CardSourceUnavailableError) { retryUnavailableCard(projectId) }
           }
         }))
     } finally {
@@ -726,6 +780,15 @@ export function reconcileProject(projectId: string): Promise<void> {
 }
 
 export const CARD_REFRESH_MS: number = 5000
+
+function retryUnavailableCard(projectId: string): void {
+  if (projectId.length === 0) { return }
+  let attempts = unavailableRetries.get(projectId)
+  if (attempts === undefined) { attempts = 0 }
+  if (attempts >= CARD_UNAVAILABLE_RETRY_LIMIT) { return }
+  unavailableRetries.set(projectId, attempts + 1)
+  scheduleCardRefresh(projectId)
+}
 
 let refreshTimer: number = -1
 const pendingProjects: Set<string> = new Set<string>()
@@ -752,17 +815,49 @@ export function scheduleCardRefresh(projectId: string): void {
   }, CARD_REFRESH_MS)
 }
 
-export function flushCardRefreshes(): Promise<void> {
+export const BACKGROUND_FLUSH_MS: number = 3000
+
+function waitForFlush(active: Promise<void>[], remainingMs: number): Promise<void> {
+  return new Promise<void>((resolve: () => void): void => {
+    let timer: number = -1
+    let done = (): void => {
+      if (timer >= 0) { clearTimeout(timer); timer = -1 }
+      resolve()
+    }
+    timer = setTimeout(done, Math.max(0, remainingMs))
+    Promise.all(active).then((): void => done(), (): void => done())
+  })
+}
+
+export function flushCardRefreshes(budgetMs?: number): Promise<void> {
   if (flushPromise !== null) { return flushPromise }
+  let budget = budgetMs === undefined ? BACKGROUND_FLUSH_MS : budgetMs
   flushing = true
   if (refreshTimer >= 0) { clearTimeout(refreshTimer); refreshTimer = -1 }
+  let started = frameNow()
+  let expired = (): boolean => budget <= 0 || frameNow() - started >= budget
   flushPromise = Promise.resolve().then(async (): Promise<void> => {
     try {
       do {
+        if (expired()) { break }
         refreshPendingProjects()
-        await Promise.all(Array.from(activeUpdates).concat(Array.from(activeCacheWrites)))
-      } while (pendingProjects.size > 0 || activeUpdates.size > 0 || activeCacheWrites.size > 0)
-    } finally { flushing = false; flushPromise = null }
+        let active = Array.from(activeUpdates).concat(Array.from(activeCacheWrites))
+        if (active.length > 0) {
+          let remaining = budget - (frameNow() - started)
+          if (remaining <= 0) { break }
+          await waitForFlush(active, remaining)
+        }
+      } while (!expired() && (pendingProjects.size > 0 || activeUpdates.size > 0 || activeCacheWrites.size > 0))
+    } finally {
+      flushing = false
+      flushPromise = null
+      if (pendingProjects.size > 0 && refreshTimer < 0) {
+        refreshTimer = setTimeout((): void => {
+          refreshTimer = -1
+          refreshPendingProjects()
+        }, CARD_REFRESH_MS)
+      }
+    }
   })
   return flushPromise
 }

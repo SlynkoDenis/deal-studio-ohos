@@ -1279,6 +1279,8 @@ async function updaterChecks(version, saved) {
           f.cached.push({appId, frame: structuredClone(frame), successfulDeliveries})
           return 'WRITTEN'
         }
+        purge() {}
+        sweep() {}
       }},
       '@kit.AbilityKit': {application: {
         createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})

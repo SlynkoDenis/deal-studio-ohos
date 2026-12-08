@@ -2834,6 +2834,32 @@ async function checkTaskPool() {
     })
   }
 
+  await asyncTest('cache / purge and sweep remove app snaoshots, orphan temps, and dead projects', async () => {
+    const store = cacheStore()
+    const other = 'other/app', dead = 'dead/ver'
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+    assert.equal(await store.writeAfterDelivery(other, cacheFrame(1, 2, other), 1), 'WRITTEN')
+    assert.equal(await store.writeAfterDelivery(dead, cacheFrame(1, 3, dead), 1), 'WRITTEN')
+    const orphan = cacheFile(APP) + '.00000000-0000-0000-0000-000000000000.tmp'
+    const orphan2 = cacheFile(other) + '.11111111-1111-1111-1111-111111111111.tmp'
+    active.put(orphan, 'orphan')
+    active.put(orphan2, 'orphan')
+    const adapter = poolAdapter
+    poolAdapter = null
+    try {
+      store.purge('project/', false)
+      assert.equal(active.nodes.has(cacheFile(APP)), false)
+      assert.equal(active.nodes.has(orphan), false)
+      assert.equal(active.nodes.has(cacheFile(other)), true)
+      store.sweep(appId => appId === other)
+    } finally { poolAdapter = adapter }
+    assert.equal(active.nodes.has(cacheFile(dead)), false)
+    assert.equal(active.nodes.has(orphan2), false)
+    assert.equal(active.nodes.has(cacheFile(other)), true)
+    assert.equal(await store.read(APP, 2), null)
+  })
+
+
   console.log('state-io-check: ' + passed + ' passed, ' + failures.length + ' failed, ' + (passed + failures.length) + ' total; storage passed=' + storagePassed + '; task-pool passed=' + poolPassed + '; reader passed=' + readerPassed + '; cache passed=' + (passed - storagePassed - poolPassed - readerPassed) + '; source modules=' + cache.size + ', VM modules=0')
   if (failures.length) process.exitCode = 1
 }

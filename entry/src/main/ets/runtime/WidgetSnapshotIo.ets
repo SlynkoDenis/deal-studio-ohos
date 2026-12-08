@@ -251,3 +251,44 @@ export function runWidgetSnapshotIoTask(root: string, options: SnapshotOptions, 
   if (options.format !== 1) { return { operationId: request.operationId, kind: request.kind, status: 'FAILED' } }
   return request.kind === 'write' ? writeEntry(root, request) : readEntry(root, request)
 }
+
+function snapshotBase(root: string): string {
+  return root.replace(/\/+$/, '') || '/'
+}
+
+function snapshotPath(root: string, name: string) : string {
+  let base = snapshotBase(root)
+  return base === '/' ? '/' + name : base + '/' + name
+}
+
+function snapshotNames(root: string): string[] {
+  if (!validRoot(root)) { return [] }
+  try { return fs.listFileSync(snapshotBase(root)) } catch (_error) { return [] }
+}
+
+function isSnapshotTemp(name: string): boolean {
+  return name.indexOf('.widget.json.') >= 0 && name.endsWith('.tmp')
+}
+
+export function purgeSnapshots(root: string, scope: string, exact: boolean): void {
+  let prefix = encodeURIComponent(scope)
+  for (let name of snapshotNames(root)) {
+    let match = exact ? name.startsWith(prefix + '.') : name.startsWith(prefix)
+    if (!match || (!name.endsWith('.widget.json') && !isSnapshotTemp(name))) { continue }
+    try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {}
+  }
+}
+
+export function sweepSnapshots(root: string, keep: (appId: string) => boolean): void {
+  for (let name of snapshotNames(root)) {
+    if (isSnapshotTemp(name)) {
+      try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {}
+      continue
+    }
+    let match = /^(.*)\.([234])\.widget\.json$/.exec(name)
+    if (match === null) { continue }
+    let appId: string
+    try { appId = decodeURIComponent(match[1]) } catch (_error) { continue }
+    if (!keep(appId)) { try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {} }
+  }
+}
