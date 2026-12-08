@@ -18,6 +18,7 @@ export interface SnapshotRequest {
   appId: string
   dimension: number
   entryJson?: string
+  checkStored?: boolean
 }
 
 export interface SnapshotReply {
@@ -25,13 +26,14 @@ export interface SnapshotReply {
   kind: 'read' | 'write'
   status: 'READY' | 'MISSING' | 'CORRUPT' | 'FAILED' | 'WRITTEN' | 'STALE'
   entryJson?: string
+  storedRevision?: number
 }
 
 export interface SnapshotOptions {
   format: number
 }
 
-const SNAPSHOT_MAX_BYTES: number = 24576
+export const SNAPSHOT_MAX_BYTES: number = 24576
 const FRAME_MAX_BYTES: number = 8000
 
 function record(value: Object, keys: string[]): boolean {
@@ -136,6 +138,8 @@ function frameValid(frame: LiveFrame, appId: string, size: number): boolean {
 
 function encode(value: string): Uint8Array { return new util.TextEncoder().encodeInto(value) }
 
+export function snapshotJsonBytes(json: string): number { return encode(json).byteLength }
+
 function entryValid(entry: WidgetSnapshotEntry, appId: string, size: number): boolean {
   return record(entry, ['format', 'appId', 'versionId', 'dimension', 'sourceVersion', 'at', 'frame']) &&
     entry.format === 1 && entry.appId === appId && entry.dimension === size &&
@@ -207,11 +211,17 @@ function writeEntry(root: string, request: SnapshotRequest): SnapshotReply {
   try {
     let path = cachePath(root, request.appId, request.dimension)
     let incoming = parseEntry(request.entryJson as string, request.appId, request.dimension)
-    let stored = readEntry(root, request)
-    if (stored.status === 'FAILED') { return reply }
-    if (stored.status === 'READY' && parseEntry(stored.entryJson as string, request.appId, request.dimension).sourceVersion.revision > incoming.sourceVersion.revision) {
-      reply.status = 'STALE'
-      return reply
+    if (request.checkStored === true) {
+      let stored = readEntry(root, request)
+      if (stored.status === 'FAILED') { return reply }
+      if (stored.status === 'READY') {
+        let storedRevision = parseEntry(stored.entryJson as string, request.appId, request.dimension).sourceVersion.revision
+        if (storedRevision > incoming.sourceVersion.revision) {
+          reply.status = 'STALE'
+          reply.storedRevision = storedRevision
+          return reply
+        }
+      }
     }
     let bytes = encode(request.entryJson as string)
     temp = path + '.' + util.generateRandomUUID() + '.tmp'

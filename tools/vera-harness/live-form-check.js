@@ -1207,7 +1207,7 @@ async function updaterChecks(version, saved) {
       clock: () => f.now, preparing: () => {}, building: () => {}, binding: () => {},
       loadState: async () => saved, send: async () => {}, built: () => {}}
     const cached = {
-      runningIds: () => Object.keys(entries),
+      runningIds: () => Object.keys(entries), liveIds: () => Object.keys(entries),
       formsFor: projectId => Object.keys(entries).filter(id => entries[id].projectId === projectId),
       projectFor: id => entries[id]?.projectId || '', dimensionFor: id => entries[id]?.dimension || 2
     }

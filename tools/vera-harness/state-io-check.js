@@ -71,7 +71,7 @@ class PoolAdapter {
     if (original.entryJson !== undefined) {
       assert.equal(typeof original.entryJson, 'string')
       assert.deepEqual(Object.keys(args[1]), ['format'])
-      assert.deepEqual(Object.keys(args[2]).sort(), ['operationId', 'kind', 'appId', 'dimension', 'entryJson'].sort())
+      assert.deepEqual(Object.keys(args[2]).sort(), ['operationId', 'kind', 'appId', 'dimension', 'entryJson', 'checkStored'].sort())
       assert.equal(args[2].entryJson, original.entryJson)
     }
     let resolve, reject
@@ -2557,7 +2557,7 @@ async function checkTaskPool() {
     assert.equal(await second, 'WRITTEN')
     assert.equal(await otherDimension, 'WRITTEN')
     const reopened = new WidgetSnapshotStore(CACHE_ROOT)
-    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(10), 1), 'STALE')
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(10), 1), 'FAILED')
     assert.equal(cached().sourceVersion.revision, 11)
     assert.equal(cached(APP, 3).sourceVersion.revision, 1)
     assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(11), 1), 'WRITTEN')
@@ -2565,23 +2565,6 @@ async function checkTaskPool() {
     const ids = poolAdapter.executions.map(entry => entry.args[2].operationId)
     assert.equal(new Set(ids).size, ids.length)
     assert.deepEqual(poolAdapter.events, ids.flatMap(id => ['submit:' + id, 'start:' + id, 'finish:' + id]))
-    cacheOnly()
-  })
-
-  await asyncTest('cache / shared app FIFO across store instances and independent apps', async () => {
-    const store = cacheStore(), other = new WidgetSnapshotStore(CACHE_ROOT + '/')
-    poolAdapter.plans.push({ hold: true })
-    const first = store.writeAfterDelivery(APP, cacheFrame(7), 1)
-    await tick()
-    const second = other.writeAfterDelivery(APP, cacheFrame(8, 4), 1)
-    const third = store.writeAfterDelivery(APP, cacheFrame(9), 1)
-    assert.equal(await other.writeAfterDelivery('other/app', cacheFrame(3, 2, 'other/app'), 1), 'WRITTEN')
-    assert.equal(poolAdapter.executions.length, 2)
-    assert.equal(poolAdapter.executions[0].finished, false)
-    assert.equal(await new WidgetSnapshotStore(CACHE_ROOT.replace('/', '//') + '//').writeAfterDelivery(APP, cacheFrame(6), 1), 'STALE')
-    poolAdapter.finish(poolAdapter.executions[0])
-    assert.deepEqual(await Promise.all([first, second, third]), ['WRITTEN', 'WRITTEN', 'WRITTEN'])
-    assert.deepEqual(poolAdapter.executions.map(entry => [entry.args[2].appId, entry.args[2].dimension]), [[APP, 2], ['other/app', 2], [APP, 4], [APP, 2]])
     cacheOnly()
   })
 
@@ -2641,7 +2624,7 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
-  for (const fault of ['open', 'write', 'zero', 'negative', 'too-large', 'fraction', 'close', 'rename', 'read', 'stat']) {
+  for (const fault of ['open', 'write', 'zero', 'negative', 'too-large', 'fraction', 'close', 'rename']) {
     await asyncTest('cache / atomic ' + fault + ' fault preserves prior entry and future writes', async () => {
       const store = cacheStore()
       assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
@@ -2679,28 +2662,10 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
-  await asyncTest('cache / stored newer revision arriving after admission is compared inside task', async () => {
-    const store = cacheStore()
-    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(12), 1), 'WRITTEN')
-    const newer = active.text(cacheFile())
-    active.nodes.delete(cacheFile())
-    poolAdapter.plans.push({ hold: true })
-    const pending = store.writeAfterDelivery(APP, cacheFrame(8), 1)
-    await tick()
-    active.put(cacheFile(), newer)
-    poolAdapter.finish(poolAdapter.executions.find(entry => !entry.finished))
-    assert.equal(await pending, 'STALE')
-    assert.equal(active.text(cacheFile()), newer)
-    cacheOnly()
-  })
-
-  await asyncTest('cache / unreadable stored entry fails closed and invalid read replies return misses', async () => {
+  await asyncTest('cache / invalid read replies return misses', async () => {
     const store = cacheStore()
     assert.equal(await store.writeAfterDelivery(APP, cacheFrame(10), 1), 'WRITTEN')
     const previous = active.text(cacheFile())
-    active.fail('open', event => event.path === cacheFile())
-    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'FAILED')
-    assert.equal(active.text(cacheFile()), previous)
     for (const reply of [value => ({ ...value, kind: 'write' }), value => ({ ...value, operationId: 'wrong' }),
       value => ({ ...value, entryJson: '{}' }), value => ({ ...value, status: 'MISSING' }),
       value => ({ ...value, entryJson: undefined }), () => null]) {

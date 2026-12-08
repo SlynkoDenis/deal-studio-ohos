@@ -186,15 +186,17 @@ if (process.argv[2] === '--host-child') {
         assert.equal(modules, beforeModules + 1, 'bytecode is deserialized once')
         assert.equal(states, beforeStates + 1, 'tagged state is parsed once')
         assert.equal(stampCalls, beforeStamps + 1, 'stamp is checked once')
-        assert.equal(tokens, beforeTokens + 1, 'canonical token digest is computed once')
+        assert.equal(tokens, beforeTokens, 'Format 2 token reuses the payload digest')
       }
       const before = hashes
       assert.throws(() => prepare({ ...basic, metadata: { ...basic.metadata, stateDigest: digest('other') } }),
         error => error instanceof builder.WidgetFrameError && error.result === 'INVALID_STATE')
       assert.equal(hashes, before + 1, 'mismatched payload must still be checked')
+      const legacyTokens = tokens
       const legacy = prepare({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } })
       for (const dimension of [2, 3, 4]) assert.equal(renderPrepared(legacy, dimension).sourceVersion.stateDigest, '')
       assert.equal(hashes, before + 1, 'LEGACY must not hash its payload')
+      assert.equal(tokens, legacyTokens + 1, 'LEGACY token keeps the short digest')
     } finally { digestModule.stateDigestOf = original; interpreter.deserializeVbc2 = deserialize; JSON.parse = parse; stamps.veraStateStamp = stamp; stamps.stateDigest = tokenDigest }
   })
 
@@ -361,7 +363,9 @@ if (process.argv[2] === '--host-child') {
     }
     const padded = JSON.stringify(JSON.parse(basic.encodedState), null, 1)
     rejects({ ...basic, encodedState: padded }, 'INVALID_STATE')
-    assert.equal(render({ ...basic, encodedState: padded, metadata: { ...basic.metadata, stateDigest: digest(padded) } }).token, previous.token)
+    const paddedFrame = render({ ...basic, encodedState: padded, metadata: { ...basic.metadata, stateDigest: digest(padded) } })
+    assert(paddedFrame.live)
+    assert(paddedFrame.token.endsWith(':' + digest(padded)), 'token follows the exact payload bytes')
     assert(render({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } }).live)
     for (const patch of [{ appId: 'other/v1' }, { projectId: '..' }, { versionId: '.' }, { versionId: 'a/b' },
       { projectId: 'a\\b' }, { versionId: 'bad\u0000id' }]) {

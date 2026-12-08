@@ -97,7 +97,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "86f0b40563f385dab11389e7af2a903a8919c1812a051d4411fe050d5fbd7e8c",
+      "sha256": "cb33ba9f6301927cedf0d208a54b76de0f63ed3e7b1a3afa30a5a6484a33a4c1",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -159,7 +159,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v1"
       }
@@ -170,7 +170,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "a8348de2d6cf86ac504ee75760018d171da4cc887e816e1020bbaf06189aa007",
+      "sha256": "aedbce5456667fc832f446b6803c82a9e36cecd2af4b4bd457807c1ef186f293",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -232,7 +232,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v1"
       }
@@ -243,7 +243,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "large",
-      "sha256": "a2e55345b68a679fa671bdb4670da4dad9ff146cc388589e6e3e6d2a1b798831",
+      "sha256": "646184f0f856133ea4a0137519e566b4365b52deae80c016910ac6e1b9b0215e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -305,7 +305,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v1"
       }
@@ -316,7 +316,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "3e520dbcc1521c0439b43e64c02035c815698076adb5c071c806335abdcebff0",
+      "sha256": "fd19e8c088391b277c9a2f335c0d9f03f1a285a3bb87e1b5e0d19df0d8474ba9",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -378,7 +378,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v2"
       }
@@ -389,7 +389,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "45cf278fbf3b7f515afd74ce1b8891e5dcce06ddca5d7c54e71eca4f21d4f3bc",
+      "sha256": "8833430fefb2861bbf4877867dff8fc612438acac638c91b5f1df2ef38d12f4a",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -451,7 +451,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v2"
       }
@@ -462,7 +462,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "large",
-      "sha256": "9733318de95f3528a64f2527b78d279a6c68392edc26ff42f296c419bd10f794",
+      "sha256": "3dafcf5b26c45859c863e3003ae3914e5bfdd1a9703adda4342544a1789c2c3b",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -524,7 +524,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v2"
       }
@@ -535,7 +535,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "757aa4d9a1edb81ce6ddd8bb16c1b40c463c2b7a782addc1a7642feb1d0fc43a",
+      "sha256": "962b9ca01fc2aaca8e52d23bc05110cb511ab1928a88f6d6f7e267f3ed4e0989",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -597,7 +597,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v1"
       }
@@ -608,7 +608,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "c9da65bd63ed2ed1798a17e2fd8af10ca41eb2ba3ea0b3397b146cf4a52fd39f",
+      "sha256": "260d38b9a01660f44ba26e94f5b51e7e72fbfa3ad9f29816442007dc2c22efcf",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -670,7 +670,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v1"
       }
@@ -681,7 +681,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "large",
-      "sha256": "1be702dd11127b765b5c8f21f4f472b769a7ae7dce8431496a2cd6ff2a92d0a8",
+      "sha256": "f0a0d2e6cecb0753a6927c31a44bf012ebc0bbb39e6b5805838585e0e5a6b289",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -743,7 +743,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v1"
       }
@@ -754,7 +754,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "b87037476ff4a1f5f6ed716da576de5480e55c09794742660e86ecf8f06f84a5",
+      "sha256": "fff648f0e57f41693ff24080e5bdb309589212c88f0e119cbccbcce88118c320",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -816,7 +816,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v2"
       }
@@ -827,7 +827,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "fe9f65f960a541086a37cdc12c7a8c18bea42dd681a72ae63559f135b8dcf2e4",
+      "sha256": "7bf3d7b5e85dac6396209363fbe165daea233031138c379dc966250ada89bf85",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -889,7 +889,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v2"
       }
@@ -900,7 +900,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "large",
-      "sha256": "9a299c955abbf14de1e7b402d735ca7f46533ecfd8f5f84af3c571681650cfe4",
+      "sha256": "4d5adc10cf8cb15cecb38b54284c51500400a8e9dcba09a5211bfb958d102934",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -962,7 +962,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v2"
       }
@@ -973,7 +973,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "d9c600233a645cc70a3443429cfdbab3c531c6bcd3d55d1118a57b9fc4689ebc",
+      "sha256": "bb5a1e1945598112992ec84d2d3811d171aa61a501177c6e44c4147db6286ddb",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1035,7 +1035,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1046,7 +1046,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "6bf8299d31e439d91df3e315cd82a76c42c3e4d5a15418804db27f607e9d0fd8",
+      "sha256": "6ed060e869ab68609648cbbc3cbcef6f7934600c13c0570f44786328e94d99a1",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1108,7 +1108,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1119,7 +1119,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "large",
-      "sha256": "a7f38f741f6f4a937e339318ceb3122e14faf82028fb40c5a7d7f808b8515474",
+      "sha256": "b7ea0f4c4e49a818cf3972d97d4df331f387356a54b291807a4b5aa5400c6978",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1181,7 +1181,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v1:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1192,7 +1192,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "68246e62aafdc5b8ad0c927a01d9d2f53c14497a81c3a19fa4d317e84e3634f6",
+      "sha256": "890ae54bf2b0183911274dbe1bc672856483f88b75f75acf36cc0bfda63fec3e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1254,7 +1254,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.e45c30ceafe12e25",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:5d491b20dd18cc3a72bcb47a09759e52a8b68d5286b8659f2498561dd0c6b4a9",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1265,7 +1265,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "6cd06d14ad96861baedc7059c4362a0b3f7bce5803ee0a8f4c6a9d24b46a8fc2",
+      "sha256": "cfcb81942f36c04f2aed7a0d7133bc2aeeb57acb404a5bc8c375a3800dd292a0",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1327,7 +1327,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":16.c44d9f9f47c22888",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:52a475459bd7de2611525422510b811316ac0c35363c1f4d0b9aecaaa3d69d75",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1338,7 +1338,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "large",
-      "sha256": "c551c748d20868677382ea5b10306ec4a1b0a7f928fc3202392e1ed3bbabb8ef",
+      "sha256": "b0ad85932e93916dfb3a8517b095e108f452a35e709aedb630a8c10698a3a8b4",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -1400,7 +1400,7 @@
         "seq": "",
         "status": "",
         "title": "Widget counter",
-        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":e3q.207d8b6829e3fa33",
+        "token": "v2:1597:[\"VBC2\",[\"init\",\"change\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\":sha256:3e67a62fa42a1a7c4dd5d086e10f6bb8670fdbff91643a5e443606e402b95b14",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1411,7 +1411,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "1befb41b5c503c2c88a226b66c59f313192d7ab5467af892fbacf960948955d5",
+      "sha256": "dfe3217525643a1429694e48439a2196404460958670208f17931bbd282065e7",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1460,7 +1460,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1471,7 +1471,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "92d80c068e6110d0355d6ecd453c33a01b7dd9cdb61479a9fed3352bbc2813ed",
+      "sha256": "31783f6974faa6f65d549360d56317b98de9851690a388454498d715cbe2622f",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1521,7 +1521,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1532,7 +1532,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "large",
-      "sha256": "9eddd56a3aa192b19f2d2af45e0339a722c9be1dfc50432661880fbef4be779f",
+      "sha256": "83ca7f4e4293c3fa57fef2ddcf1d1efa17b6d0225516554219e84321dcfe8fee",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1582,7 +1582,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1593,7 +1593,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "8dc32240473bc58b0ac19d908d2652245c576da5f7afcd19f9c4bb0fb686214d",
+      "sha256": "1f2569d3b72c61ac90d4c461ef5911e033ce2c42cb8ad0620345bcf6b9adbb54",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1642,7 +1642,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1653,7 +1653,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "096d6c8066c2840c87c7917af9ca67c4bcb0c2b9b6db9ca8465bbb8a479fb657",
+      "sha256": "fc6ad0bb83f2a7e696018b8d04c0adbe2b37e106ea53944a28300084bcc8ff75",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1703,7 +1703,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1714,7 +1714,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "large",
-      "sha256": "1dca421d726ea1530684a184f42fdd71e4de72ff7340e52d884cfdcfb2f382ee",
+      "sha256": "2b0afa4c63fbc32c80157eba85630444e80c39643e5bc4900fd8dae711a183d6",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 2,
@@ -1764,7 +1764,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v2"
       }
@@ -1775,7 +1775,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "8cd71c6b6efc928215a02792fb45ea56a125ab9d4ad46eafd151435988df52aa",
+      "sha256": "d107b3c148c789248e66740567363a60ccec8a60590ccc256fbcb1d86badef59",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -1824,7 +1824,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1835,7 +1835,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "9cbd8a1de991bd4f0eb0d72af1f3d42dfcc55c93d5a43082b39f03ac6c55b2aa",
+      "sha256": "b4dc52c2ae5ed6ecbc3cdffe4467208c1930c4f96b715e1e9b13fa5a80cbd39e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -1885,7 +1885,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1896,7 +1896,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "large",
-      "sha256": "050e0f02a54565385cc36a604167c21c4ff5ca21277fde12cfbd07696f48e434",
+      "sha256": "d63fdf4fde538b0ca1f8a728a25627024915d76c6b407085a70997aedf0ca20e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -1946,7 +1946,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v1"
       }
@@ -1957,7 +1957,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "8c395fec7c9c1a4e888bdb9bec4cd5022948cfd6376830f029a00669c7661b9f",
+      "sha256": "215dbe5556f7b591bda17fb2ce4f48203042c0ae7c2006a075f2635fa64380c9",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -2006,7 +2006,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2017,7 +2017,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "46f7b64f3fb1149966ba07ee200503c45701e2c56740fedffd886ebf6465558f",
+      "sha256": "6089af9ff5a4f99a7dba94368369461cccf816595fc968061fae0d6bba9d308e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -2067,7 +2067,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2078,7 +2078,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "large",
-      "sha256": "165c924934a26f03037a124e13659a45e5a7407558ea60f4eb2276617f49e051",
+      "sha256": "ac6866c9f13e81bbb3d6de1e5420751d8056bbffd5208a3edac4c40ebe47683e",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 3,
@@ -2128,7 +2128,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2139,7 +2139,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "935f8e0669740bf67eee89116ae066d0a1c58f19bcce0fbf9f5d44062341e6b4",
+      "sha256": "31cc2a2d588325e44d47d7e95fd4773f61afcf6595f510e12da39637f0554da1",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2188,7 +2188,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2199,7 +2199,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "83ccdac14a779a0c2613b750fe3fe63bc569c0c1e6c95dfad080f9145ad9aa0d",
+      "sha256": "5b634770d61f4e0b51b31a738ce1f1357410c2fe7274b14a3cdf8c26361460bb",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2249,7 +2249,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2260,7 +2260,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "large",
-      "sha256": "fbc151018011ab9e744f63101b456ec30a02fdf567f5aa56bea193fa41cd1d0f",
+      "sha256": "596ffe6e6b50d49c08195785042df6f84adea5e816b61eaa98dbb14438a3b3ed",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2310,7 +2310,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v1:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2321,7 +2321,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "3bf2d1dd8d8a81a2196d3fa17c4565616aebd497a6f68c549dfc92c6152771ba",
+      "sha256": "64b56b3647708f37ac6729d0bc12a19f89f3ee484119738781dfdc9fac2a5ead",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2370,7 +2370,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.55675c6fe49d5012",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:613d917c2ac126e4f4e02fb046a0ce81eab35d396f31e1a1598813018d86178a",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2381,7 +2381,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "0d357b09f808fbdf53330f62e1c2bbd6e3ebe3f78559825b9e2838992785e2b9",
+      "sha256": "e18d765636210698c626d8094faca413a4caddc3821dd92d67a1bcb1492a87ba",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2431,7 +2431,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:15.8367a85e7a0c9c7b",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:3ff8783344b07e62f5c8d172c3de89659ec9a9a51704cc34f7657283061781c0",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2442,7 +2442,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "large",
-      "sha256": "34a99daba06900876abed3678bd8271e62533060ebecf6e9b281135cfbf71653",
+      "sha256": "0dd311fdef6506a2612d4f03326659fb2f8c264c8cd2bec572132283f57e0714",
       "frame": {
         "background": "#F8FAFC",
         "dimension": 4,
@@ -2492,7 +2492,7 @@
         "seq": "",
         "status": "",
         "title": "Motion drum",
-        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:e3p.7f069a6dc83da644",
+        "token": "v2:1453:[\"VBC2\",[\"init\",\"hit\",\"widget\",\"view\"],[[\"init\",0,0,false,[[\"pus:sha256:fd216a82e378a482f02f0595b338d7e64ece6cef8b6563ba9839510f5bb9ec47",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2503,7 +2503,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "3327f660b91bc35aea8c9378fd00e4447e903f8948ff9c8633fdeb63d9c8852f",
+      "sha256": "20c01651cebaf38e7f43a4c5f74b7047171bf4f49d5e25a5bde7dd18dc281a10",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -2588,7 +2588,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2599,7 +2599,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "4bcabdab1ded1c54a7ed915ec38ef2fa48606d05b06b89f217e903340318ecc9",
+      "sha256": "13ca6130ad173b9c4f2a12853608a6636e98bb0fc76d5d2fd939e632caaaab08",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -2685,7 +2685,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2696,7 +2696,7 @@
       "dimension": 2,
       "versionId": "v1",
       "state": "large",
-      "sha256": "8d4fbbb6cd135acb9b732636d021d6a4174f513a3215e2c6438aeeb9f0bc47c3",
+      "sha256": "1a3e51a36ab2b53e68de7ebbae96dbe80ea80d57c8f8ea6a019018823d8c862a",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -2782,7 +2782,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -2793,7 +2793,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "2246fba8d64faaf41b86fcb2d0040ea9fe22fea9fa26032f3c158504407a8aca",
+      "sha256": "7334237d17c6fc0bee29e907d2735b7d53e8a18b0cda8588bf1e6869720a1e33",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -2878,7 +2878,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2889,7 +2889,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "8787d17669907807e91d5143c53aa97ee88cfdb6fea9a1dd86fb33e36b5211d3",
+      "sha256": "f7f3f67d74d6a5bb576a28468a2bc493ba6217d151c9f8ef474450c09b7bff98",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -2975,7 +2975,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v2"
       }
@@ -2986,7 +2986,7 @@
       "dimension": 2,
       "versionId": "v2",
       "state": "large",
-      "sha256": "157dc7c2a92f8d4ae9e21cd136f067cde282f567c2c19ce66f5bac442372279c",
+      "sha256": "78f1a7d8af4afc7dfd64ae1fcba80e045bbd896da686d7ae0c342b442379a08f",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 2,
@@ -3072,7 +3072,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v2"
       }
@@ -3083,7 +3083,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "046ce7cd738deedca8e888bb5a743aa3006d8589657be4d33ac2b93ba664bd8c",
+      "sha256": "0f74453e50408b7075274a9b21e11a54a1f9af542781973bc1395cb5de35b802",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3168,7 +3168,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3179,7 +3179,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "6510611866619dda6eb16ebd19eb70e29287d165b077b29fc6061bb85110e3a7",
+      "sha256": "706d95a74dc3b78ee5fe1666f99fe48e66ce0a59073ce75d40f4c32fffb727a3",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3265,7 +3265,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3276,7 +3276,7 @@
       "dimension": 3,
       "versionId": "v1",
       "state": "large",
-      "sha256": "947dbf570a035f92147caaaa0e2300dfec5fa91098e051e7a773e799b3e7be17",
+      "sha256": "677314a88d281b85fdfdb69c1a2a62e74c36a6276e551bff22bb1897d6938857",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3362,7 +3362,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3373,7 +3373,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "b6dbb21575528d988fd98f049d7195d0409565bd7979f8ffd4faccce859d0ed2",
+      "sha256": "52c50f78b6db07c87b8f279477a828aa000acda3315fa3a3e751ecc9647300c1",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3458,7 +3458,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v2"
       }
@@ -3469,7 +3469,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "cc354bf3a2dd9184f063025f9e3caa84a44e807694fd78bf2d723a463882e724",
+      "sha256": "85185f527fcc80294adf378b51fda18d2eb19685d933e5f48af6762978ab4f58",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3555,7 +3555,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v2"
       }
@@ -3566,7 +3566,7 @@
       "dimension": 3,
       "versionId": "v2",
       "state": "large",
-      "sha256": "2d5405eddb056591cd72ef176b1cff15575dedaaf2b74fed92ec7b50efbaf128",
+      "sha256": "d2f53bb96d1dc505320a6b7b2469a573bb26099a6e999ebcb4f8f6cc5d5ca322",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 3,
@@ -3652,7 +3652,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v2"
       }
@@ -3663,7 +3663,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "empty",
-      "sha256": "264449e5402f9071a45894306da5dc3092380aee50e0e5621c5ec396ec58a47f",
+      "sha256": "a2cbd2374673bec090b38cd0e503a2d9f029eeb67eee37e43189b7fb3e5f35ca",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -3748,7 +3748,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3759,7 +3759,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "typical",
-      "sha256": "3df7a2f19f6be7a0bb90a3b3a15ba69cffe4b4a6b66ac492bbb57065cb90c2bf",
+      "sha256": "acee23230715411d40ffb10106da5bff145813ed67f01991153317f18905dd86",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -3845,7 +3845,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3856,7 +3856,7 @@
       "dimension": 4,
       "versionId": "v1",
       "state": "large",
-      "sha256": "aee1dbadfd69cceed090444a2b1e2b42b9f3e3e39027b67907be32f93feaf547",
+      "sha256": "127ac901172c976646f165d7949d03b0618eb9b342aaa155352741ecb687dbbb",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -3942,7 +3942,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v1:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v1"
       }
@@ -3953,7 +3953,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "empty",
-      "sha256": "1493b39a11c6a79d436d920558900eed78f56cb8087f58a1fbfa165a162b0ea0",
+      "sha256": "0cb5800db2bc60c16492a6de7c8bc7e32c924e0997a61ad5c79ba17ec19a7e41",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -4038,7 +4038,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dd137b27448b45b2",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:33cebd1768136953e917b9bebcdd88dbae19d527a3a9016eefade68b4ca2da6b",
         "veil": 0,
         "versionId": "v2"
       }
@@ -4049,7 +4049,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "typical",
-      "sha256": "ca1dd33d55a04ccd43de7eb0b476b6346d2074a1e10c2a369dcc2fdf159bfd31",
+      "sha256": "8c07da7e21d6e66fe4ef76ed7bd30b37031c313e2e0a2157cc4eb6cfef4c46e8",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -4135,7 +4135,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:15.dc455a56f20a129b",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:a4196003237914c4af4fcb2c4fb848ca66b9bfabf575efd4812af67e6d651461",
         "veil": 0,
         "versionId": "v2"
       }
@@ -4146,7 +4146,7 @@
       "dimension": 4,
       "versionId": "v2",
       "state": "large",
-      "sha256": "6c0a0d532309a9dfc31e8815d41c8c2c95d1eed968a04f49e1802691850b229b",
+      "sha256": "f3518f7ff82fda510e3cbe0823e8252920cca083ea80e9c7e7b17330595b177a",
       "frame": {
         "background": "#FFF7F4",
         "dimension": 4,
@@ -4232,7 +4232,7 @@
         "seq": "",
         "status": "",
         "title": "Surface effects",
-        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:e3p.b14934a55dba17e4",
+        "token": "v2:5096:[\"VBC2\",[\"init\",\"scene\",\"onTouch\",\"view\",\"widget\"],[[\"init\",0,0,:sha256:15470e50ba042a0cb95ebf66c178a2aa0c498f3cefadcafb74ba85af05ba42a0",
         "veil": 0,
         "versionId": "v2"
       }

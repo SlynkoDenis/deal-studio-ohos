@@ -2,7 +2,7 @@ import { taskpool, util } from '@kit.ArkTS'
 import { LiveFrame } from '../widget/CardModel'
 import {
   WidgetSnapshotEntry, SnapshotRequest, SnapshotReply, SnapshotOptions,
-  validRoot, cachePath, createEntry, parseEntry, runWidgetSnapshotIoTask
+  SNAPSHOT_MAX_BYTES, validRoot, cachePath, createEntry, parseEntry, snapshotJsonBytes, runWidgetSnapshotIoTask
 } from './WidgetSnapshotIo'
 
 export { WidgetSnapshotEntry } from './WidgetSnapshotIo'
@@ -52,6 +52,7 @@ export class WidgetSnapshotReader {
 
 export class WidgetSnapshotStore {
   private root: string
+  private lastWritten: Map<string, Map<number, number>> = new Map<string, Map<number, number>>()
 
   constructor(el1CacheRoot: string) {
     if (!validRoot(el1CacheRoot)) { throw new Error('cache-root') }
@@ -91,10 +92,11 @@ export class WidgetSnapshotStore {
         new Promise<null>((resolve): void => { timeout = setTimeout((): void => { resolve(null) }, 6000) })
       ])
       if (lane !== undefined && !finished) { lane.blocked = true }
-      if (reply === null || !record(reply, ['operationId', 'kind', 'status', 'entryJson']) ||
+      if (reply === null || !record(reply, ['operationId', 'kind', 'status', 'entryJson', 'storeRevision']) ||
           reply.operationId !== request.operationId || reply.kind !== request.kind) { return null }
       if (request.kind === 'write') {
-        return reply.entryJson === undefined && ['WRITTEN', 'STALE', 'FAILED'].indexOf(reply.status) >= 0 ? reply : null
+        return reply.entryJson === undefined && (reply.storedRevision === undefined || counter(reply.storedRevision)) &&
+          ['WRITTEN', 'STALE', 'FAILED'].indexOf(reply.status) >= 0 ? reply : null
       }
       if (reply.status === 'READY') { parseEntry(reply.entryJson as string, request.appId, request.dimension); return reply }
       return reply.entryJson === undefined && ['MISSING', 'CORRUPT', 'FAILED'].indexOf(reply.status) >= 0 ? reply : null
@@ -119,14 +121,19 @@ export class WidgetSnapshotStore {
     let size: number
     let revision: number
     let operationId: string
+    let checkStored: boolean = true
     try {
       operationId = util.generateRandomUUID()
       entry = createEntry(appId, frame)
       size = entry.dimension
       revision = entry.sourceVersion.revision
       json = JSON.stringify(entry)
-      parseEntry(json, appId, size)
+      if (snapshotJsonBytes(json) > SNAPSHOT_MAX_BYTES) { return 'INVALID' }
       key = this.root + '\u0000' + appId
+      let knownBySize = this.lastWritten.get(key)
+      let known = knownBySize === undefined ? undefined : knownBySize.get(size)
+      if (known !== undefined && revision < known) { return 'STALE' }
+      checkStored = known === undefined
       let existing = lanes.get(key)
       lane = existing === undefined ? { tail: Promise.resolve(), pending: new Map<number, number[]>(), count: 0, blocked: false } : existing
       if (lane.blocked) { return 'FAILED' }
@@ -137,11 +144,27 @@ export class WidgetSnapshotStore {
       lane.count++
       lanes.set(key, lane)
     } catch (_error) { return 'INVALID' }
-    let request: SnapshotRequest = { operationId: operationId, kind: 'write', appId: appId, dimension: size, entryJson: json }
+    let request: SnapshotRequest = {
+      operationId: operationId, kind: 'write', appId: appId, dimension: size, entryJson: json, checkStored: checkStored
+    }
     let pending = lane.tail.then(async (): Promise<WidgetSnapshotWriteResult> => {
       if (lane.blocked) { return 'FAILED' }
       let reply = await this.execute(request, lane)
-      return reply !== null && (reply.status === 'WRITTEN' || reply.status === 'STALE') ? reply.status : 'FAILED'
+      if (reply !== null && reply.status === 'WRITTEN') {
+        let bySize = this.lastWritten.get(key)
+        if (bySize === undefined) { bySize = new Map<number, number>(); this.lastWritten.set(key, bySize) }
+        bySize.set(size, revision)
+        return 'WRITTEN'
+      }
+      if (reply !== null && reply.status === 'STALE') {
+        if (reply.storedRevision !== undefined) {
+          let bySize = this.lastWritten.get(key)
+          if (bySize === undefined) { bySize = new Map<number, number>(); this.lastWritten.set(key, bySize) }
+          bySize.set(size, reply.storedRevision)
+        }
+        return 'STALE'
+      }
+      return 'FAILED'
     })
     lane.tail = pending.then((): void => {}, (): void => {})
     try { return await pending } catch (_error) { return 'FAILED' }

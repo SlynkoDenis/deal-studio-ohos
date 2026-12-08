@@ -2182,7 +2182,7 @@ runtime/WidgetFrameBuilder.ets
 ["!adapter.hasWidget",[["if","!adapter.hasWidget","condition"]]]
 ["roots = decodeVeraUi(adapter.execute('widget', adapter.hasSize ? [adapter.state, new VeraNumberValue(size.dimension)] : [adapter.state]))",[]]
 ["ops = decodeGfx(adapter.execute(node.label, [adapter.state]))",[]]
-["frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigest(adapter.encodedState()) : options.tokenDigest)",[]]
+["frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigestOf(adapter.encodedState()) : options.tokenDigest)",[]]
 @buildWidgetFrame
 ["state = decodeRuntimeValue(raw)",[["try","body"],["try","body"]]]
 ["scope = vm.beginTurn(new Object(), state)",[["try","body"]]]

@@ -13,7 +13,7 @@
 import { resourceManager } from '@kit.LocalizationKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import nativeLlama from 'libllama.so'
+import { nativeLlama, NativeChatResult } from 'libllama.so'
 
 export class LlamaConfig {
   modelPath: string = ''
@@ -118,7 +118,7 @@ export function nativeChatInit(configJson: string): Promise<boolean> {
 
 /** One reply, written on a worker thread; `onPiece` shows it as it comes, the result holds all of it. */
 export async function nativeChatRun(paramsJson: string, onPiece: (piece: string) => void): Promise<NativeChatReply> {
-  let native = await nativeLlama.llamaChatRun(paramsJson, onPiece)
+  let native: NativeChatResult = await nativeLlama.llamaChatRun(paramsJson, onPiece)
   let out = new NativeChatReply()
   out.text = native.text
   out.finish = native.finish

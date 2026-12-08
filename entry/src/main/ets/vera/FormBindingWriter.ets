@@ -46,7 +46,10 @@ function writerRoot(context: common.Context, formId: string): string {
   let root: string = formRegistryRoot(context.filesDir)
   try { fs.mkdirSync(root, true) }
   catch (error) {
-    if ((error as BusinessError).code !== 13900015 || !fs.lstatSync(root).isDirectory()) { throw error as Error }
+    if ((error as BusinessError).code !== 13900015) { throw error as Error }
+    try {
+      if (!fs.lstatSync(root).isDirectory()) { throw error as Error }
+    } catch (statError) { throw statError as Error }
   }
   return root
 }

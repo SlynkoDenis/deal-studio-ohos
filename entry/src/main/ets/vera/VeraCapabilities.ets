@@ -67,7 +67,12 @@ async function downloadModel(context: common.Context): Promise<void> {
   try { fs.unlinkSync(part) } catch (_e) {}  // nothing left from an earlier try
   say('Downloading the search model')
   console.info('VERA-CAPABILITIES downloading the search model (one-time, ~236 MB)')
-  let task = await request.downloadFile(context, { url: EMBED_MODEL_URL, filePath: part })
+  let task: request.DownloadTask
+  try {
+    task = await request.downloadFile(context, { url: EMBED_MODEL_URL, filePath: part })
+  } catch (e) {
+    throw new Error('the search model download could not start: ' + (e as Error).message)
+  }
   await new Promise<void>((resolve, reject) => {
     let settled = false
     let lastProgressAt = Date.now()
@@ -100,7 +105,11 @@ async function downloadModel(context: common.Context): Promise<void> {
     try { fs.unlinkSync(part) } catch (_e) {}
     throw new Error('the search model downloaded as ' + bytes.toString() + ' bytes, not ' + EMBED_MODEL_BYTES.toString())
   }
-  fs.renameSync(part, path)  // over a cut-off file an earlier version left there
+  try {
+    fs.renameSync(part, path)  // over a cut-off file an earlier version left there
+  } catch (e) {
+    throw new Error('the search model download could not be saved: ' + (e as Error).message)
+  }
 }
 
 /** True when every set of vectors is read. */

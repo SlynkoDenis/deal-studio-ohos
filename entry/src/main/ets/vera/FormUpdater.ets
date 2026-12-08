@@ -174,6 +174,13 @@ interface PreparedCardSource {
   failures: Map<number, Error>
 }
 
+interface CompactCardFrame {
+  compact: Record<string, Object>
+  bytes: number
+  formIdBytes: number
+  seqBytes: number
+}
+
 interface ResidentCardSource {
   program: WidgetFrameProgram
   programKey: string
@@ -181,6 +188,7 @@ interface ResidentCardSource {
   source: CardSource | null
   prepared: PreparedWidgetFrame | null
   frames: Map<number, LiveFrame>
+  compacts: Map<number, CompactCardFrame>
   bytes: number
 }
 
@@ -208,14 +216,24 @@ const knownSources: Map<string, CardSourceMetadata> = new Map<string, CardSource
 const preparedSources: Map<string, PreparedCardSource> = new Map<string, PreparedCardSource>()
 const residentSources: Map<string, ResidentCardSource> = new Map<string, ResidentCardSource>()
 
-function residentProgram(program: WidgetFrameProgram): ResidentCardSource {
+function residentIfCurrent(program: WidgetFrameProgram): ResidentCardSource | null {
   let resident = residentSources.get(program.appId)
   if (resident === undefined || resident.program.vbc2 !== program.vbc2 ||
       resident.program.title !== program.title || resident.program.icon !== program.icon) {
-    resident = { program: program, programKey: stateDigestOf(JSON.stringify([program.vbc2, program.title, program.icon])),
-      stamp: veraStateStamp(program.vbc2), source: null, prepared: null, frames: new Map<number, LiveFrame>(),
-      bytes: 2 * (program.vbc2.length + program.title.length + program.icon.length) }
+    return null
   }
+  residentSources.delete(program.appId)
+  residentSources.set(program.appId, resident)
+  return resident
+}
+
+function residentProgram(program: WidgetFrameProgram): ResidentCardSource {
+  let resident = residentIfCurrent(program)
+  if (resident !== null) { return resident }
+  resident = { program: program, programKey: stateDigestOf(JSON.stringify([program.vbc2, program.title, program.icon])),
+    stamp: veraStateStamp(program.vbc2), source: null, prepared: null, frames: new Map<number, LiveFrame>(),
+    compacts: new Map<number, CompactCardFrame>(),
+    bytes: 2 * (program.vbc2.length + program.title.length + program.icon.length) }
   residentSources.delete(program.appId)
   residentSources.set(program.appId, resident)
   return resident
@@ -304,6 +322,7 @@ function rememberSource(source: CardSource, authoritative: boolean = false): Car
   if (!unchanged) {
     resident.prepared = null
     resident.frames.clear()
+    resident.compacts.clear()
     resident.bytes = 2 * (resident.program.vbc2.length + resident.program.title.length + resident.program.icon.length +
       source.encoded.length)
   }
@@ -317,7 +336,13 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
     immediate: boolean): Promise<CardSource | null> {
   let program = identity.program
   if (program.versionId.length === 0 || program.vbc2.length === 0) { return null }
-  let stamp = await frameTask((): string => residentProgram(program).stamp, current, immediate)
+  let resident = residentIfCurrent(program)
+  let stamp: string
+  if (resident !== null) {
+    stamp = resident.stamp
+  } else {
+    stamp = await frameTask((): string => residentProgram(program).stamp, current, immediate)
+  }
   if (!current()) { throw new Error('Widget refresh superseded') }
   let snapshot = actorSnapshot(program.appId)
   if (snapshot === null) { throw new Error('Widget committed actor unavailable') }
@@ -373,12 +398,24 @@ function sourceCurrent(identity: CardReadIdentity, source: CardSource | null): b
 
 function newBatch(): CardBatch { return { reads: new Map<string, Promise<CardSource | null>>(), cached: new Set<string>() } }
 
-function cardBinding(frame: LiveFrame, formId: string): formBindingData.FormBindingData {
-  let copy = JSON.parse(JSON.stringify(frame)) as LiveFrame
-  copy.formId = formId
-  copy.seq = util.generateRandomUUID()
-  let compact = compactFrame(copy)
-  if (cardJsonBytes(JSON.stringify(compact)) > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
+function compactCard(frame: LiveFrame): CompactCardFrame {
+  let compact = compactFrame(frame) as Object as Record<string, Object>
+  let formId = compact['formId'] as string
+  let seq = compact['seq'] as string
+  return { compact: compact, bytes: cardJsonBytes(JSON.stringify(compact)),
+    formIdBytes: cardJsonBytes(JSON.stringify(formId)), seqBytes: cardJsonBytes(JSON.stringify(seq)) }
+}
+
+function cardBinding(base: CompactCardFrame, formId: string): formBindingData.FormBindingData {
+  let compact: Record<string, Object> = {}
+  let source = base.compact
+  for (let key of Object.keys(source)) { compact[key] = source[key] }
+  let seq = util.generateRandomUUID()
+  compact['formId'] = formId
+  compact['seq'] = seq
+  let bytes = base.bytes - base.formIdBytes - base.seqBytes +
+    cardJsonBytes(JSON.stringify(formId)) + cardJsonBytes(JSON.stringify(seq))
+  if (bytes > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
   return formBindingData.createFormBindingData(compact)
 }
 
@@ -408,7 +445,7 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
       let frame = placeholderFrame(identity.dimension, program.versionId)
       frame.projectId = identity.projectId
       if (program.title.length > 0) { frame.title = program.title; frame.icon = program.icon }
-      return { source: null, frame: frame, binding: cardBinding(frame, identity.formId) }
+      return { source: null, frame: frame, binding: cardBinding(compactCard(frame), identity.formId) }
     }
     let resident = residentSources.get(program.appId)!
     let metadata = knownSources.get(program.appId)!
@@ -435,7 +472,12 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
       if (frame === undefined) {
         frame = buildWidgetFrame(resident.prepared!, identity.dimension, { budget: budget })
       }
-      let binding = cardBinding(frame, identity.formId)
+      let compact = resident.compacts.get(identity.dimension)
+      if (compact === undefined) {
+        compact = compactCard(frame)
+        resident.compacts.set(identity.dimension, compact)
+      }
+      let binding = cardBinding(compact, identity.formId)
       if (frameNow() - buildStarted >= budget.deadlineMs) { throw new WidgetFrameError('OVERRUN') }
       return { source: source, frame: frame, binding: binding }
     } catch (error) {
@@ -617,12 +659,13 @@ function refreshRunningForms(excludeFormId: string, includeLive: boolean): Promi
   return track((async (): Promise<void> => {
     try {
       await refreshMainBindings()
-      let infos = await formProvider.getPublishedRunningFormInfos()
+      let live = new Set<string>(formBindings.liveIds())
       let batch = newBatch()
-      await Promise.all(infos.filter((info): boolean => info.formId !== excludeFormId &&
-        (info.formName === 'widget' || includeLive && info.formName === 'live')).map(async (info): Promise<void> => {
+
+      await Promise.all(formBindings.runningIds().filter((formId: string): boolean => formId !== excludeFormId &&
+        (live.has(formId) ? includeLive : true)).map(async (formId: string): Promise<void> => {
         try {
-          await updateCardById(info.formId, info.formName === 'live', formBindings.projectFor(info.formId), true, request, batch)
+          await updateCardById(formId, live.has(formId), formBindings.projectFor(formId), true, request, batch)
         } catch (error) {
           console.warn('VERA-FORM refresh: ' + (error as Error).message)
         }

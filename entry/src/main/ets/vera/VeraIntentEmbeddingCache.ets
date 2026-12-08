@@ -114,11 +114,23 @@ function writePhoneVectors(filesDir: string, own: Map<string, number[]>, failed:
   let failedKeys: string[] = []
   failed.forEach((key: string) => { failedKeys.push(key) })
   obj['failed'] = failedKeys
-  let file = fs.openSync(phoneFilePath(filesDir), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
+  let file: fs.File | null = null
+  let writeFailed = false
   try {
+    file = fs.openSync(phoneFilePath(filesDir), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
     fs.writeSync(file.fd, JSON.stringify(obj))
+  } catch (e) {
+    writeFailed = true
+    throw e as Error
   } finally {
-    fs.closeSync(file)
+    if (file !== null) {
+      try {
+        fs.closeSync(file)
+      } catch (e) {
+        if (!writeFailed) { throw e as Error }
+        hilog.warn(DOMAIN, 'VERA', 'VERA-INTENT-EMBED the phone\'s own vectors file could not be closed: ' + (e as Error).message)
+      }
+    }
   }
 }
 

@@ -833,7 +833,7 @@ export function projectWidgetFrame(program: WidgetFrameProgram, dimension: numbe
   frame.veil = veilShare(frame)
   // Rejects taps from an older frame or state. A digest, not the state itself: the token is in the card's data, which has
   // a size budget, and in every key of its layout, so it must not grow with the app's data.
-  frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigest(adapter.encodedState()) : options.tokenDigest)
+  frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigestOf(adapter.encodedState()) : options.tokenDigest)
   frame.live = true
   check()
   options.checkSize?.(frame)
@@ -987,7 +987,7 @@ export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: st
     check()
     let widget = module.functions.find((fn): boolean => fn.name === 'widget')
     if (widget === undefined) { cardLimit('widget entry required') }
-    let tokenDigest = stateDigest(JSON.stringify(raw))
+    let tokenDigest = digest === '' ? stateDigest(JSON.stringify(raw)) : digest
     check()
     let prepared: PreparedWidgetFrame = new PreparedWidgetFrameHandle()
     preparedWidgetFrames.set(prepared, { encodedState: encodedState, raw: raw, program: source, module: module,

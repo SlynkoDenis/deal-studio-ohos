@@ -171,6 +171,8 @@ export class FormBindings {
 
   runningIds(): string[] { return viewFor(this.root()).owned.slice() }
 
+  liveIds(): string[] { return viewFor(this.root()).owned.slice() }
+
   projectFor(formId: string): string { return this.read()[formId] || '' }
 
   /** How many cards show each project, read once: for a list of projects. */
