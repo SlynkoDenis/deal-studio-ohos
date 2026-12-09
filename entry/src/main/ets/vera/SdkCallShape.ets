@@ -13,8 +13,8 @@ export class SdkCallShape {
 /**
  * A copyable sdk.call for an SDK result: its required parameters as name and placeholder pairs. Shown so the model does
  * not have to reason out the call form -- whether a mode is needed, how values are passed -- from prose. A part it leaves
- * out (an optional `name?`, a name that is not one, a part without a type) or changes (a double quote in a type) makes
- * it incomplete.
+ * out (an optional `name?`, a name that is not one, a part without a type) or changes (a double quote in a type), or
+ * brackets that do not pair up, make it incomplete. The `>` of a function type's `=>` closes nothing.
  */
 export function sdkCallShape(target: string, params: string): SdkCallShape {
   let out = new SdkCallShape()
@@ -24,9 +24,12 @@ export function sdkCallShape(target: string, params: string): SdkCallShape {
   for (let i = 0; i <= params.length; i++) {
     let ch = i < params.length ? params.charAt(i) : ','
     if (ch === '{' || ch === '[' || ch === '(' || ch === '<') { depth++ }
-    else if (ch === '}' || ch === ']' || ch === ')' || ch === '>') { depth-- }
+    else if (ch === '>' && i > 0 && params.charAt(i - 1) === '=') { continue }  // the arrow of a function type
+    else if (ch === '}' || ch === ']' || ch === ')' || ch === '>') { depth--; if (depth < 0) { out.complete = false } }
     else if (ch === ',' && depth <= 0) { parts.push(params.substring(start, i).trim()); start = i + 1 }
   }
+  // Brackets that do not pair up leave the split in doubt: the call is still shown, the list beside it.
+  if (depth !== 0) { out.complete = false }
   let pairs: string[] = []
   for (let part of parts) {
     if (part.length === 0) { continue }

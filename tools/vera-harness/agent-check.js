@@ -157,15 +157,21 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
         const seen = []
         const changed = Object.assign(new CustomRequest(), {needs: ['Show the count bigger'], prompt: 'p', previous: lit, phone,
           compose: s => c.assembleProgram(comp, [], s)})
-        const r = await writeSection(changed, 'LANGUAGE', async (system, user) => { seen.push(system); return lit })
+        const users = []
+        const r = await writeSection(changed, 'LANGUAGE', async (system, user) => { seen.push(system); users.push(user); return lit })
         assert.ok(r.section !== null && r.attempts === 1, r.failed)
-        assert.match(seen[0], /or already called by the section as it is now/)
+        // The rule names only the lists the request has, and the request lists the kept target: a change that found
+        // nothing is not pointed at a "Phone functions found" it does not have.
+        assert.match(seen[0], /"Already called by the section as it is now" in the request/)
+        assert.equal(/"Phone functions found"/.test(seen[0]), phone !== '')
+        assert.match(users[0], new RegExp('Already called by the section as it is now[^\\n]*:\\n- ' + torch.replace(/\./g, '\\.')))
+        assert.equal(/Phone functions found \(with those below, the only targets/.test(users[0]), phone !== '')
         // Not being changed, the same call is one nothing found.
         const fresh = Object.assign(new CustomRequest(), {needs: ['a counter'], prompt: 'p', phone, compose: s => c.assembleProgram(comp, [], s)})
         const tries = []
         const f = await writeSection(fresh, 'LANGUAGE', async (system) => { tries.push(system); return lit })
         assert.equal(f.section, null)
-        assert.doesNotMatch(tries[0], /already called by the section as it is now/)
+        assert.doesNotMatch(tries[0], /Already called by the section as it is now/)
       }
     }
     let r = await run([good])

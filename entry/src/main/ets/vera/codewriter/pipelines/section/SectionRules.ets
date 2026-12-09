@@ -34,9 +34,12 @@ const DECLINE_RULE: string = '- When some of the needs cannot be done but others
   'asked for, a list is a "card", a field the person fills in is a setting. <cannot need> is only for what the person does not get ' +
   'at all on this screen, never for how it looks.\n'
 
+/** The request's list of the targets a section being changed already calls, which it may go on calling. */
+export const KEPT_HEADER = 'Already called by the section as it is now'
+
 /**
  * The rule for phone calls: none, or only the targets the phone's lookups found and, when a section is changed, those it
- * already calls (`keeps`).
+ * already calls (`keeps`); each list is named only when the request has it.
  */
 export function phoneRule(phone: string, keeps: boolean = false): string {
   if (phone.length === 0 && !keeps) {
@@ -48,8 +51,9 @@ export function phoneRule(phone: string, keeps: boolean = false): string {
       '- A camera view is not declined: use ui.Camera, which shows a live preview inside the app and hands the handler the ' +
       'captured photo as a file URI. Do not use sdk.call camera targets for a screen that should keep the preview inside itself.\n'
   }
+  let lists = (phone.length > 0 ? ['"Phone functions found"'] : []).concat(keeps ? ['"' + KEPT_HEADER + '"'] : [])
   return DECLINE_RULE + '- What the phone or another app must do, the section does with sdk.call from a handler, calling ONLY targets from ' +
-    '"Phone functions found" in the request' + (keeps ? ' or already called by the section as it is now' : '') +
+    lists.join(' or ') + ' in the request' +
     ' (and "' + ASK_TARGET + '", as said below), copied exactly, with the parameters they show, values from the screen\'s state. ' +
     'Its answer handler shows what came back: an answer starting with "declined" or "error" is a failure, anything else succeeded.\n' +
     '- A function that opens another app with the action ready for the person to confirm (a message filled in, a contact ' +
@@ -65,7 +69,7 @@ export function phoneRule(phone: string, keeps: boolean = false): string {
     '- If none of the phone functions found does what is needed, or it needs something the phone cannot give a program ' +
     '(a live feed from somewhere the phone cannot reach, the person\'s location), decline that need as above, beside the rest; a bare <cannot>' + CANNOT_FORM +
     '</cannot> only when none of the needs can be done. Never fake it, never pretend a call happened, ' +
-    'never call a target that is not listed' + (keeps ? ' or already called' : '') + '.\n'
+    'never call a target that is not listed.\n'
 }
 
 /**

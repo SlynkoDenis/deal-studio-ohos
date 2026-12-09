@@ -7,7 +7,22 @@ const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
 const {lookupText, recordLine, LOOKUP_CHARS, LOOKUP_MIN_INTENTS} = loadVera('agent/AgentHost')
 const {foundTargets} = loadVera('agent/AgentCustom')
-const {sdkCallExample} = loadVera('SdkCallShape')
+const {sdkCallExample, sdkCallShape, callShowsParams} = loadVera('SdkCallShape')
+
+// The call shape: the `>` of a function type's `=>` closes nothing, so an object type after it is one parameter, not split
+// at its inner comma; brackets that do not pair up leave the list to be shown beside the call.
+{
+  const params = 'callback: (err: Error) => void, options: {a: number, b: string}'
+  const shape = sdkCallShape('K.m.f', params)
+  assert.equal(shape.call, 'sdk.call("K.m.f", ["callback", "<(err: Error) => void>", "options", "<{a: number, b: string}>"], "onAnswer")')
+  assert.ok(shape.complete)
+  assert.ok(callShowsParams('K.m.f', params, shape.call))
+  assert.equal(sdkCallShape('K.m.f', 'callback: (data: Record<string, Object>) => Record<string, Object>').call,
+    'sdk.call("K.m.f", ["callback", "<(data: Record<string, Object>) => Record<string, Object>>"], "onAnswer")')
+  for (const odd of ['a: Array<string, b: int', 'a: string>, b: {x: int}']) {
+    assert.equal(sdkCallShape('K.m.f', odd).complete, false, odd)
+  }
+}
 
 // Records as the searches give them: an SDK function with its call made from its parameters, an intent with its call.
 const sdkRecord = (i, size) => ({target: 'Kit.m.f' + i, params: 'a: int', returnType: 'boolean', description: 'x'.repeat(size),

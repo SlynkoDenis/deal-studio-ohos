@@ -140,7 +140,7 @@ the gear > Writer > the option marked **On the phone**): the model `rawfile/loca
 VERA v2, Qwen3.5-0.8B fine-tuned on vera-tuning's data/v2 with its `refine` and `repair` LoRA adapters (Hugging Face
 `egavrin/vera-v2-qwen3.5-0.8b-base`, pinned to one revision; 529 + 2 x 20 MB, downloaded once into `{filesDir}/models` and
 checked against their SHA-256). A new model, or one published elsewhere, is a change of that file only: name, label, chat
-template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `rewrites`, and `files` (`base`, `refine`,
+template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `formOnly`, `rewrites`, and `files` (`base`, `refine`,
 `repair`: https URL, bytes, sha256). It ships in the HAP and is never fetched, because its hashes are what vouch for the
 download. `LocalModelConfig.ets` reads it and refuses it whole, naming the field, for a template or adapter the code does
 not know or any value missing or malformed; the phone then has no on-device model and says why. Three in four
@@ -151,8 +151,9 @@ template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and hands back SSE lines 
 JevProxy still asks the cloud (it reads logprobs), Jev and Exa are not model calls. `VERA-LOCAL` in hilog.
 
 What the local model is sent differs from the cloud's on the way out, and only there (the cloud's requests do not change):
-a system prompt of the answer's form alone (`LocalPrompt.ets`: `LOCAL_SECTION_SYSTEM`, the app's form, `LOCAL_WIDGET_SYSTEM`; the rules
-are learned from the cloud's answers, and a widget's card constructors go in its request);
+for a model with `formOnly` (which needs `requestsV2`; VERA v2 has it off and gets the cloud's system prompt, rules kept), a
+system prompt of the answer's form alone (`LocalPrompt.ets`: `LOCAL_SECTION_SYSTEM`, the app's form, `LOCAL_WIDGET_SYSTEM`; the
+rules are learned from the cloud's answers, and a widget's card constructors go in its request);
 the signatures it may need, by past requests like this one (`LocalSignatures.ets`, `rawfile/local-requests.json`, the same
 index as vera-tuning's `data/v2/request-index.json`); programs to edit or repair collapsed, with `__PASSTHROUGH__` for the fields a handler keeps
 (`LocalPassthrough.ets`, filled out before they are checked or kept). vera-tuning's examples are rendered by this same code,

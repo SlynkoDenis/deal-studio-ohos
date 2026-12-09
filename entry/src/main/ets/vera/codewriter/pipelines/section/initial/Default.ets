@@ -1,5 +1,5 @@
 import { extractVeraSource } from '../../SourceText'
-import { SECTION_CONTRACT, phoneRule, foundTargets, calledTargets } from '../SectionRules'
+import { SECTION_CONTRACT, phoneRule, foundTargets, calledTargets, KEPT_HEADER } from '../SectionRules'
 import { ASK_RULE } from '../../../../VeraAsk'
 import { isScene } from '../../../../VeraCompose'
 import { SCENE_GUIDE } from '../../../../agent/AgentScene'
@@ -17,9 +17,11 @@ export class PromptSectionInitialPipeline implements SectionInitialPipeline {
     throwIfCancelled(cancellation)
     let section = request.section
     let phone = foundTargets(section.phone).length > 0 ? section.phone : ''
+    // A section being changed may go on calling what it calls: its change alone was looked up.
+    let kept = calledTargets(section.previous)
     let scene = section.needs.some((need: string): boolean => isScene(need))
     let system = section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
-      phoneRule(phone, calledTargets(section.previous).length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
+      phoneRule(phone, kept.length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
     let user = 'Request: ' + section.prompt + '\n\nThe section must do:\n- ' + section.needs.join('\n- ') +
       (section.inputs.length > 0 ? '\n\nThe person sets these on the screen and nothing else uses them yet; the section uses them:\n- ' +
         section.inputs.join('\n- ') : '') +
@@ -28,7 +30,10 @@ export class PromptSectionInitialPipeline implements SectionInitialPipeline {
         'works from is still empty, it shows one plain line saying what will appear and when, never a ui.EmptyState: the list above ' +
         'already has one (two empty states one under the other read as a broken screen).' : '') +
       (section.facts.length > 0 ? '\n\nFixed numbers the app uses:\n- ' + section.facts.join('\n- ') : '') +
-      (phone.length > 0 ? '\n\nPhone functions found (the only targets the section may call):\n' + phone : '') +
+      (phone.length > 0 ? '\n\nPhone functions found (' + (kept.length > 0 ? 'with those below, ' : '') +
+        'the only targets the section may call):\n' + phone : '') +
+      (kept.length > 0 ? '\n\n' + KEPT_HEADER + ' (it may go on calling them, with the parameters it passes now):\n- ' +
+        kept.join('\n- ') : '') +
       (section.appPlan !== null ? appContext(section.appPlan!) :
         (section.whole ? '\n\nThe program has nothing yet but its header: your section is the whole screen, everything the request ' +
           'asks for. It may push several ui.Section(...) in its view.' : '')) +
