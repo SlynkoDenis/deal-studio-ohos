@@ -15,6 +15,7 @@ const timers = new Map()
 const hosts = []
 const callbackErrors = []
 const committedStates = new Map()
+const background = { requests: [], cancellations: [], request: null }
 const worker = require('./state-io-check').createWorkerFixture('/host-fixture/vera', event => {
   if (event.op === 'stat' && event.path.endsWith('.state.json')) records.push({ type: 'load-attempt', file: event.path })
   if (event.op === 'read' && event.path.endsWith('.state.json')) records.push({ type: 'load', file: event.path })
@@ -94,6 +95,15 @@ function load(file) {
   const importer = name => {
     if (name === '@kit.CoreFileKit') return { fileIo: file === path.join(root, 'vera/ProjectStore.ets') ? projectFilesystem : filesystem }
     if (name === '@ohos.fileio') return { default: worker.legacyFilesystem }
+    if (name === '@kit.BackgroundTasksKit') return { backgroundTaskManager: {
+      requestSuspendDelay(reason, expire) {
+        const request = { reason, expire }
+        background.requests.push(request)
+        return background.request ? background.request(request) :
+          { requestId: background.requests.length, actualDelayTime: 30000 }
+      },
+      cancelSuspendDelay: id => background.cancellations.push(id)
+    } }
     if (name === '@kit.BasicServicesKit') return { systemDateTime: {
       TimeType: { STARTUP: 0 }, getUptime: () => now
     } }
@@ -121,6 +131,7 @@ function load(file) {
 const vera = name => load(path.join(root, 'vera', name + '.ets'))
 const { InProcessHost, makeRevisionedFrame, makeRevisionedEffect, makeStateSnapshot,
   sameHostPublication } = load(path.join(root, 'runtime/InProcessHost.ets'))
+const { widgetBackground } = load(path.join(root, 'runtime/WidgetBackground.ets'))
 const { compileVeraSource } = vera('VeraCompiler')
 const { veraStateStamp } = vera('VeraStateStamp')
 const { assembleStateFile, validateStateFile } = load(path.join(root, 'runtime/StateFileFormat.ets'))
@@ -4313,6 +4324,909 @@ test('recovery owner callbacks from replaced actors cannot overwrite the current
   assert.equal(record.recoveryOwner, null)
 })
 
+function widgetFixture(h, handle, descriptors, overrides = {}) {
+  const { LiveFrame } = load(path.join(root, 'widget/CardModel.ets'))
+  const source = h.committedState(handle.appId)
+  assert(source)
+  const action = { widgetActionId: 'same-frame', appId: handle.appId,
+    versionId: handle.appId.split('/')[1], subtype: 2, formId: '123', actionId: 'add', params: { value: 2 },
+    sourceVersion: { ...source.version, versionId: handle.appId.split('/')[1],
+      stamp: source.identity.stamp, stateDigest: source.digest } }
+  const frame = Object.assign(new LiveFrame(), { live: true, projectId: handle.appId.split('/')[0],
+    versionId: action.versionId, sourceVersion: { ...action.sourceVersion }, actions: descriptors })
+  const events = [], diagnostics = []
+  let released = 0, held = 0
+  const dependencies = {
+    refreshTarget: async () => true,
+    targetCurrent: () => true,
+    prepareFrame: async () => frame,
+    holdSource: formId => {
+      events.push(['hold', formId])
+      held++
+      let active = true
+      return { release() { assert(active); active = false; held--; released++; events.push(['release']) } }
+    },
+    respond: async (formId, response, alive) => {
+      assert(alive())
+      assert.equal(held, 1)
+      events.push(['respond', formId, response])
+    },
+    effect: async () => 'ok',
+    diagnostic: event => diagnostics.push(event),
+    settleDeadlineMs: 100,
+    effectTimeoutMs: 5000,
+    effectResultReserveMs: 1000,
+    ...overrides
+  }
+  return { action, frame, dependencies, events, diagnostics, released: () => released }
+}
+
+test('dormant cold widget activation skips refresh and UI attach reuses the actor with an independent lease', async () => {
+  const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1; state.n = state.n + 1;' }))
+  const seed = host(), seedProbe = probe(), original = await acquire(seed, seedProbe, program, persistent())
+  const f = widgetFixture(seed, original, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  const revision = f.action.sourceVersion.revision
+  await finish(seed.dispose())
+  const { actors, factory } = delayedActors()
+  const h = host(factory), p = probe(), response = deferred()
+  f.dependencies.respond = async (_formId, kind, alive) => {
+    assert.equal(kind, 'committed')
+    assert(alive())
+    await response.promise
+  }
+  accepted(await finish(h.acquireWidgetAction(program, persistent(), f.action, f.dependencies)))
+  await microtasks()
+  assert.equal(actors.length, 1)
+  assert.equal(actors[0].owner.subscriber, null)
+  assert.equal(actors[0].calls.filter(call => call === 'runWidgetRefresh').length, 0)
+  assert.equal(h.committedState(original.appId).version.revision, revision + 1)
+  const attached = h.acquire('', program, persistent(), p.subscriber)
+  assert.equal(actors.length, 1)
+  assert.equal(h.leases.size, 2)
+  response.resolve()
+  const a = await finish(attached)
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).refreshes, 1)
+  assert.equal((await snapshot(h, a)).n, 4)
+  assert.equal(f.released(), 1)
+  assert.equal(h.leases.size, 1)
+  const reopened = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  await finish(h.release(a, { saveState: false }))
+  assert.equal(actors[0].owner.subscriber, null)
+  assert.equal(h.leases.size, 0)
+  accepted(await finish(h.acquireWidgetAction(program, persistent(), reopened.action, reopened.dependencies)))
+  await finish(h.whenIdle())
+  assert.equal(actors.length, 1)
+  assert.equal(actors[0].calls.filter(call => call === 'runWidgetRefresh').length, 0)
+  assert.equal(reopened.diagnostics.at(-1).outcome, 'executed')
+  assert.equal(reopened.released(), 1)
+})
+
+test('dormant widget preparation overrun rejects without mutation and refreshes the current source', async () => {
+  const { WidgetFrameError } = load(path.join(root, 'runtime/WidgetFrameBuilder.ets'))
+  const h = host(), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+    prepareFrame: async () => { throw new WidgetFrameError('OVERRUN') }
+  })
+  const before = disk.get(stateFile())
+  p.reset()
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await finish(h.whenIdle())
+  assert.equal(disk.get(stateFile()), before)
+  assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'PREP_OVERRUN']])
+  assert.deepEqual(f.events.at(-2), ['respond', '123', 'stale'])
+  assert.equal(p.errors.length, 0)
+  assert.equal(f.released(), 1)
+})
+
+test('dormant settle failure preserves the committed action but uncertain settlement never responds', async () => {
+  const { AppActorTurnError } = load(path.join(root, 'runtime/AppActor.ets'))
+  const { actors, factory } = delayedActors()
+  const h = host(factory), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  actors[0].facade.runWidgetAction = async (calls, validate) => ({
+    ...await actors[0].real.runWidgetAction(calls, validate), settlePending: true
+  })
+  let uncertain = false
+  actors[0].facade.runSettleTurn = async () => {
+    actors[0].callbacks.error('widgetSettle', 'settle trap')
+    throw new AppActorTurnError(uncertain ? 'STATE_COMMIT_UNCERTAIN' : 'SETTLE_TRAP', 'widgetSettle')
+  }
+  for (const failed of [false, true]) {
+    uncertain = failed
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+    p.reset()
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await finish(h.whenIdle())
+    assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 1)
+    assert.equal(f.events.filter(event => event[0] === 'respond').length, failed ? 0 : 1)
+    assert.equal(f.diagnostics.at(-1).outcome, failed ? 'failed' : 'executed')
+    assert.equal(f.diagnostics.at(-1).reason, failed ? 'COMMIT_UNCERTAIN' : 'SETTLE_FAILED')
+    assert.equal(p.errors.length, 0)
+    assert.equal(f.released(), 1)
+  }
+})
+
+test('dormant widget action postcommit view trap still responds from the durable revision', async () => {
+  for (const safety of [true, false]) {
+    disk.set(store.stateRoot() + '/runtime-flags.json', JSON.stringify({ vmJournal: safety ? 'on' : 'off', journalMode: 'JOURNAL' }))
+    const h = host(), p = probe(), a = await acquire(h, p, programs.basic, persistent(safety ? 'project/version' : 'other/version'))
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: -2 }])
+    f.action.params.value = -2
+    p.reset()
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await finish(h.whenIdle())
+    const committed = h.committedState(a.appId)
+    assert(committed)
+    assert.equal(committed.version.revision, f.action.sourceVersion.revision + 1)
+    assert.equal(stateOf(committed.encoded).n, -1)
+    assert.deepEqual(f.events.at(-2), ['respond', '123', 'committed'])
+    assert.equal(f.diagnostics.at(-1).outcome, 'executed')
+    assert.equal(p.saved.length, 1)
+    assert.equal(p.frames.length + p.errors.length, 0)
+    assert.equal(f.released(), 1)
+    accepted(post(h, a, 'add', 2, { persist: true }))
+    await finish(h.whenIdle())
+    assert.equal(stateOf(h.committedState(a.appId).encoded).n, 1)
+    assert.equal(p.frames.length, 1)
+  }
+})
+
+test('dormant widget action validates descriptors, commits once, and holds through source cache completion', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  const gate = deferred()
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+    respond: async (formId, response, alive) => {
+      assert.equal(formId, '123')
+      assert.equal(response, f.released() === 0 ? 'committed' : 'stale')
+      assert(alive())
+      await gate.promise
+    }
+  })
+  const revision = f.action.sourceVersion.revision
+  p.reset()
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await microtasks()
+  assert.equal(f.released(), 0)
+  assert.equal(h.leases.size, 2)
+  assert.equal(h.committedState(a.appId).version.revision, revision + 1)
+  assert.equal(p.snapshots.length, 1)
+  assert.equal(p.effects.length + p.errors.length, 0)
+  assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
+  gate.resolve()
+  await finish(h.whenIdle())
+  assert.equal(f.released(), 1)
+  assert.equal(h.leases.size, 1)
+  assert.equal((await snapshot(h, a)).n, 3)
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await finish(h.whenIdle())
+  assert.equal(f.diagnostics.at(-1).outcome, 'stale')
+  assert.equal((await snapshot(h, a)).calls, 1)
+  assert.equal(p.errors.length, 0)
+})
+
+test('dormant touch repeats without a turn and typed arguments reject extra fields and out-of-bounds points', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'TOUCH_ACTION' }, { kind: 'surface', handler: 'pointer', width: 10, height: 20 }])
+  f.action.actionId = '#touch'
+  f.action.params = { value: 0 }
+  f.action.sourceVersion.vmGeneration = 0
+  f.frame.sourceVersion.vmGeneration = 0
+  const before = disk.get(stateFile())
+  p.reset()
+  for (let i = 0; i < 2; i++) {
+    if (i === 1) { f.action.sourceVersion.stateDigest = '' }
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await finish(h.whenIdle())
+  }
+  assert.deepEqual(f.events.filter(event => event[0] === 'respond').map(event => event[2]), ['touch', 'touch'])
+  assert.equal(disk.get(stateFile()), before)
+  assert.equal(p.saved.length + p.snapshots.length + p.frames.length + p.effects.length, 0)
+  f.action.params = { value: 0, on: false }
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await finish(h.whenIdle())
+  f.action.actionId = 'pointer'
+  f.action.params = { x: 10.01, y: 20 }
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await finish(h.whenIdle())
+  assert.equal(f.diagnostics.filter(event => event.reason === 'DESCRIPTOR_MISMATCH').length, 2)
+  assert.equal(disk.get(stateFile()), before)
+  assert.equal(p.errors.length, 0)
+})
+
+test('dormant widget action rechecks target and committed source inside the actor turn hook', async () => {
+  const { actors, factory } = delayedActors()
+  const h = host(factory), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  let current = true
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], { targetCurrent: () => current })
+  const gate = actors[0].hold('runWidgetAction')
+  const before = disk.get(stateFile())
+  p.reset()
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await microtasks()
+  assert(actors[0].calls.includes('runWidgetAction'))
+  current = false
+  gate.resolve()
+  await finish(h.whenIdle())
+  assert.equal(f.diagnostics.at(-1).outcome, 'stale')
+  assert.deepEqual(f.events.at(-2), ['respond', '123', 'stale'])
+  assert.equal(disk.get(stateFile()), before)
+  assert.equal(p.errors.length, 0)
+  assert.equal(f.released(), 1)
+})
+
+test('dormant surface down and up share one commit and disallowed effects roll back without UI errors', async () => {
+  const program = compile(fixture().replace(effect('pointer'), ''))
+  const h = host(), p = probe(), a = await acquire(h, p, program, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'surface', handler: 'pointer', width: 10, height: 20 },
+    { kind: 'fixed', handler: 'change', value: 2 }])
+  f.action.actionId = 'pointer'
+  f.action.params = { x: 10, y: 20 }
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).n, 61)
+  assert.equal((await snapshot(h, a)).calls, 2)
+  assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 1)
+  const bad = widgetFixture(h, a, [{ kind: 'fixed', handler: 'change', value: 2 }])
+  bad.action.actionId = 'change'
+  const before = disk.get(stateFile())
+  p.reset()
+  accepted(h.postWidgetAction(a, bad.action, bad.dependencies))
+  await finish(h.whenIdle())
+  assert.equal(disk.get(stateFile()), before)
+  assert.equal(bad.events.filter(event => event[0] === 'respond').length, 0)
+  assert(bad.diagnostics.some(event => event.reason.includes('EFFECT_UNAVAILABLE')))
+  assert.equal(p.errors.length + p.effects.length, 0)
+  assert.equal(bad.released(), 1)
+})
+
+test('dormant settle bypasses full mailbox capacity and keeps source hold under the same event lease', async () => {
+  const { actors, factory } = delayedActors()
+  const h = host(factory), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  const actionGate = deferred(), settleGate = deferred()
+  const record = actors[0].owner
+  let actionLease
+  actors[0].facade.runWidgetAction = async (_calls, validate) => {
+    validate()
+    actionLease = record.current.lease
+    await actionGate.promise
+    return { revision: f.action.sourceVersion.revision + 1, effects: 0, settlePending: true }
+  }
+  actors[0].facade.runSettleTurn = async (afterRevision, deadline) => {
+    assert.equal(record.current.lease, actionLease)
+    assert.equal(afterRevision, f.action.sourceVersion.revision + 1)
+    assert.equal(deadline, 100)
+    assert.equal(f.released(), 0)
+    assert.equal(actionLease.pending, 1)
+    await settleGate.promise
+    return { revision: afterRevision, outcome: 'skipped', steps: 0, work: 0, durationMs: 0 }
+  }
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await microtasks()
+  for (let i = 0; i < 240; i++) accepted(h.postTick(a, tick('ordered-' + i, 0), true))
+  for (let i = 0; i < 16; i++) accepted(h.postRefresh(a, 'APP'))
+  assert.equal(record.eventSlots, 256)
+  actionGate.resolve()
+  await microtasks()
+  const continuation = record.mailbox.find(entry => entry.kind === 'WIDGET_SETTLE')
+  assert(continuation)
+  assert.equal(continuation.lease, actionLease)
+  assert.equal(actionLease.pending, 1)
+  assert.equal(f.released(), 0)
+  await until(() => record.current?.kind === 'WIDGET_SETTLE')
+  settleGate.resolve()
+  await finish(h.whenIdle())
+  assert.equal(f.released(), 1)
+  assert.equal(f.events.filter(event => event[0] === 'respond').length, 1)
+  assert.equal(f.diagnostics.at(-1).settle.outcome, 'skipped')
+})
+
+test('dormant settle preserves saved notifications but responds to the source only after the final commit', async () => {
+  disk.set(store.stateRoot() + '/runtime-flags.json', JSON.stringify({ vmJournal: 'off', journalMode: 'JOURNAL' }))
+  const program = compile(fixture().replace('return ui.Text("body", "n=" + ui.numberToString(state.n));', `
+    if (state.n === 5) { ${trap} }
+    return ui.Column("default", [ui.Text("body", "n=" + ui.numberToString(state.n)),
+      ui.Ticker("default", "clock", 33, state.calls > 0 && state.n < 5, "settleTick")]);`) + `
+function settleTick(state: AppState, ms: number): AppState {
+  if (state.n < 5) { state.n = state.n + 1; }
+  return state;
+}
+`)
+  const { actors, factory } = delayedActors(), scheduled = [], responses = []
+  const h = new InProcessHost(() => now, factory, projectId => scheduled.push(projectId))
+  hosts.push(h)
+  const p = probe(), a = await acquire(h, p, program, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+    respond: async (_formId, response, alive) => {
+      assert(alive())
+      assert.equal(f.released(), 0)
+      const committed = h.committedState(a.appId)
+      responses.push({ response, revision: committed.version.revision, n: stateOf(committed.encoded).n })
+    }
+  })
+  const gate = actors[0].hold('runSettleTurn'), revision = f.action.sourceVersion.revision
+  p.reset()
+  scheduled.length = 0
+  try {
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await until(() => actors[0].calls.includes('runSettleTurn'))
+    assert.equal(h.committedState(a.appId).version.revision, revision + 1)
+    assert.equal(stateOf(h.committedState(a.appId).encoded).n, 3)
+    assert.deepEqual(p.saved, ['project'])
+    assert.deepEqual(scheduled, ['project'])
+    assert.deepEqual(responses, [])
+    assert.equal(f.released(), 0)
+    gate.resolve()
+    await finish(h.whenIdle())
+    assert.deepEqual(responses, [{ response: 'committed', revision: revision + 2, n: 5 }])
+    assert.equal(f.diagnostics.at(-1).settle.outcome, 'rested')
+    assert.deepEqual(p.saved, ['project', 'project'])
+    assert.deepEqual(scheduled, ['project', 'project'])
+    assert.equal(f.released(), 1)
+    assert.equal(p.frames.length, 1)
+    assert.equal(p.errors.length, 0)
+  } finally {
+    gate.resolve()
+    await finish(h.whenIdle())
+  }
+})
+
+test('dormant source effects and result commits remain host-owned until response completes', async () => {
+  disk.set(store.stateRoot() + '/runtime-flags.json', JSON.stringify({ vmJournal: 'off', journalMode: 'JOURNAL' }))
+  const { SOURCE_TARGET } = vera('VeraSource')
+  const program = compile(fixture().replace(effect('change'), `sdk.call("${SOURCE_TARGET}", [], "answered");`)
+    .replace('state.badView || state.n < 0', 'state.badView || state.n < 0 || state.calls > 0'))
+  const { actors, factory } = delayedActors()
+  const h = host(factory), p = probe(), a = await acquire(h, p, program, persistent())
+  const network = deferred(), cacheWrite = deferred()
+  let request, settled = false
+  actors[0].facade.runWidgetEffectResult = async (calls, validate) => {
+    const result = await actors[0].real.runWidgetEffectResult(calls, validate)
+    return { ...result, settlePending: true }
+  }
+  actors[0].facade.runSettleTurn = async (revision, deadline) => {
+    assert.equal(revision, f.action.sourceVersion.revision + 2)
+    assert.equal(f.released(), 0)
+    settled = true
+    return actors[0].real.runSettleTurn(revision, deadline)
+  }
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'change', value: 2 }], {
+    effect: async effect => { request = effect; return network.promise },
+    respond: async () => { assert(settled); await cacheWrite.promise }
+  })
+  f.action.actionId = 'change'
+  p.reset()
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await microtasks()
+  assert.equal(request.rawTarget, SOURCE_TARGET)
+  assert.equal(p.effects.length, 0)
+  assert.equal(f.released(), 0)
+  network.resolve('{"n":4}')
+  await microtasks()
+  assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 2)
+  assert.equal(f.released(), 0)
+  cacheWrite.resolve()
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).n, 10)
+  assert.equal(f.released(), 1)
+  assert.equal(p.errors.length, 0)
+})
+
+test('dormant effect timeout reserves result delivery time, rejects cross-actor overlap, and fences late results', async () => {
+  const { SOURCE_TARGET } = vera('VeraSource')
+  const program = compile(fixture().replace(effect('change'), `sdk.call("${SOURCE_TARGET}", [], "answered");`))
+  const h = host(), p = probe(), a = await acquire(h, p, program, persistent())
+  const b = await acquire(h, probe(), programs.basic, persistent('other/version'))
+  const network = deferred()
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'change', value: 2 }], {
+    effect: () => network.promise
+  })
+  f.dependencies.prepareFrame = async () => { advance(6000); return f.frame }
+  f.action.actionId = 'change'
+  accepted(h.postWidgetAction(a, f.action, f.dependencies))
+  await microtasks()
+  const other = widgetFixture(h, b, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  assert.equal(h.postWidgetAction(b, other.action, other.dependencies).reason, 'BUSY')
+  assert.equal(other.events.length, 0)
+  advance(2999)
+  await microtasks()
+  assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 1)
+  assert.equal(f.released(), 0)
+  advance(1)
+  await finish(h.whenIdle())
+  assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 2)
+  assert.equal((await snapshot(h, a)).n, 3 + 'error WIDGET_EFFECT_TIMEOUT'.length)
+  assert.equal(f.released(), 1)
+  const before = disk.get(stateFile())
+  network.resolve('late result')
+  await microtasks()
+  assert.equal(disk.get(stateFile()), before)
+  assert.equal(p.effects.length + p.errors.length, 0)
+})
+
+test('background resource denial rejects cold widgets before actor, storage, generation or source hold changes', async () => {
+  const seed = host(), a = await acquire(seed, probe(), programs.basic, persistent())
+  const f = widgetFixture(seed, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  await finish(seed.dispose())
+  const { actors, factory } = delayedActors(), h = host(factory)
+  const before = [...disk.keys()].map(file => [file, disk.get(file)])
+  records.length = 0
+  background.request = () => { throw Error('resource denied') }
+  assert.deepEqual(await finish(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies)),
+    { status: 'REJECTED', reason: 'RESOURCE_DENIED' })
+  assert.equal(actors.length, 0)
+  assert.equal(h.registry.size + h.leases.size + h.nextIdentity + h.nextLease, 0)
+  assert.equal(count('task-submit') + ioCount(), 0)
+  assert.deepEqual([...disk.keys()].map(file => [file, disk.get(file)]), before)
+  assert.equal(f.events.length, 0)
+  assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'RESOURCE_DENIED']])
+  assert.equal(background.requests.length, 1)
+  assert.equal(background.cancellations.length, 0)
+  assert.equal(widgetBackground.busy(), false)
+})
+
+for (const stage of ['load', 'publishGeneration']) {
+  test('background expiry during cold ' + stage + ' fences initial turns until deferred storage settles', async () => {
+    const seed = host(), a = await acquire(seed, probe(), programs.basic, persistent())
+    const f = widgetFixture(seed, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+    await finish(seed.dispose())
+    const other = host(), b = await acquire(other, probe(), programs.basic, persistent('other/version'))
+    const competing = widgetFixture(other, b, [{ kind: 'fixed', handler: 'add', value: 2 }])
+    const { actors, factory } = delayedActors(), h = host(factory)
+    const before = disk.get(stateFile()), saved = JSON.parse(before)
+    records.length = 0
+    worker.taskpool.plans.push(...(stage === 'load' ? [{ hold: true }] : [{}, { hold: true }]))
+    const opening = watch(h.acquireWidgetAction(programs.newer,
+      persistent('project/version', stage === 'load' ? encoded(7) : ''), f.action, f.dependencies))
+    let task
+    try {
+      await until(() => {
+        task = worker.taskpool.executions.find(entry => !entry.finished && entry.args[2].kind === stage)
+        return task !== undefined
+      })
+      const runtimeHost = actors[0].real.host, idle = watch(h.whenIdle())
+      assert.equal(runtimeHost.effectsAllowed, false)
+      background.requests[0].expire()
+      await microtasks()
+      assert.equal(opening.done, false)
+      assert.equal(idle.done, false)
+      assert.deepEqual(f.events, [['hold', '123']])
+      assert.equal(f.released(), 0)
+      assert.equal(widgetBackground.busy(), true)
+      assert.equal(other.postWidgetAction(b, competing.action, competing.dependencies).reason, 'BUSY')
+      assert.equal(disk.get(stateFile()), before)
+      worker.taskpool.finish(task)
+      assert.deepEqual(await finish(opening), { status: 'REJECTED', reason: 'ACTOR_UNAVAILABLE' })
+      await finish(idle)
+      assert.deepEqual(records.filter(event => event.type === 'task-submit').map(event => event.request.kind),
+        stage === 'load' ? ['load'] : ['load', 'publishGeneration'])
+      if (stage === 'load') assert.equal(disk.get(stateFile()), before)
+      else {
+        const published = JSON.parse(disk.get(stateFile()))
+        assert.equal(count('publication'), 1)
+        assert.equal(published.vmGeneration, saved.vmGeneration + 1)
+        assert.equal(published.revision, saved.revision)
+        assert.deepEqual(published.value, saved.value)
+      }
+      assert.equal(count('save') + count('snapshot') + count('frame') + count('effect'), 0)
+      assert.equal(actors[0].calls.includes('runWidgetAction'), false)
+      assert.equal(actors[0].real.ready(), false)
+      assert.equal(runtimeHost.effectsAllowed, false)
+      assert.deepEqual(f.events, [['hold', '123'], ['release']])
+      assert.equal(f.released(), 1)
+      assert.equal(widgetBackground.busy(), false)
+    } finally {
+      if (task && !task.finished) worker.taskpool.finish(task)
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const stage of ['load', 'view', 'view failure']) {
+  test('cold widget expiry during ' + stage + (stage === 'view failure' ?
+    ' rejects a UI acquire queued on the same actor' : ' preserves a UI acquire queued on the same actor'), async () => {
+    const seed = host(), original = await acquire(seed, probe(), programs.basic, persistent())
+    const f = widgetFixture(seed, original, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+      refreshTarget: async () => { assert.fail('expired action must not refresh its target') }
+    })
+    await finish(seed.dispose())
+    const { actors, factory } = delayedActors(), h = host(factory), p = probe()
+    let load, view
+    if (stage === 'load') worker.taskpool.plans.push({ hold: true })
+    else actors.configure = actor => { view = actor.hold('view') }
+    const opening = watch(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies))
+    try {
+      await until(() => {
+        if (stage !== 'load') return actors[0]?.calls.includes('view')
+        load = worker.taskpool.executions.find(entry => !entry.finished && entry.args[2].kind === 'load')
+        return load !== undefined
+      })
+      const actor = actors[0], record = actor.owner
+      const attached = watch(h.acquire('', programs.basic, persistent(), p.subscriber))
+      assert.equal(record.current.kind, 'INITIALIZE')
+      const ui = record.mailbox.find(entry => entry.kind === 'ACQUIRE' && entry.lease.ui)
+      assert.equal(ui.lease.record, record)
+      background.requests[0].expire()
+      await microtasks()
+      assert.equal(opening.done || attached.done, false)
+      assert.deepEqual(f.events, [['hold', '123']])
+      assert.equal(widgetBackground.busy(), true)
+      assert.equal(h.leases.size, 2)
+      if (load) worker.taskpool.finish(load)
+      if (stage === 'view failure') view.reject(Error('delayed startup view failed'))
+      else if (view) view.resolve()
+      assert.deepEqual(await finish(opening), { status: 'REJECTED', reason: 'ACTOR_UNAVAILABLE' })
+      if (stage === 'view failure') {
+        await rejects(attached, 'ACTOR_NOT_READY')
+        await finish(h.whenIdle())
+        assert.equal(record.destroyed, true)
+        assert.equal(h.leases.size, 0)
+        assert.equal(actor.calls.includes('runWidgetAction'), false)
+        assert.deepEqual(f.events, [['hold', '123'], ['release']])
+        assert.equal(widgetBackground.busy(), false)
+        assert.equal(p.frames.length, 0)
+        return
+      }
+      const handle = await finish(attached)
+      await finish(h.whenIdle())
+      assert.equal(actors.length, 1)
+      assert.equal(record.actor, actor.facade)
+      assert.equal(record.destroyed, false)
+      assert.equal(h.leases.get(handle.leaseId), ui.lease)
+      assert.equal(h.leases.size, 1)
+      assert.equal(actor.calls.includes('runWidgetAction'), false)
+      assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'EXPIRED']])
+      assert.deepEqual(f.events, [['hold', '123'], ['release']])
+      assert.equal(widgetBackground.busy(), false)
+      assert(p.frames.length > 0)
+      assert.equal(p.errors.length + p.effects.length, 0)
+      assert.equal((await snapshot(h, handle)).n, 1)
+      accepted(post(h, handle, 'add', 3))
+      assert.equal((await snapshot(h, handle)).n, 4)
+    } finally {
+      if (load && !load.finished) worker.taskpool.finish(load)
+      if (view) view.resolve()
+      await outcome(opening)
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const stage of ['refreshTarget', 'prepareFrame', 'respond']) {
+  test('background expiry during deferred ' + stage + ' keeps cross-host busy and source hold until settlement', async () => {
+    const { actors, factory } = delayedActors()
+    const h = host(factory), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+    const other = host(), b = await acquire(other, probe(), programs.basic, persistent('other/version'))
+    const competing = widgetFixture(other, b, [{ kind: 'fixed', handler: 'add', value: 2 }])
+    const gate = deferred()
+    let entered = false, delivered = 0, aliveAfter
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+      [stage]: async (_arg, response, alive) => {
+        entered = true
+        if (stage === 'respond') { assert.equal(response, 'committed'); assert(alive()) }
+        await gate.promise
+        if (stage === 'respond') { aliveAfter = alive(); if (aliveAfter) delivered++ }
+        return stage === 'prepareFrame' ? f.frame : true
+      }
+    })
+    const before = disk.get(stateFile()), revision = f.action.sourceVersion.revision
+    p.reset()
+    try {
+      accepted(h.postWidgetAction(a, f.action, f.dependencies))
+      await microtasks()
+      assert(entered)
+      assert.equal(other.postWidgetAction(b, competing.action, competing.dependencies).reason, 'BUSY')
+      assert.equal(background.requests.length, 1)
+      const idle = watch(h.whenIdle()), request = background.requests[0]
+      if (stage === 'refreshTarget') advance(10000)
+      else request.expire()
+      request.expire()
+      await microtasks()
+      assert.deepEqual(background.cancellations, [1])
+      assert.equal(idle.done, false)
+      assert.equal(f.released(), 0)
+      assert.equal(widgetBackground.busy(), true)
+      assert.equal(other.postWidgetAction(b, competing.action, competing.dependencies).reason, 'BUSY')
+      assert.equal(competing.events.length, 0)
+      assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'EXPIRED']])
+      gate.resolve()
+      await finish(idle)
+      if (stage === 'respond') {
+        assert.equal(aliveAfter, false)
+        assert.equal(delivered, 0)
+        assert.equal(h.committedState(a.appId).version.revision, revision + 1)
+        assert.equal(unpack(JSON.parse(disk.get(stateFile())).value).n, 3)
+        assert.equal(p.snapshots.length, 1)
+      } else {
+        assert.equal(disk.get(stateFile()), before)
+        assert.equal(actors[0].calls.includes('runWidgetAction'), false)
+        assert.equal(f.events.some(event => event[0] === 'respond'), false)
+      }
+      assert.equal(f.released(), 1)
+      assert.deepEqual(background.cancellations, [1])
+      assert.equal(widgetBackground.busy(), false)
+      accepted(other.postWidgetAction(b, competing.action, competing.dependencies))
+      await finish(other.whenIdle())
+      assert.equal(competing.released(), 1)
+    } finally {
+      gate.resolve()
+      await finish(h.whenIdle())
+      await finish(other.whenIdle())
+    }
+  })
+}
+
+for (const expired of [false, true]) {
+  test('background effect ' + (expired ? 'expiry wakes waiting delivery' : 'normal timeout remains capped at five seconds') + ' and fences late network results', async () => {
+    const { SOURCE_TARGET } = vera('VeraSource')
+    const program = compile(fixture().replace(effect('change'), `sdk.call("${SOURCE_TARGET}", [], "answered");`))
+    const { actors, factory } = delayedActors()
+    const h = host(factory), p = probe(), a = await acquire(h, p, program, persistent())
+    const network = deferred()
+    let requested = false
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'change', value: 2 }], {
+      effect: () => { requested = true; return network.promise }, effectTimeoutMs: 20000
+    })
+    f.action.actionId = 'change'
+    p.reset()
+    try {
+      accepted(h.postWidgetAction(a, f.action, f.dependencies))
+      await microtasks()
+      assert(requested)
+      const idle = watch(h.whenIdle()), started = now
+      assert.equal(idle.done, false)
+      if (expired) {
+        advance(1000)
+        background.requests[0].expire()
+      } else {
+        advance(4999)
+        await microtasks()
+        assert.equal(idle.done, false)
+        assert.equal(f.released(), 0)
+        advance(1)
+      }
+      await finish(idle)
+      assert.equal(now - started, expired ? 1000 : 5000)
+      assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + (expired ? 1 : 2))
+      assert.equal(actors[0].calls.filter(call => call === 'runWidgetAction').length, 1)
+      assert.equal(actors[0].calls.filter(call => call === 'runWidgetEffectResult').length, expired ? 0 : 1)
+      assert.equal(f.events.filter(event => event[0] === 'respond').length, expired ? 0 : 1)
+      assert.equal((await snapshot(h, a)).n, expired ? 3 : 3 + 'error WIDGET_EFFECT_TIMEOUT'.length)
+      if (expired) assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'EXPIRED']])
+      assert.equal(f.released(), 1)
+      assert.deepEqual(background.cancellations, [1])
+      assert.equal(widgetBackground.busy(), false)
+      const before = disk.get(stateFile()), turns = actors[0].calls.filter(call => call === 'runWidgetEffectResult').length
+      network.resolve('late network result')
+      advance(10000)
+      await microtasks()
+      assert.equal(disk.get(stateFile()), before)
+      assert.equal(actors[0].calls.filter(call => call === 'runWidgetEffectResult').length, turns)
+      assert.equal(p.effects.length + p.errors.length, 0)
+    } finally {
+      network.resolve('cleanup')
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const expired of [false, true]) {
+  test('background checkpoint coalesces behind ' + (expired ? 'expired pending response' : 'active widget chain') + ' and blocks actions through checkpoint completion', async () => {
+    const { actors, factory } = delayedActors()
+    const h = host(factory), a = await acquire(h, probe(), programs.basic, persistent())
+    const response = deferred(), checkpoint = deferred(), diagnostics = []
+    let responding = false, work = 0, duplicateWork = 0
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+      respond: async () => { responding = true; await response.promise }
+    })
+    const completion = actors[0].hold('checkpointBackground')
+    let pending
+    try {
+      accepted(h.postWidgetAction(a, f.action, f.dependencies))
+      await microtasks()
+      assert(responding)
+      if (expired) background.requests[0].expire()
+      pending = widgetBackground.checkpoint(async grant => {
+        work++
+        assert.equal(grant.remainingMs(), grant.durationMs)
+        advance(25)
+        assert.equal(grant.remainingMs(), grant.durationMs - 25)
+        background.requests.at(-1).expire()
+        assert.equal(grant.remainingMs(), 0)
+        assert.equal(f.released(), 1)
+        await h.checkpointBackground()
+        await checkpoint.promise
+      }, (...event) => diagnostics.push(event))
+      assert.strictEqual(widgetBackground.checkpoint(async () => { duplicateWork++ },
+        () => diagnostics.push(['duplicate'])), pending)
+      const done = watch(pending)
+      await microtasks()
+      assert.equal(work, 0)
+      assert.equal(background.requests.length, 1)
+      assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
+      assert.equal(f.released(), 0)
+      assert.equal(done.done, false)
+      response.resolve()
+      await microtasks()
+      flush()
+      await microtasks()
+      assert.equal(work, 1)
+      assert.equal(duplicateWork, 0)
+      assert.deepEqual(background.requests.map(request => request.reason), ['VERA widget action', 'VERA state checkpoint'])
+      assert(actors[0].calls.includes('checkpointBackground'))
+      assert.equal(done.done, false)
+      assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
+      completion.resolve()
+      await microtasks()
+      assert.equal(done.done, false)
+      checkpoint.resolve()
+      await finish(done)
+      assert.deepEqual(background.cancellations, [1, 2])
+      assert.deepEqual(diagnostics, [
+        ['BG_BEGIN', 'NONE', undefined], ['BG_GRANT', 'GRANTED', false],
+        ['BG_EXPIRED', 'CALLBACK', true], ['BG_CANCEL', 'CANCELLED', true],
+        ['BG_SETTLED', 'HOST_RESOLVED', true]
+      ])
+      assert.equal(widgetBackground.busy(), false)
+    } finally {
+      response.resolve()
+      completion.resolve()
+      checkpoint.resolve()
+      if (pending) await finish(pending)
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+test('background requests during checkpoint flush coalesce into a fresh state checkpoint', async () => {
+  const h = host(), p = probe()
+  external(programs.world, encoded())
+  const a = await acquire(h, p, programs.world, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  const gates = [deferred(), deferred(), deferred()]
+  const saved = () => unpack(JSON.parse(disk.get(stateFile())).value).n
+  const runs = []
+  const work = async grant => {
+    const index = runs.length
+    assert(grant.alive())
+    runs.push(index)
+    await h.checkpointBackground()
+    await gates[index].promise
+  }
+  const requests = []
+  try {
+    accepted(h.postInput(a, sceneInput(a)))
+    const first = widgetBackground.checkpoint(work)
+    requests.push(watch(first))
+    assert.strictEqual(widgetBackground.checkpoint(work), first)
+    await until(() => saved() === 5)
+    accepted(h.postInput(a, sceneInput(a)))
+    assert.equal((await snapshot(h, a)).n, 9)
+    assert.equal(saved(), 5)
+    const second = widgetBackground.checkpoint(work)
+    requests.push(watch(second))
+    assert.notStrictEqual(second, first)
+    assert.strictEqual(widgetBackground.checkpoint(work), second)
+    await microtasks()
+    assert.deepEqual(runs, [0])
+    gates[0].resolve()
+    await finish(requests[0])
+    assert.equal(requests[1].done, false)
+    assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
+    await until(() => saved() === 9)
+    assert.deepEqual(background.cancellations, [1])
+    accepted(h.postInput(a, sceneInput(a)))
+    assert.equal((await snapshot(h, a)).n, 13)
+    const third = widgetBackground.checkpoint(work)
+    requests.push(watch(third))
+    assert.notStrictEqual(third, second)
+    gates[1].resolve()
+    await finish(requests[1])
+    assert.equal(requests[2].done, false)
+    assert.equal(widgetBackground.busy(), true)
+    await until(() => saved() === 13)
+    gates[2].resolve()
+    await finish(requests[2])
+    assert.deepEqual(runs, [0, 1, 2])
+    assert.deepEqual(background.cancellations, [1, 2, 3])
+    assert.equal(widgetBackground.busy(), false)
+  } finally {
+    for (const gate of gates) gate.resolve()
+    for (const request of requests) await outcome(request)
+  }
+})
+
+test('background checkpoint failure does not discard a queued rerun or share its failure', async () => {
+  const gate = deferred(), retry = deferred(), reason = Error('first checkpoint failed')
+  let reruns = 0
+  const first = watch(widgetBackground.checkpoint(async () => { await gate.promise; throw reason }))
+  await microtasks()
+  const second = watch(widgetBackground.checkpoint(async grant => {
+    assert.equal(grant, null)
+    reruns++
+    await retry.promise
+  }))
+  try {
+    background.request = () => { throw Error('rerun grant denied') }
+    gate.resolve()
+    assert.equal(await rejects(first), reason)
+    await until(() => reruns === 1)
+    assert.equal(second.done, false)
+    assert.equal(widgetBackground.busy(), true)
+    assert.equal(widgetBackground.acquireAction(() => {}), null)
+    retry.resolve()
+    await finish(second)
+    assert.deepEqual(background.cancellations, [1])
+    assert.equal(widgetBackground.busy(), false)
+  } finally {
+    gate.resolve()
+    retry.resolve()
+    await outcome(first)
+    await outcome(second)
+  }
+})
+
+test('background checkpoint diagnostics report timer expiry, grant refusal and timer failure', async () => {
+  for (const mode of ['normal', 'timer', 'refused', 'invalid', 'timerFailure', 'syncExpiry']) {
+    const events = [], originalTimer = global.setTimeout
+    background.request = request => {
+      if (mode === 'refused') throw Error('denied')
+      if (mode === 'syncExpiry') request.expire()
+      return { requestId: background.requests.length, actualDelayTime: mode === 'invalid' ? 0 : 25 }
+    }
+    if (mode === 'timerFailure') global.setTimeout = () => { throw Error('timer failed') }
+    try {
+      await finish(widgetBackground.checkpoint(async grant => {
+        assert.equal(grant !== null, mode === 'normal' || mode === 'timer')
+        if (mode === 'timer') advance(25)
+        if (mode === 'refused') throw Error('checkpoint failed')
+      }, (...event) => events.push(event))).catch(error => {
+        assert.equal(mode, 'refused')
+        assert.equal(error.message, 'checkpoint failed')
+      })
+    } finally { global.setTimeout = originalTimer }
+    const expired = mode === 'timer' || mode === 'syncExpiry'
+    const expected = [['BG_BEGIN', 'NONE', undefined]]
+    if (mode === 'syncExpiry') expected.push(['BG_EXPIRED', 'CALLBACK', true])
+    expected.push(['BG_GRANT', mode === 'refused' ? 'REFUSED' : mode === 'invalid' ? 'INVALID' : 'GRANTED',
+      mode === 'refused' ? undefined : mode === 'syncExpiry'])
+    if (mode === 'timerFailure') expected.push(['BG_TIMER_FAILED', 'FAILED', false])
+    if (mode === 'timer') expected.push(['BG_EXPIRED', 'TIMER', true])
+    if (mode !== 'refused') expected.push(['BG_CANCEL', 'CANCELLED', expired])
+    expected.push(['BG_SETTLED', mode === 'refused' ? 'HOST_REJECTED' : 'HOST_RESOLVED', expired])
+    assert.deepEqual(events, expected)
+    background.requests.at(-1).expire()
+    assert.deepEqual(events, expected, 'late callback must not report after settlement')
+    assert.equal(widgetBackground.busy(), false)
+  }
+})
+
+test('background invalid and synchronously expired grants cancel once; denied checkpoint still runs best-effort work', async () => {
+  const h = host(), a = await acquire(h, probe(), programs.basic, persistent())
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  const before = disk.get(stateFile())
+  for (const synchronous of [false, true]) {
+    background.request = request => {
+      if (synchronous) request.expire()
+      return { requestId: background.requests.length, actualDelayTime: synchronous ? 30000 : 0 }
+    }
+    assert.deepEqual(h.postWidgetAction(a, f.action, f.dependencies), { status: 'REJECTED', reason: 'RESOURCE_DENIED' })
+    background.requests.at(-1).expire()
+    assert.equal(widgetBackground.busy(), false)
+  }
+  assert.deepEqual(background.cancellations, [1, 2])
+  assert.equal(f.events.length, 0)
+  assert.deepEqual(f.diagnostics.map(event => event.reason), ['RESOURCE_DENIED', 'RESOURCE_DENIED'])
+  assert.equal(disk.get(stateFile()), before)
+  background.request = () => { throw Error('checkpoint denied') }
+  let work = 0
+  await finish(widgetBackground.checkpoint(async grant => { assert.equal(grant, null); work++; await h.checkpointBackground() }))
+  assert.equal(work, 1)
+  assert.equal(background.requests.at(-1).reason, 'VERA state checkpoint')
+  assert.deepEqual(background.cancellations, [1, 2])
+  assert.equal(widgetBackground.busy(), false)
+})
+
 const selectedNames = process.argv.slice(2)
 const selectedTests = selectedNames.length === 0 ? tests : tests.filter(({ name }) => selectedNames.includes(name))
 for (const name of selectedNames) assert(tests.some(test => test.name === name), 'Unknown test: ' + name)
@@ -4348,6 +5262,9 @@ async function main() {
       now = 100000
       timers.clear()
       callbackErrors.length = 0
+      background.requests.length = 0
+      background.cancellations.length = 0
+      background.request = null
       hosts.length = 0
       try {
         await run()

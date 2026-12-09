@@ -9,7 +9,7 @@ import { veraStateStamp, stateDigest } from '../vera/VeraStateStamp'
 import { decodeGfx, encodeGfxOps, GfxOp } from '../vera/VeraGfx'
 import { driftSlices } from '../vera/GfxPaint'
 import { CardNode, LiveFrame, CardSize, cardSize, CARD_MAX_MOTIONS, CARD_MAX_PICTURES, CARD_MAX_SHAPES,
-  CARD_MAX_TIMERS, pictureCovers, splitCover, OPEN_STRIP, CARD_PADDING, WidgetActionDescriptor, cardFrameBytes } from '../widget/CardModel'
+  CARD_MAX_TIMERS, pictureCovers, splitCover, OPEN_STRIP, CARD_PADDING, WidgetActionDescriptor, cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES } from '../widget/CardModel'
 import { cardTextSize, cardTextFamily, cardLetterSpacing, cardGap, CARD_PANEL_PAD, cardPanelFill } from '../vera/CardStyle'
 import { stateDigestOf } from './WidgetFrameDigest'
 
@@ -1052,7 +1052,7 @@ export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: numbe
       versionId: source.versionId, stamp: snapshot.stamp, stateDigest: snapshot.stateDigest }
     frame.actions = frameActions(frame.nodes)
     check()
-    if (cardFrameBytes(frame) > LIVE_MAX_JSON) { cardLimit('widget binding exceeds size budget') }
+    if (cardFrameBytes(frame) + CARD_DELIVERY_RESERVE_BYTES > LIVE_MAX_JSON) { cardLimit('widget binding exceeds size budget') }
     check()
     console.info(JSON.stringify({ event: 'WIDGET_SNAPSHOT_RENDER', result: 'OK' }))
     return frame

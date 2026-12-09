@@ -29,10 +29,11 @@ import { setFloorGainOverride } from '../vera/VeraLook3D'
 import { startedByApp, presentDevParameters, describeCaller } from '../components/LaunchTrust'
 import { StageTrace, StateLifecycleDiag } from '../runtime/trace/StageTrace'
 import { InProcessHost } from '../runtime/InProcessHost'
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
+import { widgetBackground, WidgetBackgroundGrant, BackgroundEvent, BackgroundOutcome } from '../runtime/WidgetBackground'
 import { initLocalModel, localModelPresent, downloadLocalModel, releaseLocalModel } from '../vera/LocalModel'
 import { loadLocalModelConfig } from '../vera/LocalModelConfig'
 import { runCodewriterBenchmarksDevice } from '../vera/benchmarks/DeviceBenchmarkAdapter'
+import { registerWidgetActionCall } from '../vera/WidgetActionCall'
 
 const DOMAIN = 0x0000
 
@@ -59,15 +60,26 @@ export default class EntryAbility extends UIAbility {
   private vmSafetyBenchmarkActive: boolean = false
   private vmSafetyBenchmarkTimer: number = -1
   private vmSafetyBenchmarkGeneration: number = 0
+  private widgetActionCleanup: (() => void) | null = null
+  private uiInitialized: boolean = false
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onCreate')
-    if (this.vmSafetyLaunchRequested(want)) {
+    const callLaunch = launchParam.launchReason === AbilityConstant.LaunchReason.CALL
+    if (!callLaunch && this.vmSafetyLaunchRequested(want)) {
       const runId = this.vmSafetyRunId(want)
       this.vmSafetyLaunchMode = runId.length > 0 ? 'benchmark' : 'ignored'
       if (runId.length > 0) { this.scheduleVmSafetyBenchmark(runId) }
       return
     }
+    this.initializeRuntime()
+    if (!callLaunch) {
+      this.initializeUi(want)
+      this.navigateToProject()
+    }
+  }
+
+  private initializeRuntime(): void {
     StateLifecycleDiag.emit('MAIN', 'CREATE')
     try {
       this.context.setOnNewWantSkipScenarios(
@@ -86,7 +98,9 @@ export default class EntryAbility extends UIAbility {
     store.init(this.context.filesDir)
     formBindings.init(this.context.filesDir)
     AbilityContext.value = this.context
-    configureCardRefreshCommittedReader((appId: string) => InProcessHost.get().committedState(appId))
+    const host = InProcessHost.get()
+    configureCardRefreshCommittedReader((appId: string) => host.committedState(appId))
+    this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context)
     store.setWidgetStateRemovedListener(removeWidgetState)
     sweepWidgetSnapshots()
     store.setLiveVersionChanged((projectId: string): void => {
@@ -97,20 +111,26 @@ export default class EntryAbility extends UIAbility {
     refreshFormBindings(this.context).catch((e: Error): void => {
       hilog.error(DOMAIN, 'VERA', 'Initial widget bindings refresh failed: ' + e.message)
     })
-    // The phone's own intent rows, before find_intent_function builds its pool once.
+  }
+
+  private initializeUi(want?: Want): void {
+    if (this.uiInitialized) { return }
+    this.uiInitialized = true
     loadCatalogFile(this.context.filesDir)
     loadLocalModelConfig(this.context)
     initLocalModel(this.context.filesDir)
     startPowerKeyProbe()
-    this.extractProjectId(want)
-    this.extractDevParameters(want)
+    if (want !== undefined) {
+      this.extractProjectId(want)
+      this.extractDevParameters(want)
+    }
     if (settings.useLocalSelector()) { localJev.prepare() }
     this.fetchLocalModel()
-    this.navigateToProject()
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onNewWant')
+    if (launchParam.launchReason === AbilityConstant.LaunchReason.CALL) { return }
     if (this.vmSafetyLaunchMode !== 'normal' || this.vmSafetyLaunchRequested(want)) {
       const runId = this.vmSafetyRunId(want)
       if (runId.length > 0) {
@@ -124,8 +144,12 @@ export default class EntryAbility extends UIAbility {
       }
       return
     }
-    this.extractProjectId(want)
-    this.extractDevParameters(want)
+    if (!this.uiInitialized) {
+      this.initializeUi(want)
+    } else {
+      this.extractProjectId(want)
+      this.extractDevParameters(want)
+    }
     this.navigateToProject()
   }
 
@@ -674,6 +698,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onWindowStageCreate')
+    this.initializeUi()
     this.contentReady = false
     let generation = ++this.windowStageGeneration
     this.activeWindowStage = windowStage
@@ -901,6 +926,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.widgetActionCleanup?.()
+    this.widgetActionCleanup = null
     if (this.vmSafetyLaunchMode !== 'normal') {
       this.vmSafetyLaunchMode = 'destroyed'
       this.vmSafetyBenchmarkGeneration++
@@ -938,94 +965,27 @@ export default class EntryAbility extends UIAbility {
     const operation = StateLifecycleDiag.operation()
     const started = StateLifecycleDiag.now()
     const foregroundCount = this.diagnosticForegroundCount
-    StateLifecycleDiag.emit('MAIN', 'BG_BEGIN', operation)
-    let requestId = -1
-    let expiryTimer = -1
-    let expired = false
-    let cancelGrant = (): void => {
-      if (expiryTimer !== -1) {
-        let timer = expiryTimer
-        expiryTimer = -1
-        try { clearTimeout(timer) }
-        catch {
-          try { hilog.warn(DOMAIN, 'VERA', 'Background state timer cleanup failed') } catch {}
-        }
-      }
-      if (requestId < 0) { return }
-      let id = requestId
-      requestId = -1
-      try {
-        backgroundTaskManager.cancelSuspendDelay(id)
-        StateLifecycleDiag.emit('MAIN', 'BG_CANCEL', operation, 'CANCELLED', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-      } catch {
-        StateLifecycleDiag.emit('MAIN', 'BG_CANCEL', operation, 'FAILED', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-        try { hilog.warn(DOMAIN, 'VERA', 'Background state grant cancellation failed') } catch {}
-      }
-    }
-    let grantUnavailable = false
-    let grantsMs = 0
     try {
-      grantUnavailable = typeof backgroundTaskManager.requestSuspendDelay !== 'function'
-      let grant = backgroundTaskManager.requestSuspendDelay('VERA state checkpoint', (): void => {
-        expired = true
-        StateLifecycleDiag.emit('MAIN', 'BG_EXPIRED', operation, 'CALLBACK', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, true)
-        cancelGrant()
-      })
-      if (Number.isSafeInteger(grant.requestId) && grant.requestId >= 0) {
-        requestId = grant.requestId
-        grantsMs = Number.isFinite(grant.actualDelayTime) && grant.actualDelayTime > 0 ? grant.actualDelayTime : 0
-        StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation,
-          !Number.isFinite(grant.actualDelayTime) || grant.actualDelayTime <= 0 ? 'INVALID' : 'GRANTED',
-          StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-        if (expired || !Number.isFinite(grant.actualDelayTime) || grant.actualDelayTime <= 0) {
-          cancelGrant()
-        } else {
-          try {
-            expiryTimer = setTimeout((): void => {
-              expiryTimer = -1
-              expired = true
-              StateLifecycleDiag.emit('MAIN', 'BG_EXPIRED', operation, 'TIMER', StateLifecycleDiag.elapsed(started),
-                this.diagnosticForegroundCount !== foregroundCount, undefined, true)
-              cancelGrant()
-            }, Math.min(grant.actualDelayTime, 2147483647))
-          } catch {
-            StateLifecycleDiag.emit('MAIN', 'BG_TIMER_FAILED', operation, 'FAILED', StateLifecycleDiag.elapsed(started),
-              this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-            cancelGrant()
+      await widgetBackground.checkpoint(async (grant: WidgetBackgroundGrant | null): Promise<void> => {
+        try {
+          await InProcessHost.get().checkpointBackground()
+        } finally {
+          const budget = grant === null ? BACKGROUND_FLUSH_MS : Math.min(BACKGROUND_FLUSH_MS, grant.remainingMs())
+          try { await flushCardRefreshes(budget) }
+          catch {
+            try { hilog.error(DOMAIN, 'VERA', 'Background widget flush failed') } catch {}
           }
         }
-      } else {
-        StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation, 'INVALID', StateLifecycleDiag.elapsed(started))
-        try { hilog.warn(DOMAIN, 'VERA', 'Background state grant unavailable') } catch {}
-      }
+      }, (event: BackgroundEvent, outcome: BackgroundOutcome, expired?: boolean): void => {
+        if (event === 'BG_BEGIN') {
+          StateLifecycleDiag.emit('MAIN', event, operation)
+        } else {
+          StateLifecycleDiag.emit('MAIN', event, operation, outcome, StateLifecycleDiag.elapsed(started),
+            this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
+        }
+      })
     } catch {
-      StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation, grantUnavailable ? 'UNAVAILABLE' : 'REFUSED',
-        StateLifecycleDiag.elapsed(started))
-      try { hilog.warn(DOMAIN, 'VERA', 'Background state grant refused') } catch {}
-    }
-    let hostResolved = false
-    try {
-      await InProcessHost.get().checkpointBackground()
-      hostResolved = true
-    }
-    catch {
       try { hilog.error(DOMAIN, 'VERA', 'Background state checkpoint failed') } catch {}
-    }
-    finally {
-      let flushBudget: number | undefined = undefined
-      if (grantsMs > 0) {
-        flushBudget = expired ? 0 : Math.min(BACKGROUND_FLUSH_MS, Math.max(0, grantsMs - StateLifecycleDiag.elapsed(started)))
-      }
-      try { await flushCardRefreshes(flushBudget) }
-      catch {
-        try { hilog.error(DOMAIN, 'VERA', 'Background widget flush failed') } catch {}
-      }
-      cancelGrant()
-      StateLifecycleDiag.emit('MAIN', 'BG_SETTLED', operation, hostResolved ? 'HOST_RESOLVED' : 'HOST_REJECTED',
-        StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
     }
   }
 

@@ -276,6 +276,8 @@ export function cardJsonBytes(text: string): number {
   return bytes
 }
 
+export const CARD_DELIVERY_RESERVE_BYTES: number = 128
+
 export function cardFrameBytes(frame: LiveFrame): number {
   return cardJsonBytes(JSON.stringify(compactFrame(frame)))
 }

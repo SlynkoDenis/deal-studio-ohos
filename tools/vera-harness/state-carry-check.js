@@ -1973,12 +1973,14 @@ function externalGraphChecks() {
     function benign() { throw new disk.StateIoError('STATE_READ_FAILED', 'benign') }`))
   console.log('sole-writer acceptance: ' + soleWriterRejections + ' independent in-memory rejection probes; bounded AST review, not whole-program proof')
   const reviewedImports = [
-    ['runtime/AppActor.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, VeraNumberValue, NULL_VALUE, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
+    ['runtime/AppActor.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, VeraNumberValue, NULL_VALUE, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/InProcessHost.ets', "import { RuntimeValue, VeraNumberValue, VeraStringValue, VeraBooleanValue } from '../vera/VeraInterpreter'"],
     ['runtime/shared/StatePort.ets', "import type { RuntimeValue } from '../../vera/VeraInterpreter'"],
     ['runtime/StateFormat.ets', "import { RuntimeValue, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/StateManager.ets', "import type { RuntimeValue } from '../vera/VeraInterpreter'"],
+    ['runtime/WidgetActionValidation.ets', "import { VeraNumberValue, VeraBooleanValue, RuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/WidgetFrameBuilder.ets', "import { VirtualMachine, deserializeVbc2, decodeRuntimeValue, RuntimeValue, VeraNumberValue, RuntimeTrap, BytecodeModule } from '../vera/VeraInterpreter'"],
+    ['runtime/WidgetSettle.ets', "import { RuntimeValue, VeraNumberValue } from '../vera/VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import { BytecodeModule, VirtualMachine, EmptyHostEnvironment, NULL_VALUE, decodeRuntimeValue } from './VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import type { RuntimeValue } from './VeraInterpreter'"],
     ['vera/agent/AgentAppContract.ets', "import { BytecodeModule } from '../VeraInterpreter'"],
@@ -2012,7 +2014,7 @@ runtime/AppActor.ets
 @AppActorTurnCallbacks
 ["signature","constructor ( call: AppActorTurnCall ) RuntimeValue"]
 @AppActorTurnCoordinator.runTurn
-["calls.length === 0",[["if","calls.length === 0","condition"]]]
+["calls.length === 0 && hooks?.execute === undefined",[["if","calls.length === 0 && hooks?.execute === undefined","condition"]]]
 ["admitted = calls.map((call: AppActorTurnCall): AppActorTurnCall => {\n    return { entry: call.entry, args: call.args.slice(), useState: call.useState,\n        value: call.value, prepare: call.prepare };\n})",[]]
 ["admitted",[["loop","let call","admitted"],["try","body"],["try","body"]]]
 ["args = call.useState ? [this.state.getWorkingState()].concat(call.args) : call.args",[["loop","let call","admitted"],["try","body"],["try","body"]]]
@@ -2021,11 +2023,40 @@ runtime/AppActor.ets
 ["call.prepare !== undefined",[["if","call.prepare !== undefined","condition"],["loop","let call","admitted"],["try","body"],["try","body"]]]
 ["value = call.prepare(value)",[["if","call.prepare !== undefined","then"],["loop","let call","admitted"],["try","body"],["try","body"]]]
 ["this.state.setWorkingState(tx, value)",[["loop","let call","admitted"],["try","body"],["try","body"]]]
+@AppActorTurnCoordinator.runWidgetAction
+["this.runWidgetTurn('INPUT', calls, validate, checkDeadline)",[]]
+@AppActorTurnCoordinator.runWidgetEffectResult
+["this.runWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)",[]]
+@AppActorTurnCoordinator.runWidgetTurn
+["result = await this.runTurn(source, true, calls, false, {\n    validate: (): boolean => {\n        if (this.state.status().phase !== 'READY') {\n            throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction');\n        }\n        validate();\n        return true;\n    },\n    precommit: (): void => {\n        let pending = this.host.pendingEffects;\n        if (pending.length > 1 || pending.some((effect: HostEffect): boolean => effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)) {\n            throw new AppActorTurnError('EFFECT_UNAVAILABLE', 'widgetAction');\n        }\n        effects = pending.length;\n        checkDeadline?.();\n    },\n    errorKind: 'widgetAction',\n    widgetView: true\n})",[]]
+["settlePending = discoverWidgetClockDrivers((): RuntimeValue => this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0",[["if","effects === 0","then"]]]
+@AppActorTurnCoordinator.runSettleTurn
+["(entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args)",[]]
+["this.vm.executePure('view', [state])",[["try","body"]]]
+["(state: RuntimeValue): Object => encodeRuntimeValue(state) as Object",[]]
+["(encoded: Object): RuntimeValue => decodeRuntimeValue(encoded)",[]]
+["state = decodeRuntimeValue(JSON.parse(this.state.committedSnapshot()!.encoded) as Object)",[]]
+["run = settle.run(state, deadlineMs)",[]]
+["holder.run = run",[]]
+["run.outcome !== 'rested'",[["if","run.outcome !== 'rested'","condition"]]]
+["this.state.setWorkingState(tx, run.state)",[]]
+["run = holder.run",[]]
+["run !== null && run.outcome === 'rested' && result.status !== 'COMMITTED'",[["if","run !== null && run.outcome === 'rested' && result.status !== 'COMMITTED'","condition"]]]
+["run === null ? 'skipped' : run.outcome",[]]
+["run === null ? 0 : run!.steps",[]]
+["run === null ? 0 : run!.work",[]]
+["run === null ? 0 : run!.durationMs",[]]
 @AppActorTurnCoordinator.publishOwned
-["this.executePure(call)",[]]
+["widgetView && call.entry === 'view' ? this.executeWidgetView(call) : this.executePure(call)",[]]
 @AppActorTurnCoordinator.pure
 ["signature","pure ( call: AppActorTurnCall ) RuntimeValue"]
 ["this.executePure(call)",[["try","body"]]]
+@AppActorTurnCoordinator.executeWidgetView
+["signature","private executeWidgetView ( call: AppActorTurnCall ) RuntimeValue"]
+["this.executePure(call)",[["if","this.safety","then"]]]
+["copy = decodeRuntimeValue(encodeRuntimeValue(this.state.getWorkingState()))",[]]
+["value = this.vm.executePure(call.entry, call.useState ? [copy].concat(call.args) : call.args)",[["try","body"]]]
+["value",[["try","body"]]]
 @AppActorTurnCoordinator.executePure
 ["signature","private executePure ( call: AppActorTurnCall ) RuntimeValue"]
 ["root = this.state.getWorkingState()",[]]
@@ -2045,7 +2076,7 @@ runtime/AppActor.ets
 @AppActor.render
 ["signature","constructor ( call: AppActorTurnCall ) RuntimeValue"]
 @AppActor.activate
-["signature","private async activate ( program: ProgramRef options: AcquireOptions working: RuntimeValue | null recoveryOwner: ProjectStateRecoveryOwner | null = null ) Promise<void>"]
+["signature","private async activate ( program: ProgramRef options: AcquireOptions working: RuntimeValue | null recoveryOwner: ProjectStateRecoveryOwner | null = null validate?: () => void ) Promise<void>"]
 ["initialKind = working !== null || options.seedState.length > 0 && options.mode !== 'PREVIEW' ? 'carry' : 'init'",[]]
 ["working === null",[["if","working === null","condition"],["try","body"]]]
 ["managerOptions.initialState = working === null ? NULL_VALUE : working",[["try","body"]]]
@@ -2056,7 +2087,7 @@ runtime/AppActor.ets
 ["call = { entry: '', args: [], useState: false, value: this.manager!.getWorkingState() }",[["if","restored","then"],["try","body"]]]
 ["seed = decodeRuntimeValue(JSON.parse(payload) as Object)",[["if","options.seedState.length > 0 && this.mode !== 'PREVIEW'","then"],["if","restored","else"],["try","body"]]]
 ["call = { entry: 'init', args: [], useState: false,\n    prepare: (fresh: RuntimeValue): RuntimeValue => {\n        let carried = carryState(fresh, seed, this.vm!.classShapes());\n        let allowed = this.host!.effectsAllowed;\n        this.host!.effectsAllowed = false;\n        try {\n            this.vm!.executePure('view', [carried]);\n        }\n        finally {\n            this.host!.effectsAllowed = allowed;\n        }\n        return carried;\n    }\n}",[["if","options.seedState.length > 0 && this.mode !== 'PREVIEW'","then"],["if","restored","else"],["try","body"]]]
-["await this.coordinator!.runTurn(source, true, [call])",[["try","body"]]]
+["await this.coordinator!.runTurn(source, true, [call], false, validate === undefined ? undefined : {\n    validate: (): boolean => { validate(); return true; }\n})",[["try","body"]]]
 ["loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent",[["if","loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent","condition"],["try","body"]]]
 @AppActor.promote
 ["working = this.manager!.getWorkingState()",[]]
@@ -2076,6 +2107,12 @@ runtime/AppActor.ets
 @AppActor.dispatch
 ["signature","dispatch ( action: string payload: RuntimeValue persist: boolean = true kind: string = 'HANDLER' skipIfSame: boolean = false ) Promise<void>"]
 ["[payload]",[]]
+@AppActor.runWidgetAction
+["this.enqueueWidgetTurn('INPUT', calls, validate, checkDeadline)",[]]
+@AppActor.runWidgetEffectResult
+["this.enqueueWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)",[]]
+@AppActor.enqueueWidgetTurn
+["result = source === 'EFFECT_RESULT' ? await this.coordinator!.runWidgetEffectResult(calls, validate, checkDeadline) :\n    await this.coordinator!.runWidgetAction(calls, validate, checkDeadline)",[]]
 @AppActor.frameHandlers
 ["calls = actions.filter((action: string): boolean => action.length > 0).map((action: string): AppActorTurnCall => {\n    return { entry: action, args: [new VeraNumberValue(elapsed)], useState: true };\n})",[]]
 ["calls.length === 0",[["if","calls.length === 0","condition"]]]
@@ -2095,6 +2132,12 @@ runtime/InProcessHost.ets
 ["pointerValue(payload.phase, payload.id, payload.x, payload.y)",[["case","'POINTER'"]]]
 ["sceneEventValue(scene.kind, scene.body, scene.other, scene.x, scene.y, scene.z, scene.speed, scene.bodies, scene.values, scene.dir === undefined ? [0, 0, 0] : scene.dir)",[["case","'SCENE'"]]]
 ["new VeraNumberValue(0)",[]]
+@InProcessHost.runWidgetEntry
+["[new VeraStringValue(text)]",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["calls = validateWidgetDescriptor(action, frame, this.committedState(record.appId)!)",[["try","body"]]]
+["calls.length === 0",[["if","calls.length === 0","condition"],["try","body"]]]
+["result = await actor.runWidgetAction!(calls, validate, checkDeadline)",[["try","body"]]]
 @InProcessHost.runTurn
 ["actor.dispatch(entry.input!.action, this.payload(entry.input!.payload), entry.input!.persist, entry.input!.kind, entry.input!.skipIfSame || false)",[["case","'INPUT'"]]]
 ["actor.dispatch(entry.tick!.action, new VeraNumberValue(entry.tick!.elapsed), true, 'TICK')",[["case","'TICK'"]]]
@@ -2171,6 +2214,12 @@ runtime/StateManager.ets
 ["this.working = tx.originalRoot",[["if","this.safety","then"],["try","body"]]]
 @StateManager.confirmCommit
 ["this.decode(loaded.encodedState, this.generation, result.revision)",[["try","body"],["try","catch"]]]
+runtime/WidgetActionValidation.ets
+@validateWidgetDescriptor
+["[value]",[]]
+["[call(new VeraNumberValue(params.value))]",[["if","descriptor.kind === 'fixed' && exactParams(params, ['value']) &&\n    Number.isFinite(descriptor.value) && typeof params.value === 'number' && params.value === descriptor.value","then"],["if","descriptor.handler === action.actionId && action.actionId !== TOUCH_ACTION","then"],["if","descriptor.kind === 'TOUCH_ACTION'","else"],["loop","let descriptor","frame.actions"]]]
+["[call(new VeraBooleanValue(params.on))]",[["if","descriptor.kind === 'switch' && exactParams(params, ['on']) && typeof params.on === 'boolean'","then"],["if","descriptor.handler === action.actionId && action.actionId !== TOUCH_ACTION","then"],["if","descriptor.kind === 'TOUCH_ACTION'","else"],["loop","let descriptor","frame.actions"]]]
+["[call(pointerValue('down', 0, params.x, params.y)), call(pointerValue('up', 0, params.x, params.y))]",[["if","descriptor.kind === 'surface' && exactParams(params, ['x', 'y']) &&\n    Number.isFinite(descriptor.width) && descriptor.width > 0 &&\n    Number.isFinite(descriptor.height) && descriptor.height > 0 &&\n    typeof params.x === 'number' && Number.isFinite(params.x) && params.x >= 0 && params.x <= descriptor.width &&\n    typeof params.y === 'number' && Number.isFinite(params.y) && params.y >= 0 && params.y <= descriptor.height","then"],["if","descriptor.handler === action.actionId && action.actionId !== TOUCH_ACTION","then"],["if","descriptor.kind === 'TOUCH_ACTION'","else"],["loop","let descriptor","frame.actions"]]]
 runtime/WidgetFrameBuilder.ets
 @WidgetFrameHost.invoke
 ["signature","invoke ( module: string name: string args: RuntimeValue[] awaited: boolean ) RuntimeValue"]
@@ -2189,6 +2238,36 @@ runtime/WidgetFrameBuilder.ets
 ["result = vm.executePure(entry, args)",[["try","body"],["try","body"]]]
 ["result",[["try","body"],["try","body"]]]
 ["state",[["try","body"]]]
+runtime/WidgetSettle.ets
+@WidgetSettleCallbacks
+["signature","constructor ( entry: string args: RuntimeValue[] ) RuntimeValue"]
+["signature","constructor ( state: RuntimeValue ) RuntimeValue"]
+["signature","constructor ( state: RuntimeValue ) Object"]
+["signature","constructor ( encoded: Object ) RuntimeValue"]
+@WidgetSettleRun
+["root","readonly state: RuntimeValue;"]
+@widgetClockDrivers
+["signature","export widgetClockDrivers ( view: RuntimeValue ) WidgetClockDriver[]"]
+["walk(decodeVeraUi(view))",[]]
+@discoverWidgetClockDrivers
+["signature","constructor ( ) RuntimeValue"]
+["widgetClockDrivers(view())",[["try","body"]]]
+@WidgetSettle.copy
+["signature","copy ( state: RuntimeValue ) RuntimeValue"]
+["this.callbacks.decode(this.callbacks.encode(state))",[]]
+@WidgetSettle.drivers
+["signature","private drivers ( state: RuntimeValue ) WidgetClockDriver[]"]
+["discoverWidgetClockDrivers((): RuntimeValue => this.callbacks.view(state), this.callbacks.tolerateViewFailure === true)",[["try","body"]]]
+@WidgetSettle.run
+["signature","run ( state: RuntimeValue deadlineMs?: number ) WidgetSettleRun"]
+["current = state",[]]
+["drivers = this.drivers(current)",[["try","body"]]]
+["initialTree = this.callbacks.encode(current)",[["if","drivers.length === 0","else"],["try","body"]]]
+["drivers = this.drivers(current)",[["if","step > 0 && step % SETTLE_REASK_STEPS === 0","then"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
+["current = this.callbacks.execute(driver.handler, [current, new VeraNumberValue(SETTLE_STEP_MS)])",[["if","driver.interval === 0","then"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
+["current = this.callbacks.execute(driver.handler, [current, new VeraNumberValue(driver.interval)])",[["loop","due >= driver.interval"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
+["tree = this.callbacks.encode(current)",[["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
+["outcome === 'rested' ? current : state",[]]
 vera/ProjectStore.ets
 @ProjectInitialStateOptions
 ["root","initialState: RuntimeValue = NULL_VALUE;"]
@@ -2378,20 +2457,16 @@ vera/VeraLiveWidget.ets
 ["JSON.stringify(encodeRuntimeValue(this.state))",[]]
 @WidgetSession.restoreTap
 ["this.state = decodeRuntimeValue(JSON.parse(encoded) as Object)",[]]
-@WidgetSession.clockDrivers
-["signature","private clockDrivers ( state: RuntimeValue ) ClockDriver[]"]
-["view = this.vm.execute('view', [state])",[["try","body"]]]
-["walk(decodeVeraUi(view))",[["try","body"]]]
 @WidgetSession.settle
-["current = this.state",[]]
-["drivers = this.clockDrivers(current)",[]]
-["last = JSON.stringify(encodeRuntimeValue(current))",[]]
-["clocks.see(encodeRuntimeValue(current) as Object)",[]]
-["drivers = this.clockDrivers(current)",[["if","step > 0 && step % SETTLE_REASK_STEPS === 0","then"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["try","body"]]]
-["current = this.vm.execute(driver.handler, [current, new VeraNumberValue(SETTLE_STEP_MS)])",[["if","driver.interval === 0","then"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["try","body"]]]
-["current = this.vm.execute(driver.handler, [current, new VeraNumberValue(driver.interval)])",[["loop","due >= driver.interval"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["try","body"]]]
-["tree = encodeRuntimeValue(current) as Object",[["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["try","body"]]]
-["this.state = current",[["if","rested","then"],["try","body"]]]
+["(entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args)",[]]
+["(state: RuntimeValue): RuntimeValue => this.vm.execute('view', [state])",[]]
+["(state: RuntimeValue): Object => encodeRuntimeValue(state) as Object",[]]
+["(encoded: Object): RuntimeValue => decodeRuntimeValue(encoded)",[]]
+["result = settle.run(this.state)",[["try","body"]]]
+["this.state = result.state",[["try","body"]]]
+["this.lastTapRested = result.outcome !== 'left'",[["try","body"]]]
+["result.outcome !== 'none'",[["if","result.outcome !== 'none'","condition"],["try","body"]]]
+["console.info('VERA-WIDGET settle ' + (this.lastTapRested ? 'rested' : 'left as tapped') +\n    ' steps=' + result.steps.toString() + ' work=' + result.work.toString() + ' ms=' + result.durationMs.toString())",[["if","result.outcome !== 'none'","then"],["try","body"]]]
 @WidgetSession.frame
 ["this.state",[]]
 ["(entry: string, args: RuntimeValue[]): RuntimeValue => this.executeRead(entry, args)",[]]

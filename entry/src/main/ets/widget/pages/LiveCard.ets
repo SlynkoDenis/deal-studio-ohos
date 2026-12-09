@@ -1,7 +1,8 @@
 // The launcher's live card. It draws what the form extension sends (the frame, widget/CardModel.ets) with the layout the app's Widget tab also uses
 // (widget/CardView.ets); it loads the theme and the painter, never the VM.
-import { CardNode, CARD_PADDING, CoverLayout, coverScrim } from '../CardModel'
+import { CardNode, CARD_PADDING, CoverLayout, WidgetSourceVersion, coverScrim } from '../CardModel'
 import { CardView, OpenStrip } from '../CardView'
+import { WIDGET_ACTION_DELIVERY_ENABLED, WidgetActionParams, widgetActionParameters } from '../WidgetAction'
 
 let liveStorage = new LocalStorage()
 
@@ -10,6 +11,11 @@ let liveStorage = new LocalStorage()
 struct LiveCard {
   @LocalStorageProp('formId') formId: string = ''
   @LocalStorageProp('projectId') projectId: string = ''
+  @LocalStorageProp('versionId') versionId: string = ''
+  @LocalStorageProp('widgetActionId') widgetActionId: string = ''
+  @LocalStorageProp('sourceVersion') sourceVersion: WidgetSourceVersion = {
+    vmGeneration: -1, revision: -1, versionId: '', stamp: '', stateDigest: ''
+  }
   @LocalStorageProp('title') title: string = 'VERA app'
   @LocalStorageProp('icon') icon: string = '📱'
   @LocalStorageProp('token') token: string = ''
@@ -42,10 +48,13 @@ struct LiveCard {
           preset: this.preset,
           primary: this.primary,
           onTap: (action: string, value: number): void => {
-            postCardAction(this, { action: 'message', params: { token: this.token, seq: this.seq, handler: action, value: value } })
+            this.post(action, { value: value })
+          },
+          onSwitch: (handler: string, on: boolean): void => {
+            this.post(handler, { on: on })
           },
           onPoint: (handler: string, x: number, y: number): void => {
-            postCardAction(this, { action: 'message', params: { token: this.token, seq: this.seq, handler: handler, x: x, y: y } })
+            this.post(handler, { x: x, y: y })
           }
         })
       }
@@ -59,13 +68,13 @@ struct LiveCard {
             preset: this.preset,
             primary: this.primary,
             onTap: (action: string, value: number): void => {
-              postCardAction(this, { action: 'message', params: { token: this.token, seq: this.seq, handler: action, value: value } })
+              this.post(action, { value: value })
             },
             onSwitch: (handler: string, on: boolean): void => {
-              postCardAction(this, { action: 'message', params: { token: this.token, seq: this.seq, handler: handler, on: on } })
+              this.post(handler, { on: on })
             },
             onPoint: (handler: string, x: number, y: number): void => {
-              postCardAction(this, { action: 'message', params: { token: this.token, seq: this.seq, handler: handler, x: x, y: y } })
+              this.post(handler, { x: x, y: y })
             }
           })
         } else {
@@ -91,6 +100,34 @@ struct LiveCard {
     }
     .width('100%').height('100%').backgroundColor(this.cardBackground)
     .onClick(() => { this.openApp() })
+  }
+
+  private post(handler: string, params: WidgetActionParams): void {
+    if (WIDGET_ACTION_DELIVERY_ENABLED) {
+      let source = this.sourceVersion
+      if (typeof this.widgetActionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(this.widgetActionId) ||
+          typeof this.versionId !== 'string' || this.versionId.length === 0 ||
+          source === null || typeof source !== 'object' || Array.isArray(source) ||
+          Object.keys(source).length !== 5 ||
+          !['vmGeneration', 'revision', 'versionId', 'stamp', 'stateDigest'].every((key: string): boolean =>
+            Object.keys(source).indexOf(key) >= 0) ||
+          !Number.isSafeInteger(source.vmGeneration) || source.vmGeneration < 0 ||
+          !Number.isSafeInteger(source.revision) || source.revision < 0 ||
+          source.versionId !== this.versionId || typeof source.stamp !== 'string' ||
+          source.stamp.length === 0 || source.stamp.length > 1024 || /[\u0000-\u001f\u007f]/.test(source.stamp) ||
+          typeof source.stateDigest !== 'string' ||
+          !((source.stateDigest === '' && source.revision === 0) || /^sha256:[0-9a-f]{64}$/.test(source.stateDigest))) { return }
+      postCardAction(this, { action: 'call', abilityName: 'EntryAbility', moduleName: 'entry',
+        params: widgetActionParameters(this.projectId, this.versionId, this.dimension, this.formId,
+          this.widgetActionId, source, handler, params) })
+      return
+    }
+    let legacy: Record<string, Object> = {}
+    legacy['token'] = this.token
+    legacy['seq'] = this.seq
+    legacy['handler'] = handler
+    for (let key of Object.keys(params)) { legacy[key] = (params as Record<string, Object>)[key] }
+    postCardAction(this, { action: 'message', params: legacy })
   }
 
   private openApp(): void {

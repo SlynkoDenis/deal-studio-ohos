@@ -84,10 +84,14 @@ function hostModule(mocks={}, observe=()=>{}) {
  class Machine extends V.VirtualMachine {
   execute(action,args=[]) { const value=super.execute(action,args);observe(action,args,value);return value }
  }
+ const forbidden=name=>new Proxy({}, {get(_target,key){throw Error('Unexpected platform access: '+name+'.'+String(key))}})
  const dependencies={
   '@kit.CoreFileKit':{fileIo:filesystem},'@ohos.fileio':{default:worker.legacyFilesystem},
   '@kit.ArkTS':{taskpool,util:worker.util},'@kit.CryptoArchitectureKit':{cryptoFramework:worker.cryptoFramework},
   '@kit.BasicServicesKit':{systemDateTime:{TimeType:{STARTUP:0},getUptime:()=>require('node:perf_hooks').performance.now()}},
+  '@kit.NetworkKit':{http:forbidden('http'),connection:forbidden('connection')},
+  '@kit.PerformanceAnalysisKit':{hilog:forbidden('hilog')},
+  '@kit.BackgroundTasksKit':{backgroundTaskManager:forbidden('backgroundTaskManager')},
   '../vera/FormUpdater':{scheduleCardRefresh:mocks.scheduleCardRefresh||(()=>{})},
   '../vera/VeraInterpreter':{...V,VirtualMachine:Machine},'../vera/VeraUi':U,
   '../vera/VeraGfx':loadVera('VeraGfx'),'../vera/VeraStateCarry':loadVera('VeraStateCarry'),

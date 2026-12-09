@@ -62,7 +62,7 @@ const worldRetained = {
     'components/VeraPreview.ets': [5, 34, '2ba22029982c6b1839552e894e7e18cae9d30ba16d12c6ea1906ee0953a691ff'],
     'components/VeraWorld3D.ets': [47, 648, 'fdef530944dee601688de412306428efe6928248a0de6f4e386607e06180d9c1'],
     'runtime/AppActor.ets': [1, 4, '900563d199e4bf24f5cbfdf188ac3273d88de1f90d2bb8b5cff29ad9a07605df'],
-    'runtime/InProcessHost.ets': [2, 20, '4089b039a50ef19fe9cba80708fe54431b55a80c99541847d78a97699ad8d679'],
+    'runtime/InProcessHost.ets': [2, 20, 'e8e5694a4ec11853f7800e1f931c912ad138aa65da66b70ebc6d2e631ddeed51'],
     'vera/VeraLocomotion.ets': [8, 54, 'acf5f400277924ed50c2dd3571b530af50a04cb5be55acad6fe79e1cfc45dc0e'],
     'vera/VeraLook3D.ets': [17, 165, '045fff3869a44d0589620f3d676dea1d19a22f8c76491018b97ae5feaeaed798'],
     'vera/VeraPhysics.ets': [26, 344, '8e2b6b120639e37859cb98e145a8cd9e248f23595ddc124b26eb6bf6cdec4964'],

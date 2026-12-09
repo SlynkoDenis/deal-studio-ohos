@@ -7,6 +7,7 @@ import { WidgetSnapshotReader } from '../runtime/WidgetSnapshotStore'
 import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame,
   WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import { cardJsonBytes } from '../widget/CardModel'
+import { compactWidgetDelivery } from '../widget/WidgetAction'
 import { store, STATE_MAX_BYTES } from './ProjectStore'
 import { formBindings } from './FormBindings'
 import { FormProjectStateReader, ProjectCommittedReadOnlyPort } from './ProjectStateMigration'
@@ -130,10 +131,8 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
     return cached
   }
   let binding = (frame: LiveFrame): formBindingData.FormBindingData => {
-    let copy = JSON.parse(JSON.stringify(frame)) as LiveFrame
-    copy.formId = formId
-    copy.seq = util.generateRandomUUID()
-    let compact = compactFrame(copy)
+    let compact = compactWidgetDelivery(frame, formId, util.generateRandomUUID(),
+      frame.sourceVersion !== undefined ? util.generateRandomUUID() : '')
     if (cardJsonBytes(JSON.stringify(compact)) > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
     return formBindingData.createFormBindingData(compact)
   }

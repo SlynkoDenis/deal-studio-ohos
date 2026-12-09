@@ -19,6 +19,8 @@ const compiled = ts.transpileModule(source, {
 assert.deepEqual(syntaxErrors(compiled), [],
   'EntryAbility must transpile without syntax errors');
 
+const callLaunch = { launchReason: 10 };
+const uiLaunch = { launchReason: 0 };
 const project = { id: 'project-1' };
 const runnable = { id: 'version-2', vbc2: 'fixture-bytecode' };
 const pause = () => new Promise(resolve => setImmediate(resolve));
@@ -39,9 +41,12 @@ const isolatedPath = (values = {}) => ({ name: 'isolatedRunner', param: params({
 const snapshot = value => JSON.parse(JSON.stringify(value));
 
 function fixture(options = {}) {
-  const errors = [], reads = [], events = [], stages = [];
+  const errors = [], reads = [], events = [], stages = [], initialization = [];
+  let committedReader;
   const store = {
-    init(dir) { reads.push(['init', dir]); },
+    init(dir) { reads.push(['init', dir]); initialization.push('store'); },
+    setWidgetStateRemovedListener(listener) { assert.equal(typeof listener, 'function'); initialization.push('removeListener'); },
+    setLiveVersionChanged(listener) { assert.equal(typeof listener, 'function'); initialization.push('liveListener'); },
     getProject(id) { reads.push(['project', id]); return options.missingProject ? null : { ...project, id }; },
     getLatestRunnableVersion(id) { reads.push(['version', id]); return options.noBytecode ? null : runnable; }
   };
@@ -51,17 +56,63 @@ function fixture(options = {}) {
     get(key) { return this.values.get(key); }
   }
   const dependencies = {
-    '@kit.AbilityKit': { UIAbility: class {} },
-    '@kit.ArkTS': {},
-    '@kit.BackgroundTasksKit': {},
-    '../runtime/InProcessHost': { InProcessHost: { get() { assert.fail('launch routing must not acquire the runtime host'); } } },
+    '@kit.AbilityKit': { UIAbility: class {}, AbilityConstant: { LaunchReason: { CALL: callLaunch.launchReason } },
+      contextConstant: { Scenarios: { SCENARIO_MOVE_MISSION_TO_FRONT: 1, SCENARIO_SHOW_ABILITY: 2,
+        SCENARIO_BACK_TO_CALLER_ABILITY_WITH_RESULT: 4 } } },
+    '@kit.ArkTS': { util: {
+      Base64Helper: class { decodeSync(value) { return Buffer.from(value, 'base64'); } },
+      TextDecoder: { create: () => ({ decodeToString: value => value.toString('utf8') }) }
+    } },
+    '../runtime/WidgetBackground': { widgetBackground: options.widgetBackground || {
+      checkpoint: work => work(options.checkpointGrant || null)
+    } },
+    '../runtime/InProcessHost': { InProcessHost: { get() {
+      assert.equal(dependencies['../vera/VeraPermissions'].AbilityContext.value, ability.context);
+      assert(initialization.includes('store') && initialization.includes('bindings'));
+      initialization.push('host');
+      return { committedState: appId => appId, async checkpointBackground() {
+        if (options.checkpointError) throw Error('checkpoint failed');
+      } };
+    } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error(...args) { errors.push(args); } } },
     '../components/LaunchTrust': loadSource(path.join(sourceRoot, 'components/LaunchTrust.ets')),
-    '../runtime/trace/StageTrace': loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets')),
+    '../runtime/trace/StageTrace': options.trace || loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets')),
     '../vera/AppNavigation': navigation,
     '../vera/ProjectStore': { store },
+    '../vera/SettingsStore': { settings: {
+      init() { initialization.push('settings'); },
+      useLocalSelector: () => Boolean(options.localSelector),
+      useLocalModel() { initialization.push('modelCheck'); return false; }
+    } },
+    '../vera/LocalJev': { localJev: { prepare() { initialization.push('selector'); } } },
+    '../vera/FormBindings': { formBindings: { init() { initialization.push('bindings'); } },
+      async refreshFormBindings() { initialization.push('refreshBindings'); } },
+    '../vera/FormUpdater': {
+      configureCardRefreshCommittedReader(reader) { committedReader = reader; initialization.push('reader'); },
+      removeWidgetState() {},
+      async sweepWidgetSnapshots() {},
+      BACKGROUND_FLUSH_MS: 3000,
+      async flushCardRefreshes(budget) { if (options.flush) options.flush(budget); }
+    },
+    '../vera/WidgetActionCall': { registerWidgetActionCall(callee, context) {
+      assert.equal(callee, ability.callee);
+      assert.equal(context, ability.context);
+      initialization.push('callee');
+      return () => initialization.push('calleeCleanup');
+    } },
+    '../vera/VeraCatalogFile': { loadCatalogFile() { initialization.push('catalog'); } },
+    '../vera/LocalModelConfig': { loadLocalModelConfig() { initialization.push('modelConfig'); } },
+    '../vera/LocalModel': { initLocalModel() { initialization.push('model'); } },
+    '../vera/PowerKeyProbe': { startPowerKeyProbe() { initialization.push('powerProbe'); } },
+    '../vera/VeraCompiler': { compileVeraSource() {
+      assert(initialization.includes('catalog'), 'catalog must load before proof compilation');
+      initialization.push('compile');
+      return { vbc2: 'proof-bytecode' };
+    } },
     '../vera/VeraPermissions': {
-      requestCalendarPermissions: async () => {}, requestMicrophonePermission: async () => {}
+      AbilityContext: { value: null },
+      requestCalendarPermissions: async () => { initialization.push('calendar'); },
+      requestMicrophonePermission: async () => { initialization.push('microphone'); }
     }
   };
   const mod = { exports: {} };
@@ -71,7 +122,8 @@ function fixture(options = {}) {
     throw Error('Unexpected ability dependency: ' + name);
   }, mod, mod.exports, LocalStorage);
   const ability = new mod.exports.default();
-  ability.context = { filesDir: '/fixture/files' };
+  ability.context = { filesDir: '/fixture/files', async setOnNewWantSkipScenarios() {} };
+  ability.callee = {};
 
   function createStage(normalFullScreen = false) {
     const calls = [], windowCalls = [], toasts = [], gates = {};
@@ -182,7 +234,8 @@ function fixture(options = {}) {
     }
     return request;
   }
-  return { ability, createStage, idle, launch, reads, errors, events, stages };
+  return { ability, createStage, idle, launch, reads, errors, events, stages, initialization,
+    readCommitted: appId => committedReader(appId) };
 }
 async function ready(options = {}) {
   const f = fixture(options);
@@ -328,6 +381,117 @@ async function test(name, run) {
 }
 
 (async () => {
+  await test('background widget flush uses remaining coordinated grant even when checkpoint fails', async () => {
+    for (const remaining of [null, 0, 250, 5000]) {
+      for (const checkpointError of [false, true]) {
+        const budgets = [];
+        const f = fixture({ checkpointError, flush: budget => budgets.push(budget),
+          checkpointGrant: remaining === null ? null : { remainingMs: () => remaining } });
+        f.ability.onCreate({}, callLaunch);
+        await f.ability.checkpointBackground();
+        assert.deepEqual(budgets, [remaining === null ? 3000 : Math.min(3000, remaining)]);
+      }
+    }
+  });
+  await test('background lifecycle forwards grant diagnostics and expiration under one operation', async () => {
+    const events = [];
+    const trace = loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets'));
+    const f = fixture({ trace: { ...trace, StateLifecycleDiag: {
+      operation: () => 42, now: () => 100, elapsed: () => 25,
+      emit: (...args) => events.push(args)
+    } }, widgetBackground: { async checkpoint(work, diagnostic) {
+      diagnostic('BG_BEGIN', 'NONE');
+      diagnostic('BG_GRANT', 'GRANTED', false);
+      f.ability.diagnosticForegroundCount++;
+      diagnostic('BG_EXPIRED', 'CALLBACK', true);
+      diagnostic('BG_CANCEL', 'CANCELLED', true);
+      await work({ remainingMs: () => 0 });
+      diagnostic('BG_SETTLED', 'HOST_RESOLVED', true);
+    } } });
+    f.ability.onCreate({}, callLaunch);
+    events.length = 0;
+    await f.ability.checkpointBackground();
+    assert.deepEqual(events, [
+      ['MAIN', 'BG_BEGIN', 42],
+      ['MAIN', 'BG_GRANT', 42, 'GRANTED', 25, false, undefined, false],
+      ['MAIN', 'BG_EXPIRED', 42, 'CALLBACK', 25, true, undefined, true],
+      ['MAIN', 'BG_CANCEL', 42, 'CANCELLED', 25, true, undefined, true],
+      ['MAIN', 'BG_SETTLED', 42, 'HOST_RESOLVED', 25, true, undefined, true]
+    ]);
+  });
+  await test('CALL cold start is runtime-only and the first UI Want bootstraps once before proof compilation', async () => {
+    const f = fixture({ localSelector: true });
+    const callWant = { parameters: { projectId: project.id, launchMode: 'runLatest',
+      veraVmSafetyBenchmark: 'call-must-not-run', proofSource: 'ignored', cloudKey: 'ignored' } };
+    const guards = ['vmSafetyLaunchRequested', 'extractProjectId', 'extractDevParameters', 'navigateToProject'];
+    const saved = guards.map(name => f.ability[name]);
+    for (const name of guards) { f.ability[name] = () => assert.fail('CALL must skip ' + name); }
+    f.ability.onCreate(callWant, callLaunch);
+    f.ability.onNewWant(callWant, callLaunch);
+    assert.deepEqual(f.initialization, ['settings', 'store', 'bindings', 'host', 'reader', 'callee',
+      'removeListener', 'liveListener', 'refreshBindings']);
+    assert.equal(f.readCommitted('project/version'), 'project/version');
+    assert.equal(f.ability.vmSafetyLaunchMode, 'normal');
+    assert.equal(f.ability.pendingRoute, null);
+    guards.forEach((name, index) => { f.ability[name] = saved[index]; });
+    f.ability.onNewWant({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
+    assert.equal(f.ability.pendingRoute.kind, 'proof');
+    assert.deepEqual(f.initialization.slice(9), ['catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
+      'selector', 'settings', 'modelCheck']);
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library(), { name: 'runner', param: params({ vbc2: 'proof-bytecode' }) }], false);
+    const revision = f.ability.launchRevision;
+    const initialization = f.initialization.slice();
+    f.ability.onNewWant(callWant, callLaunch);
+    assert.equal(f.ability.launchRevision, revision);
+    assert.deepEqual(f.initialization, initialization);
+    await f.launch({ parameters: { projectId: project.id } });
+    f.ability.onWindowStageDestroy();
+    const replacement = f.createStage();
+    replacement.loaded({});
+    replacement.session.attach(replacement.stack);
+    await f.idle();
+    for (const name of ['host', 'callee', 'catalog', 'modelConfig', 'model', 'powerProbe', 'selector', 'modelCheck']) {
+      assert.equal(f.initialization.filter(event => event === name).length, 1, name + ' must initialize once');
+    }
+    assert.equal(f.initialization.filter(event => event === 'calendar').length, 2);
+    assert.equal(f.initialization.filter(event => event === 'microphone').length, 2);
+    f.ability.onDestroy();
+    assert.equal(f.initialization.at(-1), 'calleeCleanup');
+  });
+  await test('A first window stage after CALL bootstraps UI without replaying the CALL Want', async () => {
+    const f = fixture();
+    f.ability.onCreate({ parameters: { projectId: project.id, proofSource: 'ignored' } }, callLaunch);
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library()], false);
+    await f.launch({ parameters: { projectId: project.id, veraRun: '1' } });
+    assert.equal(f.initialization.filter(event => event === 'catalog').length, 1);
+    assert(!f.initialization.includes('compile'));
+    assert.deepEqual(stage.stack.paths, [library(), projectPath(), runnerPath()]);
+  });
+  await test('Normal onCreate preserves UI routing and the isolated VM-safety launch path', async () => {
+    const f = fixture();
+    f.ability.onCreate({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
+    assert.equal(f.ability.pendingRoute.kind, 'proof');
+    assert(f.initialization.indexOf('catalog') < f.initialization.indexOf('compile'));
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library(), { name: 'runner', param: params({ vbc2: 'proof-bytecode' }) }], false);
+    assert.equal(f.initialization.filter(event => event === 'catalog').length, 1);
+    const benchmark = fixture();
+    benchmark.ability.scheduleVmSafetyBenchmark = runId => assert.equal(runId, 'native-benchmark');
+    benchmark.ability.onCreate({ parameters: { veraVmSafetyBenchmark: 'native-benchmark' } }, uiLaunch);
+    assert.equal(benchmark.ability.vmSafetyLaunchMode, 'benchmark');
+    assert.deepEqual(benchmark.initialization, []);
+  });
   await test('Registry failure preserves library rows instead of publishing zero counts', async () => {
     let unavailable = true;
     const compiled = ts.transpileModule(fs.readFileSync(path.join(sourceRoot, 'components/ProjectRows.ets'), 'utf8'), {

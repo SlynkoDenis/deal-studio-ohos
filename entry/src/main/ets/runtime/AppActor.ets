@@ -1,6 +1,6 @@
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { VirtualMachine, deserializeVbc2, RuntimeValue, VeraNumberValue,
-  NULL_VALUE, decodeRuntimeValue } from '../vera/VeraInterpreter'
+  NULL_VALUE, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'
 import { UiHostEnvironment, HostEffect, VeraUiNode, decodeVeraUi } from '../vera/VeraUi'
 import { decodeGfx, GfxOp } from '../vera/VeraGfx'
 import { decodeScene, WorldSpec as SceneSpec } from '../vera/VeraScene'
@@ -16,6 +16,35 @@ import type { StatePort, StateTransaction, StateAcceptanceResult, ReloadResult, 
   StateStoragePort, StateDiagnostic, StateSnapshot } from './shared/StatePort'
 import type { CommitResult } from './StateIo'
 import { CommitPolicy, StateTurnSource } from './CommitPolicy'
+import { SOURCE_TARGET } from '../vera/VeraSource'
+import { WidgetSettle, WidgetSettleRun, discoverWidgetClockDrivers } from './WidgetSettle'
+
+export interface WidgetActorResult {
+  readonly revision: number
+  readonly effects: number
+  readonly settlePending: boolean
+}
+
+export interface WidgetSettleResult {
+  readonly revision: number
+  readonly outcome: 'rested' | 'left' | 'skipped' | 'none'
+  readonly steps: number
+  readonly work: number
+  readonly durationMs: number
+}
+
+interface WidgetSettleHolder {
+  run: WidgetSettleRun | null
+}
+
+interface AppActorTurnHooks {
+  validate?: () => boolean
+  execute?: (tx: StateTransaction) => boolean
+  precommit?: () => void
+  quiet?: boolean
+  errorKind?: string
+  widgetView?: boolean
+}
 
 export type AppActorTurnPhase = 'READY' | 'EXECUTING' | 'COMMIT_PENDING' | 'PUBLISHING' | 'FAULTED'
 
@@ -240,9 +269,9 @@ export class AppActorTurnCoordinator {
   }
 
   async runTurn(source: StateTurnSource, persist: boolean, calls: AppActorTurnCall[],
-      skipIfSame: boolean = false): Promise<StateAcceptanceResult> {
+      skipIfSame: boolean = false, hooks: AppActorTurnHooks | null = null): Promise<StateAcceptanceResult> {
     this.assertIdle()
-    if (calls.length === 0) { throw new AppActorTurnError('STATE_VALIDATION_FAILED', 'handler') }
+    if (calls.length === 0 && hooks?.execute === undefined) { throw new AppActorTurnError('STATE_VALIDATION_FAILED', 'handler') }
     if (this.mode === 'PREVIEW' && source !== 'INIT' && source !== 'CARRY') {
       throw new AppActorTurnError('STATE_PREVIEW_SUPPRESSED', 'handler')
     }
@@ -255,6 +284,7 @@ export class AppActorTurnCoordinator {
     this.currentPhase = 'EXECUTING'
     let release: () => void = (): void => {}
     this.settlement = new Promise<void>((resolve: () => void): void => { release = resolve })
+    let validated = hooks?.validate === undefined
     try {
       if (this.mode === 'LIVE_PERSISTENT' && commitClass === 'IMMEDIATE') {
         let ready = this.checkpointReady
@@ -273,8 +303,22 @@ export class AppActorTurnCoordinator {
       let result: StateAcceptanceResult
       let hasEffects = false
       try {
+        if (hooks?.validate !== undefined) {
+          if (!hooks.validate()) {
+            return { status: 'UNCHANGED', vmGeneration: this.generation,
+              revision: this.state.status().baseRevision, reason: 'CLEAN' }
+          }
+          validated = true
+        }
         tx = this.state.beginTurn(commitClass, source)
         this.host.effectsAllowed = this.mode !== 'PREVIEW'
+        if (hooks?.execute !== undefined && !hooks.execute(tx)) {
+          this.state.proveNoMutation(tx)
+          this.state.rollbackTurn(tx)
+          tx = null
+          return { status: 'UNCHANGED', vmGeneration: this.generation,
+            revision: this.state.status().baseRevision, reason: 'CLEAN' }
+        }
         for (let call of admitted) {
           let args = call.useState ? [this.state.getWorkingState()].concat(call.args) : call.args
           if (!this.safety) { this.state.setWorkingState(tx, this.state.getWorkingState()) }
@@ -284,6 +328,7 @@ export class AppActorTurnCoordinator {
           this.state.setWorkingState(tx, value)
           if (this.host.pendingEffects.length > 0) { this.state.markEffects(tx) }
         }
+        hooks?.precommit?.()
         hasEffects = this.host.pendingEffects.length > 0
         this.host.effectsAllowed = false
         this.currentPhase = 'COMMIT_PENDING'
@@ -354,13 +399,17 @@ export class AppActorTurnCoordinator {
       if (before !== null && effects.length === 0) {
         try { render = this.state.captureWorkingSnapshot() !== before } catch (_error) {}
       }
-      await this.publish(result, effects, owner, render)
+      await this.publish(result, effects, owner, render, hooks?.widgetView === true)
       return result
     } catch (error) {
       this.host.pendingEffects = []
       if (this.mode === 'PREVIEW') { throw error as Error }
       if (!this.owns(owner)) { throw new AppActorTurnError('STATE_UNAVAILABLE', 'state') }
-      throw this.issue(error as Error, source === 'INIT' ? 'init' : source === 'CARRY' ? 'carry' : 'handler')
+      if (hooks?.quiet || !validated) { throw error as Error }
+      if (hooks?.errorKind !== undefined && error instanceof AppActorTurnError && error.kind !== hooks.errorKind) {
+        throw this.issue(new AppActorTurnError(error.code, hooks.errorKind, error.acceptance) as Error, hooks.errorKind)
+      }
+      throw this.issue(error as Error, hooks?.errorKind ?? (source === 'INIT' ? 'init' : source === 'CARRY' ? 'carry' : 'handler'))
     } finally {
       this.host.effectsAllowed = false
       this.observeFault()
@@ -368,6 +417,93 @@ export class AppActorTurnCoordinator {
       if (this.phase() !== 'FAULTED') { this.currentPhase = 'READY' }
       release()
     }
+  }
+
+  runWidgetAction(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    return this.runWidgetTurn('INPUT', calls, validate, checkDeadline)
+  }
+
+  runWidgetEffectResult(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    return this.runWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)
+  }
+
+  private async runWidgetTurn(source: 'INPUT' | 'EFFECT_RESULT', calls: AppActorTurnCall[],
+      validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    if (this.mode !== 'LIVE_PERSISTENT' || this.state.status().phase !== 'READY' || this.phase() === 'FAULTED') {
+      throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction')
+    }
+    let effects = 0
+    let settlePending = false
+    let result = await this.runTurn(source, true, calls, false, {
+      validate: (): boolean => {
+        if (this.state.status().phase !== 'READY') { throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction') }
+        validate()
+        return true
+      },
+      precommit: (): void => {
+        let pending = this.host.pendingEffects
+        if (pending.length > 1 || pending.some((effect: HostEffect): boolean =>
+          effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)) {
+          throw new AppActorTurnError('EFFECT_UNAVAILABLE', 'widgetAction')
+        }
+        effects = pending.length
+        checkDeadline?.()
+      },
+      errorKind: 'widgetAction',
+      widgetView: true
+    })
+    if (result.status !== 'COMMITTED') {
+      throw new AppActorTurnError('STATE_COMMIT_UNCERTAIN', 'widgetAction', result)
+    }
+    if (effects === 0) {
+      settlePending = discoverWidgetClockDrivers((): RuntimeValue =>
+        this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0
+    }
+    return { revision: result.revision, effects: effects, settlePending: settlePending }
+  }
+
+  async runSettleTurn(afterRevision: number, deadlineMs: number, validate?: () => void): Promise<WidgetSettleResult> {
+    if (this.mode !== 'LIVE_PERSISTENT' || !Number.isFinite(deadlineMs) || deadlineMs < 0) {
+      throw new AppActorTurnError('STATE_VALIDATION_FAILED', 'widgetSettle')
+    }
+    let holder: WidgetSettleHolder = { run: null }
+    let result = await this.runTurn('INPUT', true, [], false, {
+      validate: (): boolean => {
+        validate?.()
+        return this.state.committedSnapshot()?.version.revision === afterRevision
+      },
+      execute: (tx: StateTransaction): boolean => {
+        let settle = new WidgetSettle({
+          execute: (entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args),
+          view: (state: RuntimeValue): RuntimeValue => {
+            this.host.effectsAllowed = false
+            try { return this.vm.executePure('view', [state]) }
+            finally { this.host.effectsAllowed = true }
+          },
+          encode: (state: RuntimeValue): Object => encodeRuntimeValue(state) as Object,
+          decode: (encoded: Object): RuntimeValue => decodeRuntimeValue(encoded),
+          steps: (): number => this.vm.stepsExecuted(),
+          clearEffects: (): void => { this.host.pendingEffects = [] },
+          now: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
+        })
+        let state = decodeRuntimeValue(JSON.parse(this.state.committedSnapshot()!.encoded) as Object)
+        let run = settle.run(state, deadlineMs)
+        holder.run = run
+        if (run.outcome !== 'rested') { return false }
+        this.state.setWorkingState(tx, run.state)
+        return true
+      },
+      precommit: validate,
+      quiet: true,
+      widgetView: true
+    })
+    let run = holder.run
+    if (run !== null && run.outcome === 'rested' && result.status !== 'COMMITTED') {
+      throw new AppActorTurnError('STATE_COMMIT_UNCERTAIN', 'widgetSettle', result)
+    }
+    return { revision: this.state.status().baseRevision, outcome: run === null ? 'skipped' : run.outcome,
+      steps: run === null ? 0 : run!.steps, work: run === null ? 0 : run!.work,
+      durationMs: run === null ? 0 : run!.durationMs }
   }
 
   private version(): AppActorTurnVersion {
@@ -441,14 +577,14 @@ export class AppActorTurnCoordinator {
   }
 
   private async publish(result: StateAcceptanceResult | null, effects: HostEffect[],
-      owner: AppActorTurnOwner, render: boolean = true): Promise<void> {
+      owner: AppActorTurnOwner, render: boolean = true, widgetView: boolean = false): Promise<void> {
     this.publications++
-    try { await this.publishOwned(result, effects, owner, render) }
+    try { await this.publishOwned(result, effects, owner, render, widgetView) }
     finally { this.publications-- }
   }
 
   private async publishOwned(result: StateAcceptanceResult | null, effects: HostEffect[],
-      owner: AppActorTurnOwner, render: boolean): Promise<void> {
+      owner: AppActorTurnOwner, render: boolean, widgetView: boolean): Promise<void> {
     this.assertOwner(owner)
     let version = this.version()
     let failure: AppActorTurnError | null = null
@@ -494,7 +630,7 @@ export class AppActorTurnCoordinator {
       this.assertOwner(owner)
       this.assertAvailable()
       if (!reading) { throw new AppActorTurnError('STATE_TURN_PENDING', 'view') }
-      return this.executePure(call)
+      return widgetView && call.entry === 'view' ? this.executeWidgetView(call) : this.executePure(call)
     }
     try {
       await this.callbacks.render(version, pure)
@@ -516,6 +652,17 @@ export class AppActorTurnCoordinator {
       this.observeFault()
       if (this.phase() !== 'FAULTED') { this.currentPhase = 'READY' }
     }
+  }
+
+  private executeWidgetView(call: AppActorTurnCall): RuntimeValue {
+    if (this.safety) { return this.executePure(call) }
+    let owner = this.owner()
+    let copy = decodeRuntimeValue(encodeRuntimeValue(this.state.getWorkingState()))
+    try {
+      let value = this.vm.executePure(call.entry, call.useState ? [copy].concat(call.args) : call.args)
+      this.assertOwner(owner)
+      return value
+    } finally { this.host.pendingEffects = [] }
   }
 
   private executePure(call: AppActorTurnCall): RuntimeValue {
@@ -1035,15 +1182,21 @@ export class AppActor implements HostActor {
     }
   }
 
-  async initialize(program: ProgramRef, options: AcquireOptions, refresh: boolean = true): Promise<void> {
+  async initialize(program: ProgramRef, options: AcquireOptions, refresh: boolean = true,
+      validate?: () => void): Promise<void> {
     let target: AcquireOptions = { mode: options.mode, persistKey: options.persistKey, seedState: options.seedState }
     let source: ProgramRef = { vbc2: program.vbc2, stamp: program.stamp }
     let initialize = (owner: ProjectStateRecoveryOwner | null): Promise<void> => this.enqueue(async (): Promise<void> => {
       this.callback(() => this.callbacks.recoveryOwner?.(owner))
       try {
+        validate?.()
         await this.retire()
-        await this.activate(source, target, null, owner)
-        if (refresh) { await this.refreshWidget() }
+        validate?.()
+        await this.activate(source, target, null, owner, validate)
+        if (refresh) {
+          validate?.()
+          await this.refreshWidget()
+        }
       } finally { this.callback(() => this.callbacks.recoveryOwner?.(null)) }
     })
     this.pendingInitializations++
@@ -1059,7 +1212,7 @@ export class AppActor implements HostActor {
   }
 
   private async activate(program: ProgramRef, options: AcquireOptions, working: RuntimeValue | null,
-      recoveryOwner: ProjectStateRecoveryOwner | null = null): Promise<void> {
+      recoveryOwner: ProjectStateRecoveryOwner | null = null, validate?: () => void): Promise<void> {
     this.program = program
     this.mode = options.mode
     this.persistKey = options.persistKey
@@ -1125,7 +1278,9 @@ export class AppActor implements HostActor {
       }
       this.manager = new StateManager(managerOptions)
       let loaded = await this.manager!.load(working !== null)
+      validate?.()
       let finishActivation = async (): Promise<void> => {
+        validate?.()
         if (loaded.kind !== 'IN_MEMORY' && loaded.kind !== 'READY' && loaded.kind !== 'ABSENT') {
           throw new AppActorTurnError(loaded.kind === 'UNAVAILABLE' ? loaded.code || 'STATE_UNAVAILABLE' : 'STATE_LOST', 'state')
         }
@@ -1135,6 +1290,7 @@ export class AppActor implements HostActor {
         }
         this.accepted(publication)
         this.align()
+        validate?.()
         if (this.cancelled || this.disposed) { throw new AppActorTurnError('STATE_UNAVAILABLE', 'state') }
         this.coordinator = new AppActorTurnCoordinator(this.manager!, this.vm!, this.host!, this.mode, policy, {
           snapshot: (snapshot): void => this.publishSnapshot(snapshot.encoded, snapshot),
@@ -1185,11 +1341,14 @@ export class AppActor implements HostActor {
           }
         }
         StageTrace.emit(this.traceOwner, 'EXECUTE', { entry: restored ? 'restore' : 'init', kind: source })
-        await this.coordinator!.runTurn(source, true, [call])
+        await this.coordinator!.runTurn(source, true, [call], false, validate === undefined ? undefined : {
+          validate: (): boolean => { validate(); return true }
+        })
         if (this.mode === 'PREVIEW') { await this.render(this.version()) }
       }
       if (loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent) {
         await store.withExclusiveStateRecovery(appId, recoveryOwner, async (scope): Promise<void> => {
+          validate?.()
           if (this.cancelled || this.disposed) { throw new AppActorTurnError('STATE_UNAVAILABLE', 'state') }
           loaded = await this.manager!.recoverLost()
           if (this.cancelled || this.disposed) { throw new AppActorTurnError('STATE_UNAVAILABLE', 'state') }
@@ -1465,6 +1624,38 @@ export class AppActor implements HostActor {
       StageTrace.emit(this.traceOwner, 'EXECUTE', { entry: action, kind: kind })
       await this.turn(source, persist, [{ entry: action, args: [payload], useState: true }], false, true, skipIfSame)
       StageTrace.emit(this.traceOwner, 'INPUT_APPLIED', { action: action })
+    })
+  }
+
+  runWidgetAction(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    return this.enqueueWidgetTurn('INPUT', calls, validate, checkDeadline)
+  }
+
+  runWidgetEffectResult(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    return this.enqueueWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)
+  }
+
+  private enqueueWidgetTurn(source: 'INPUT' | 'EFFECT_RESULT', calls: AppActorTurnCall[],
+      validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult> {
+    return this.enqueue(async (): Promise<WidgetActorResult> => {
+      if (!this.ready() || this.mode !== 'LIVE_PERSISTENT') {
+        throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction')
+      }
+      let result = source === 'EFFECT_RESULT' ? await this.coordinator!.runWidgetEffectResult(calls, validate, checkDeadline) :
+        await this.coordinator!.runWidgetAction(calls, validate, checkDeadline)
+      this.align()
+      return result
+    })
+  }
+
+  runSettleTurn(afterRevision: number, deadlineMs: number, validate?: () => void): Promise<WidgetSettleResult> {
+    return this.enqueue(async (): Promise<WidgetSettleResult> => {
+      if (!this.ready() || this.mode !== 'LIVE_PERSISTENT') {
+        throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetSettle')
+      }
+      let result = await this.coordinator!.runSettleTurn(afterRevision, deadlineMs, validate)
+      this.align()
+      return result
     })
   }
 

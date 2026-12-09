@@ -1,6 +1,6 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import { LiveFrame, CardNode, WidgetSourceVersion, WidgetActionDescriptor, cardFrameBytes } from '../widget/CardModel'
+import { LiveFrame, CardNode, WidgetSourceVersion, WidgetActionDescriptor, cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES } from '../widget/CardModel'
 
 export interface WidgetSnapshotEntry {
   format: number
@@ -32,6 +32,21 @@ export interface SnapshotReply {
 export interface SnapshotOptions {
   format: number
 }
+
+export interface SnapshotCleanupRequest {
+  operationId: string
+  kind: 'list' | 'delete'
+  names?: string[]
+}
+
+export interface SnapshotCleanupReply {
+  operationId: string
+  kind: 'list' | 'delete'
+  status: 'LISTED' | 'DELETED' | 'FAILED'
+  names?: string[]
+}
+
+export const SNAPSHOT_CLEANUP_BATCH: number = 128
 
 export const SNAPSHOT_MAX_BYTES: number = 24576
 const FRAME_MAX_BYTES: number = 8000
@@ -133,7 +148,7 @@ function frameValid(frame: LiveFrame, appId: string, size: number): boolean {
   for (let key of ['formId', 'title', 'icon', 'token', 'seq', 'status', 'background', 'preset', 'primary']) {
     if (!text(values[key] as string)) { return false }
   }
-  return nodes(frame.nodes, 1, [0]) && cardFrameBytes(frame) <= FRAME_MAX_BYTES
+  return nodes(frame.nodes, 1, [0]) && cardFrameBytes(frame) + CARD_DELIVERY_RESERVE_BYTES <= FRAME_MAX_BYTES
 }
 
 function encode(value: string): Uint8Array { return new util.TextEncoder().encodeInto(value) }
@@ -261,34 +276,32 @@ function snapshotPath(root: string, name: string) : string {
   return base === '/' ? '/' + name : base + '/' + name
 }
 
-function snapshotNames(root: string): string[] {
-  if (!validRoot(root)) { return [] }
-  try { return fs.listFileSync(snapshotBase(root)) } catch (_error) { return [] }
+export function snapshotAppId(name: string): string | null {
+  if (typeof name !== 'string' || /[/\\\u0000-\u001f]/.test(name)) { return null }
+  let match = /^(.+)\.([234])\.widget\.json(?:\..+\.tmp)?$/.exec(name)
+  if (match === null) { return null }
+  try {
+    let appId = decodeURIComponent(match[1])
+    return identity(appId) && encodeURIComponent(appId) === match[1] ? appId : null
+  } catch (_error) { return null }
 }
 
-function isSnapshotTemp(name: string): boolean {
-  return name.indexOf('.widget.json.') >= 0 && name.endsWith('.tmp')
-}
-
-export function purgeSnapshots(root: string, scope: string, exact: boolean): void {
-  let prefix = encodeURIComponent(scope)
-  for (let name of snapshotNames(root)) {
-    let match = exact ? name.startsWith(prefix + '.') : name.startsWith(prefix)
-    if (!match || (!name.endsWith('.widget.json') && !isSnapshotTemp(name))) { continue }
-    try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {}
-  }
-}
-
-export function sweepSnapshots(root: string, keep: (appId: string) => boolean): void {
-  for (let name of snapshotNames(root)) {
-    if (isSnapshotTemp(name)) {
-      try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {}
-      continue
+export function runWidgetSnapshotCleanupTask(root: string, options: SnapshotOptions,
+  request: SnapshotCleanupRequest): SnapshotCleanupReply {
+  let reply: SnapshotCleanupReply = { operationId: request.operationId, kind: request.kind, status: 'FAILED' }
+  if (!validRoot(root) || options.format !== 1) { return reply }
+  try {
+    if (request.kind === 'list') {
+      reply.names = fs.listFileSync(snapshotBase(root)).filter((name: string): boolean => snapshotAppId(name) !== null)
+      reply.status = 'LISTED'
+    } else if (request.kind === 'delete' && Array.isArray(request.names) && request.names.length <= SNAPSHOT_CLEANUP_BATCH &&
+        request.names.every((name: string): boolean => snapshotAppId(name) !== null)) {
+      reply.status = 'DELETED'
+      for (let name of request.names) {
+        try { fs.unlinkSync(snapshotPath(root, name)) }
+        catch (error) { if ((error as Record<string, Object>)['code'] !== 13900002) { reply.status = 'FAILED' } }
+      }
     }
-    let match = /^(.*)\.([234])\.widget\.json$/.exec(name)
-    if (match === null) { continue }
-    let appId: string
-    try { appId = decodeURIComponent(match[1]) } catch (_error) { continue }
-    if (!keep(appId)) { try { fs.unlinkSync(snapshotPath(root, name)) } catch (_error) {} }
-  }
+  } catch (_error) { reply.status = 'FAILED'; reply.names = undefined }
+  return reply
 }

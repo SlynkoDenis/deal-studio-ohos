@@ -2460,7 +2460,7 @@ async function checkTaskPool() {
   })
   const readerPassed = passed - storagePassed - poolPassed
   const { WidgetSnapshotStore, WidgetSnapshotReader } = load(path.join(root, 'WidgetSnapshotStore.ets'))
-  const { LiveFrame, CardNode, cardFrameBytes } = load(path.join(root, '../widget/CardModel.ets'))
+  const { LiveFrame, CardNode, cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES } = load(path.join(root, '../widget/CardModel.ets'))
   const CACHE_ROOT = '/el1-cache'
   const cacheFile = (appId = APP, size = 2) => CACHE_ROOT + '/' + encodeURIComponent(appId) + '.' + size + '.widget.json'
   const cacheFrame = (revision = 7, size = 2, appId = APP) => {
@@ -2557,7 +2557,7 @@ async function checkTaskPool() {
     assert.equal(await second, 'WRITTEN')
     assert.equal(await otherDimension, 'WRITTEN')
     const reopened = new WidgetSnapshotStore(CACHE_ROOT)
-    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(10), 1), 'FAILED')
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(10), 1), 'STALE')
     assert.equal(cached().sourceVersion.revision, 11)
     assert.equal(cached(APP, 3).sourceVersion.revision, 1)
     assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(11), 1), 'WRITTEN')
@@ -2729,17 +2729,24 @@ async function checkTaskPool() {
     }
   })
 
-  await asyncTest('cache / compact card byte boundary includes metadata while expanded frame can exceed it', async () => {
-    const store = cacheStore()
+  await asyncTest('cache / compact card byte boundary reserves delivery metadata while expanded frame can exceed it', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    const frameLimit = 8000 - CARD_DELIVERY_RESERVE_BYTES
     const frame = cacheFrame()
     frame.title = ''
-    const titleLength = 8000 - cardFrameBytes(frame)
+    const titleLength = frameLimit - cardFrameBytes(frame)
     frame.title = 'x'.repeat(titleLength)
-    assert.equal(cardFrameBytes(frame), 8000)
+    assert.equal(cardFrameBytes(frame), 7872)
     assert(Buffer.byteLength(JSON.stringify(frame)) > 8000)
     assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'WRITTEN')
-    assert.equal(cardFrameBytes((await store.read(APP, 2)).frame), 8000)
-    assert.equal(cardFrameBytes(formRead(new WidgetSnapshotReader(CACHE_ROOT)).frame), 8000)
+    assert.equal(cardFrameBytes((await store.read(APP, 2)).frame), frameLimit)
+    assert.equal(cardFrameBytes(formRead(reader).frame), frameLimit)
+    const good = active.text(cacheFile()), oversized = JSON.parse(good)
+    oversized.frame.title += 'x'
+    active.put(cacheFile(), JSON.stringify(oversized))
+    assert.equal(await store.read(APP, 2), null)
+    assert.equal(formRead(reader), null)
+    active.put(cacheFile(), good)
     frame.title += 'x'
     assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'INVALID')
     frame.title = '界'.repeat(2700)
@@ -2834,7 +2841,7 @@ async function checkTaskPool() {
     })
   }
 
-  await asyncTest('cache / purge and sweep remove app snaoshots, orphan temps, and dead projects', async () => {
+  await asyncTest('cache / purge and sweep remove app snapshots, orphan temps, and dead projects in workers', async () => {
     const store = cacheStore()
     const other = 'other/app', dead = 'dead/ver'
     assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
@@ -2844,21 +2851,126 @@ async function checkTaskPool() {
     const orphan2 = cacheFile(other) + '.11111111-1111-1111-1111-111111111111.tmp'
     active.put(orphan, 'orphan')
     active.put(orphan2, 'orphan')
-    const adapter = poolAdapter
-    poolAdapter = null
-    try {
-      store.purge('project/', false)
-      assert.equal(active.nodes.has(cacheFile(APP)), false)
-      assert.equal(active.nodes.has(orphan), false)
-      assert.equal(active.nodes.has(cacheFile(other)), true)
-      store.sweep(appId => appId === other)
-    } finally { poolAdapter = adapter }
+    const before = active.trace.length
+    const purging = store.purge('project/', false)
+    assert.equal(active.trace.length, before, 'cleanup does not perform synchronous main-thread IO')
+    await purging
+    assert.equal(active.nodes.has(cacheFile(APP)), false)
+    assert.equal(active.nodes.has(orphan), false)
+    assert.equal(active.nodes.has(cacheFile(other)), true)
+    await store.sweep(appId => { assert.equal(workerDepth, 0); return appId === other })
     assert.equal(active.nodes.has(cacheFile(dead)), false)
     assert.equal(active.nodes.has(orphan2), false)
     assert.equal(active.nodes.has(cacheFile(other)), true)
     assert.equal(await store.read(APP, 2), null)
   })
 
+  await asyncTest('cache / purge fences active and queued writes across stores and permits revision reset', async () => {
+    const store = cacheStore(), reopened = new WidgetSnapshotStore(CACHE_ROOT + '//')
+    const sibling = APP + '.more'
+    assert.equal(await store.writeAfterDelivery(sibling, cacheFrame(7, 2, sibling), 1), 'WRITTEN')
+    poolAdapter.plans.push({ hold: true })
+    const activeWrite = store.writeAfterDelivery(APP, cacheFrame(7), 1)
+    await tick()
+    const queued = reopened.writeAfterDelivery(APP, cacheFrame(8), 1)
+    const purging = reopened.purge(APP, true)
+    const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 2, 'cleanup and reset wait for the accepted worker')
+    poolAdapter.finish()
+    assert.equal(await activeWrite, 'WRITTEN')
+    assert.equal(await queued, 'FAILED')
+    await purging
+    assert.equal(await reset, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 0)
+    assert.equal(cached(sibling).sourceVersion.revision, 7)
+    assert.equal(poolAdapter.executions.filter(entry => entry.args[2].entryJson !== undefined).length, 3)
+    await store.purge('project/', false)
+    assert.equal(active.nodes.has(cacheFile()), false)
+    assert.equal(active.nodes.has(cacheFile(sibling)), false)
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(0), 1), 'WRITTEN')
+  })
+
+  for (const mode of ['timeout', 'rejectLate', 'noTerminal']) {
+    await asyncTest('cache / purge waits for actual termination after ' + mode, async () => {
+      const store = cacheStore()
+      poolAdapter.plans.push(mode === 'timeout' ? { hold: true } : { [mode]: true })
+      const writing = store.writeAfterDelivery(APP, cacheFrame(7), 1)
+      await tick()
+      if (mode !== 'rejectLate') for (const fire of [...snapshotTimers.values()]) fire()
+      assert.equal(await writing, 'FAILED')
+      let cleaned = false
+      const purging = new WidgetSnapshotStore(CACHE_ROOT).purge(APP, true).then(() => { cleaned = true })
+      const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+      await tick()
+      assert.equal(cleaned, false)
+      assert.equal(poolAdapter.executions.length, 1)
+      assert(!active.trace.some(event => event.op === 'list' || event.op === 'unlink'))
+      if (mode === 'noTerminal') poolAdapter.executions[0].task.succeeded()
+      else poolAdapter.finish()
+      await purging
+      assert.equal(await reset, 'WRITTEN')
+      assert.equal(cached().sourceVersion.revision, 0)
+    })
+  }
+
+  await asyncTest('cache / sweep waits for live temp and serializes later writes through worker deletion', async () => {
+    const store = cacheStore(), reopened = new WidgetSnapshotStore(CACHE_ROOT)
+    let sweeping, later
+    active.once(event => event.op === 'write', event => {
+      assert(active.nodes.has(event.path), 'the active temp already exists')
+      sweeping = reopened.sweep(() => false)
+      later = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+    })
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(7), 1), 'WRITTEN')
+    await sweeping
+    assert.equal(await later, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 8)
+    const events = active.trace.map(event => event.op)
+    assert(events.indexOf('rename') < events.indexOf('list'))
+    assert(events.indexOf('unlink') < events.lastIndexOf('rename'))
+    noTemps()
+  })
+
+  await asyncTest('cache / queued cleanups hold later writes and batch worker-only deletion', async () => {
+    const store = cacheStore()
+    const unrelated = CACHE_ROOT + '/unrelated.json'
+    active.put(unrelated, 'keep')
+    for (let i = 0; i < 130; i++) active.put(cacheFile('dead/app' + i), '{}')
+    poolAdapter.plans.push({ hold: true })
+    const sweeping = store.sweep(() => false)
+    await tick()
+    assert.equal(poolAdapter.executions[0].args[2].kind, 'list')
+    const between = store.writeAfterDelivery(APP, cacheFrame(9), 1)
+    const purging = store.purge(APP, true)
+    const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 1)
+    poolAdapter.finish()
+    await sweeping
+    assert.equal(await between, 'FAILED')
+    await purging
+    assert.equal(await reset, 'WRITTEN')
+    const batches = poolAdapter.executions.filter(entry => entry.args[2].kind === 'delete').map(entry => entry.args[2].names.length)
+    assert.deepEqual(batches, [128, 2])
+    assert.equal(active.text(unrelated), 'keep')
+    assert.equal(cached().sourceVersion.revision, 0)
+  })
+
+  await asyncTest('cache / rejected cleanup worker keeps exclusion until its terminal event', async () => {
+    const store = cacheStore()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(7), 1), 'WRITTEN')
+    poolAdapter.plans.push({ rejectLate: true })
+    const sweeping = store.sweep(() => false)
+    await tick()
+    const reset = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 2)
+    poolAdapter.finish()
+    await sweeping
+    assert.equal(await reset, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 8)
+  })
 
   console.log('state-io-check: ' + passed + ' passed, ' + failures.length + ' failed, ' + (passed + failures.length) + ' total; storage passed=' + storagePassed + '; task-pool passed=' + poolPassed + '; reader passed=' + readerPassed + '; cache passed=' + (passed - storagePassed - poolPassed - readerPassed) + '; source modules=' + cache.size + ', VM modules=0')
   if (failures.length) process.exitCode = 1

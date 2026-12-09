@@ -2016,7 +2016,39 @@ const { AppActorTurnCoordinator, AppActorTurnError } = load(path.join(root, 'run
 const { StateManager, StateManagerError } = load(path.join(root, 'runtime/StateManager.ets'))
 const { CommitPolicy } = load(path.join(root, 'runtime/CommitPolicy.ets'))
 const { UiHostEnvironment, decodeVeraUi } = vera('VeraUi')
-const coordinatedProgram = compile(fixture() + `
+const coordinatedProgram = compile(fixture({ view: `
+  if (state.refreshes > 0) {
+    return ui.Column("default", [ui.Text("body", "settling"), ui.Ticker("default", "clock", state.refreshes, true, "settleTick")]);
+  }` }) + `
+function unchanged(state: AppState, value: number): AppState { return state; }
+function startSettle(state: AppState, value: number): AppState {
+  state.n = 0;
+  state.calls = value;
+  state.refreshes = 33;
+  return state;
+}
+function settleTick(state: AppState, ms: number): AppState {
+  if (state.calls === -1) { ${trap} }
+  if (state.calls === -2) { state.n = state.n + 1; state.marks.push(state.n); return state; }
+  if (state.calls === -3) { return state; }
+  state.n = state.n + 1;
+  ${effect('settle')}
+  if (state.n >= 4) { state.refreshes = 0; }
+  return state;
+}
+function sourceOnly(state: AppState, value: number): AppState {
+  state.n = state.n + value;
+  sdk.call("Vera.Source.fetch", ["key", "value"], "answered");
+  return state;
+}
+function sourceTwice(state: AppState, value: number): AppState {
+  state.n = state.n + value;
+  sdk.call("Vera.Source.fetch", [], "answered");
+  sdk.call("Vera.Source.fetch", [], "answered");
+  return state;
+}
+function widget(state: AppState): ui.View { return ui.Button("primary", "Start", "startSettle", 0, true); }
+
 function quiet(state: AppState, value: number): AppState {
   state.n = state.n + value;
   state.calls = state.calls + 1;
@@ -2158,13 +2190,13 @@ class TurnStorage {
   async close() { this.closed = true }
 }
 async function turnProbe({ mode = 'LIVE_PERSISTENT', initialize = true, render, snapshot, effects, onError,
-    policy = new CommitPolicy(), storageText = null } = {}) {
+    policy = new CommitPolicy(), storageText = null, safety = true } = {}) {
   const events = [], snapshots = [], deliveries = [], frames = [], errors = [], scopes = []
   const storage = new TurnStorage(events)
   storage.text = storageText
   const host = new UiHostEnvironment()
   const vm = new codec.VirtualMachine(codec.deserializeVbc2(coordinatedProgram.vbc2), host, 5000000,
-    { now: () => now, deadlineMs: 1000 }, { journalMode: 'JOURNAL' })
+    { now: () => now, deadlineMs: 1000 }, safety ? { journalMode: 'JOURNAL' } : null)
   const guard = { coverage: vm.coverage, beginTurn(tx, rootValue) {
     const scope = vm.beginTurn(tx, rootValue)
     scopes.push('begin')
@@ -2174,7 +2206,8 @@ async function turnProbe({ mode = 'LIVE_PERSISTENT', initialize = true, render, 
     }]))
   } }
   const managerOptions = { appId: 'coordinator/version', stamp: coordinatedProgram.stamp, mode,
-    stateMaxBytes: 100000, initialState: codec.NULL_VALUE, storage, rollbackGuard: guard, policy, now: () => now }
+    stateMaxBytes: 100000, initialState: codec.NULL_VALUE, storage, rollbackGuard: safety ? guard : undefined,
+    vmJournal: safety, policy, now: () => now }
   const state = new StateManager(managerOptions)
   const loaded = await state.load()
   assert.equal(loaded.kind, mode === 'LIVE_PERSISTENT' ? storageText === null ? 'ABSENT' : 'READY' : 'IN_MEMORY')
@@ -2213,7 +2246,7 @@ async function turnProbe({ mode = 'LIVE_PERSISTENT', initialize = true, render, 
       if (onError) onError(error)
     }
   }
-  actor = new AppActorTurnCoordinator(state, vm, host, mode, policy, callbacks)
+  actor = new AppActorTurnCoordinator(state, vm, host, mode, policy, callbacks, safety)
   const p = { actor, state, host, vm, storage, events, snapshots, deliveries, frames, errors, scopes,
     managerOptions, callbacks, policy,
     run: (entry, value = 1, source = 'INPUT', persist = true) => actor.runTurn(source, persist, [turnCall(entry, [number(value)])]),
@@ -2235,6 +2268,261 @@ const turnClean = p => {
   assert.deepEqual(p.host.pendingEffects, [])
   assert.equal(p.state.status().pendingOperations, 0)
 }
+
+test('widget action validates after checkpoint readiness, advances unchanged state and admits only one source effect', async () => {
+  const p = await turnProbe()
+  await p.run('quiet', 2, 'MOVE', false)
+  const hold = p.storage.hold()
+  const checkpoint = p.state.checkpoint('PERIODIC')
+  await turnBounded(hold.started.promise)
+  let validations = 0
+  const action = p.actor.runWidgetAction([turnCall('unchanged', [number(0)])], () => {
+    validations++
+    assert.equal(p.state.status().baseRevision, 2)
+    assert.equal(p.scopes.at(-1), 'accept')
+  })
+  await turnMicrotasks()
+  assert.equal(validations, 0)
+  hold.gate.resolve()
+  await checkpoint
+  assert.deepEqual(await action, { revision: 3, effects: 0, settlePending: false })
+  assert.equal(validations, 1)
+  p.reset()
+  const result = await p.actor.runWidgetAction([turnCall('sourceOnly', [number(1)])], () => {})
+  assert.deepEqual(result, { revision: 4, effects: 1, settlePending: false })
+  assert.equal(p.deliveries[0].effects[0].rawTarget, 'Vera.Source.fetch')
+  assert.deepEqual(turnSequence(p), ['commit-start', 'commit-finish', 'snapshot', 'effects', 'render'])
+  turnClean(p)
+})
+
+test('widget effect results use EFFECT_RESULT turns with durable ordering and widget effect admission', async () => {
+  const p = await turnProbe(), turns = []
+  const begin = p.state.beginTurn.bind(p.state)
+  p.state.beginTurn = (commitClass, source) => {
+    turns.push({ commitClass, source })
+    return begin(commitClass, source)
+  }
+  await p.actor.runWidgetAction([turnCall('sourceOnly', [number(1)])], () => {})
+  assert.deepEqual(turns, [{ commitClass: 'IMMEDIATE', source: 'INPUT' }])
+  p.reset()
+  const hold = p.storage.hold()
+  let validations = 0
+  const pending = p.actor.runWidgetEffectResult([turnCall('answered', [new codec.VeraStringValue('ok')])], () => { validations++ })
+  await turnBounded(hold.started.promise)
+  assert.equal(validations, 1)
+  assert.deepEqual(turns.at(-1), { commitClass: 'IMMEDIATE', source: 'EFFECT_RESULT' })
+  assert.deepEqual(turnSequence(p), ['commit-start'])
+  hold.gate.resolve()
+  assert.deepEqual(await pending, { revision: 3, effects: 0, settlePending: false })
+  assert.deepEqual(turnSequence(p), ['commit-start', 'commit-finish', 'snapshot', 'render'])
+  assert.equal(stateOf(p.snapshots[0].encoded).n, 4)
+  p.reset()
+  const before = p.state.committedSnapshot()
+  await assert.rejects(p.actor.runWidgetEffectResult([turnCall('change', [number(1)])], () => {}),
+    turnError('EFFECT_UNAVAILABLE', 'widgetAction'))
+  assert.deepEqual(p.state.committedSnapshot(), before)
+  assert.deepEqual(p.scopes, ['begin', 'rollback'])
+  assert.equal(p.snapshots.length + p.deliveries.length, 0)
+  turnClean(p)
+})
+
+test('widget validation rejects without a turn or onError; forbidden effects and later-call traps roll back atomically', async () => {
+  const p = await turnProbe()
+  const before = p.state.committedSnapshot(), commits = p.storage.requests.length
+  const stale = new Error('STALE_WIDGET')
+  await assert.rejects(p.actor.runWidgetAction([turnCall('quiet', [number(5)])], () => { throw stale }), error => error === stale)
+  assert.deepEqual(p.scopes, [])
+  assert.deepEqual(p.errors, [])
+  for (const entry of ['change', 'sourceTwice', 'sourceOnly']) {
+    p.reset()
+    const call = turnCall(entry, [number(5)])
+    if (entry === 'sourceOnly') call.prepare = state => { p.host.pendingEffects[0].resultHandler = ''; return state }
+    await assert.rejects(p.actor.runWidgetAction([call], () => {}), turnError('EFFECT_UNAVAILABLE', 'widgetAction'))
+    assert.deepEqual(p.scopes, ['begin', 'rollback'])
+    assert.equal(p.errors.length, 1)
+    assert.equal(p.errors[0].kind, 'widgetAction')
+    assert.deepEqual(p.state.committedSnapshot(), before)
+    assert.equal(p.value().n, 1)
+    assert.equal(p.storage.requests.length, commits)
+    turnClean(p)
+  }
+  p.reset()
+  await assert.rejects(p.actor.runWidgetAction([turnCall('quiet', [number(2)]), turnCall('fail', [number(3)])], () => {}), /array index out of bounds/)
+  assert.deepEqual(p.value().marks, [])
+  assert.equal(p.value().n, 1)
+  assert.equal(p.errors[0].kind, 'widgetAction')
+  turnClean(p)
+})
+
+test('widget driver discovery failure preserves the durable action and leaves the VM usable', async () => {
+  for (const safety of [true, false]) {
+    const p = await turnProbe({ safety })
+    p.callbacks.render = () => {}
+    const action = await p.actor.runWidgetAction([turnCall('quiet', [number(-2)])], () => {})
+    assert.deepEqual(action, { revision: 2, effects: 0, settlePending: false })
+    assert.equal(stateOf(format2.validateStateFile(p.storage.text, 'coordinator/version').encodedState).n, -1)
+    assert.equal(p.value().calls, 1)
+    assert.deepEqual(p.errors, [])
+    turnClean(p)
+    assert.deepEqual(await p.actor.runWidgetAction([turnCall('quiet', [number(2)])], () => {}),
+      { revision: 3, effects: 0, settlePending: false })
+    assert.equal(p.value().n, 1)
+    turnClean(p)
+  }
+})
+
+test('widget settle commits a detached resting copy with golden state and drops tick effects', async () => {
+  const p = await turnProbe()
+  const action = await p.actor.runWidgetAction([turnCall('startSettle', [number(0)])], () => {})
+  assert.deepEqual(action, { revision: 2, effects: 0, settlePending: true })
+  const original = p.state.getWorkingState()
+  p.reset()
+  const result = await p.actor.runSettleTurn(action.revision, 1000)
+  assert.equal(result.outcome, 'rested')
+  assert.equal(result.revision, 3)
+  assert.equal(result.steps, 8)
+  assert(result.work > 0)
+  assert.equal(unpack(codec.encodeRuntimeValue(original)).n, 0)
+  assert.deepEqual(p.value(), { n: 5, calls: 0, refreshes: 0, marks: [], badView: false })
+  assert.deepEqual(p.scopes, ['begin', 'accept'])
+  assert.deepEqual(turnSequence(p), ['commit-start', 'commit-finish', 'snapshot', 'render'])
+  assert.equal(stateOf(p.snapshots[0].encoded).n, 5)
+  const { WidgetSession } = vera('VeraLiveWidget')
+  const preview = new WidgetSession(coordinatedProgram.vbc2, 'version', '')
+  const frame = preview.frame('coordinator', 'Settle', '')
+  preview.tap(frame, frame.token, 'startSettle', 0)
+  assert.equal(preview.lastTapRested, true)
+  assert.equal(preview.encodedState(), p.state.committedSnapshot().encoded)
+  const reloaded = await turnProbe({ initialize: false, storageText: p.storage.text })
+  assert.deepEqual(reloaded.value(), p.value())
+  turnClean(p)
+})
+
+test('widget settle nonrest, trap and deadline roll back without undoing the action; stale and absent drivers never commit', async () => {
+  const p = await turnProbe()
+  for (const [value, deadline] of [[-2, 1000], [-1, 1000], [0, 0], [-3, 10]]) {
+    const action = await p.actor.runWidgetAction([turnCall('startSettle', [number(value)])], () => {})
+    const before = p.state.committedSnapshot(), original = p.state.getWorkingState(), commits = p.storage.requests.length
+    p.reset()
+    const execute = p.vm.execute
+    let ticks = 0
+    if (value === -3) p.vm.execute = function(entry, args) {
+      const result = execute.call(this, entry, args)
+      if (entry === 'settleTick' && ++ticks === 3) now += deadline + 1
+      return result
+    }
+    let result
+    try { result = await p.actor.runSettleTurn(action.revision, deadline) }
+    finally { p.vm.execute = execute }
+    if (value === -3) {
+      assert.equal(result.steps, 3)
+      assert.equal(result.durationMs, deadline + 1)
+    }
+    assert.equal(result.outcome, 'left')
+    assert.equal(result.revision, action.revision)
+    assert.strictEqual(p.state.getWorkingState(), original)
+    assert.deepEqual(p.state.committedSnapshot(), before)
+    assert.deepEqual(p.value().marks, [])
+    assert.equal(p.value().n, 0)
+    assert.equal(p.storage.requests.length, commits)
+    assert.deepEqual(p.scopes, ['begin', 'rollback'])
+    assert.deepEqual(p.events, [])
+    turnClean(p)
+  }
+  p.reset()
+  const revision = p.state.status().baseRevision
+  assert.deepEqual(await p.actor.runSettleTurn(revision - 1, 1000), { revision, outcome: 'skipped', steps: 0, work: 0, durationMs: 0 })
+  assert.deepEqual(p.scopes, [])
+  await p.run('init', 0)
+  p.reset()
+  const none = await p.actor.runSettleTurn(p.state.status().baseRevision, 1000)
+  assert.equal(none.outcome, 'none')
+  assert.deepEqual(p.scopes, ['begin', 'rollback'])
+  assert.deepEqual(p.events, [])
+  turnClean(p)
+})
+
+test('widget settle keeps the durable action on detached-copy traps and nonrest with VM journaling off', async () => {
+  const p = await turnProbe({ safety: false })
+  for (const value of [-1, -2]) {
+    const action = await p.actor.runWidgetAction([turnCall('startSettle', [number(value)])], () => {})
+    const before = p.state.committedSnapshot(), original = p.state.getWorkingState()
+    p.reset()
+    assert.equal((await p.actor.runSettleTurn(action.revision, 1000)).outcome, 'left')
+    assert.strictEqual(p.state.getWorkingState(), original)
+    assert.deepEqual(p.state.committedSnapshot(), before)
+    assert.equal(p.value().n, 0)
+    assert.deepEqual(p.value().marks, [])
+    assert.deepEqual(p.events, [])
+    turnClean(p)
+  }
+})
+
+test('widget actions reject degraded actors before validation or execution', async () => {
+  const p = await turnProbe({ policy: new CommitPolicy({ degradedAfter: 1 }) })
+  const hold = p.storage.hold({ status: 'FAILED', code: 'STATE_WRITE_FAILED', stage: 'write' })
+  const failed = assert.rejects(p.actor.runWidgetAction([turnCall('quiet', [number(1)])], () => {}), turnError('STATE_WRITE_FAILED', 'widgetAction'))
+  await turnBounded(hold.started.promise)
+  hold.gate.resolve()
+  await failed
+  assert.equal(p.state.status().phase, 'DEGRADED')
+  p.reset()
+  await assert.rejects(p.actor.runWidgetAction([turnCall('quiet', [number(1)])], () => assert.fail('unavailable action validated')),
+    turnError('ACTOR_UNAVAILABLE', 'widgetAction'))
+  assert.deepEqual(p.scopes, [])
+  assert.deepEqual(p.events, [])
+})
+
+test('widget action and settle uncertain commits fault without publishing or undoing the prior action', async () => {
+  for (const settle of [false, true]) {
+    const p = await turnProbe()
+    const action = settle ? await p.actor.runWidgetAction([turnCall('startSettle', [number(0)])], () => {}) : null
+    const before = p.state.committedSnapshot()
+    p.reset()
+    const hold = p.storage.hold({ status: 'COMMIT_UNCERTAIN', code: 'STATE_COMMIT_UNCERTAIN', stage: 'after-write' })
+    const pending = settle ? p.actor.runSettleTurn(action.revision, 1000) :
+      p.actor.runWidgetAction([turnCall('quiet', [number(2)])], () => {})
+    const rejected = assert.rejects(pending, turnError('STATE_COMMIT_UNCERTAIN', settle ? 'state' : 'widgetAction'))
+    await turnBounded(hold.started.promise)
+    hold.gate.resolve()
+    await rejected
+    assert.equal(p.actor.phase(), 'FAULTED')
+    assert.deepEqual(p.state.committedSnapshot(), before)
+    assert.deepEqual(p.scopes, ['begin', 'discard'])
+    assert.equal(p.snapshots.length + p.deliveries.length + p.frames.length, 0)
+    assert.equal(p.errors.length, settle ? 0 : 1)
+    assert.deepEqual(p.host.pendingEffects, [])
+    assert.equal(p.host.effectsAllowed, false)
+    if (!settle) {
+      await assert.rejects(p.actor.runWidgetAction([turnCall('quiet', [number(1)])], () => assert.fail('faulted action validated')),
+        turnError('ACTOR_UNAVAILABLE', 'widgetAction'))
+    }
+  }
+})
+
+test('widget action commit refusal reports widgetAction and settle refusal retains the durable action', async () => {
+  const p = await turnProbe()
+  const failure = { status: 'FAILED', code: 'STATE_WRITE_FAILED', stage: 'write' }
+  const hold = p.storage.hold(failure)
+  const action = p.actor.runWidgetAction([turnCall('quiet', [number(2)])], () => {})
+  await turnBounded(hold.started.promise)
+  hold.gate.resolve()
+  await assert.rejects(action, turnError('STATE_WRITE_FAILED', 'widgetAction'))
+  assert.equal(p.errors[0].kind, 'widgetAction')
+  assert.equal(p.value().n, 1)
+  const started = await p.actor.runWidgetAction([turnCall('startSettle', [number(0)])], () => {})
+  const before = p.state.committedSnapshot()
+  p.reset()
+  const refused = p.storage.hold(failure)
+  const settling = p.actor.runSettleTurn(started.revision, 1000)
+  await turnBounded(refused.started.promise)
+  refused.gate.resolve()
+  await assert.rejects(settling, turnError('STATE_WRITE_FAILED', 'state'))
+  assert.deepEqual(p.state.committedSnapshot(), before)
+  assert.equal(p.value().n, 0)
+  assert.equal(p.snapshots.length + p.deliveries.length + p.errors.length, 0)
+  turnClean(p)
+})
 
 test('coordinator PREVIEW admits only init/carry and never publishes, persists or delivers effects', async () => {
   const p = await turnProbe({ mode: 'PREVIEW', initialize: false })

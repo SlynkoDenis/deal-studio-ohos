@@ -13,7 +13,7 @@
 import { resourceManager } from '@kit.LocalizationKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import { nativeLlama, NativeChatResult } from 'libllama.so'
+import nativeLlama, { NativeChatResult } from 'libllama.so'
 
 export class LlamaConfig {
   modelPath: string = ''

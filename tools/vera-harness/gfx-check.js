@@ -481,6 +481,7 @@ const gfxRetained = {
     'components/VeraPreview.ets': 'aa261fc71c4bf362006f4f86acf13a940da91bf78d9fe62bf6dc285a9e4690e8',
     'runtime/AppActor.ets': '493a11298735c81823d729a7791788274732ec53f97946f89746b7fe48ee8dc3',
     'runtime/InProcessHost.ets': 'ca74bd07a578fe62f05ae8a3c506a1b440a5dfb67205a547007c56d04242079f',
+    'runtime/WidgetActionValidation.ets': '58c4156f2c6f7b337baaab9d64423138f925977e0a8fce190cf95a990ebb0d46',
     'vera/agent/AgentAppContract.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'vera/GfxPaint.ets': 'f9c697b9f74b0e4feab21291138c372355f1586414194abcb11b6ca8387d63fc',
     'vera/VeraCompiler.ets': 'f38f16a67164204b49cf03b8116a30b3caaf2c8999c9ac3601df0e71b5225779',

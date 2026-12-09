@@ -1199,13 +1199,15 @@ async function bindingProtocolChecks() {
 }
 
 async function updaterChecks(version, saved) {
-  function fixture(count = 1, {formProcess = false} = {}) {
+  function fixture(count = 1, {formProcess = false, timers = globalThis} = {}) {
     const entries = Object.fromEntries(Array.from({length: count}, (_, i) => [String(101 + i), {projectId: 'target', dimension: 2}]))
-    const f = {entries, latest: {...version}, exists: true, registryChanged: () => {}, refreshing: async () => {},
+    const f = {entries, latest: {...version}, exists: true, projectIds: ['target'], registryChanged: () => {}, refreshing: async () => {},
       refreshes: 0, loads: 0, sent: [], cached: [], format: 'FORMAT2', revision: 1,
       hashes: 0, preparations: 0, builds: 0, buildDimensions: [], snapshot: undefined, now: 10000,
       clock: () => f.now, preparing: () => {}, building: () => {}, binding: () => {},
-      loadState: async () => saved, send: async () => {}, built: () => {}}
+      loadState: async () => saved, send: async () => {}, built: () => {},
+      cacheWrite: async () => 'WRITTEN', cachePurge: async () => {}, cacheSweep: async () => {},
+      cacheContext: async () => ({cacheDir: '/fixture/el1-cache'})}
     const cached = {
       runningIds: () => Object.keys(entries), liveIds: () => Object.keys(entries),
       formsFor: projectId => Object.keys(entries).filter(id => entries[id].projectId === projectId),
@@ -1240,7 +1242,7 @@ async function updaterChecks(version, saved) {
       './WidgetFrameDigest': {stateDigestOf(payload) { f.hashes++; return stateDigestOf(payload) }}
     }, modules)
     f.updater = load('FormUpdater', {
-      __sourceProbe: '\nexport function inspectCaches() { return {known: knownSources.size, prepared: preparedSources.size, stamps: residentSources.size, pending: pendingLivePrograms.size, publications: cardPublications.size, identities: activeIdentities.size, requests: activeRequests.size, heavy: Array.from(residentSources.values()).filter(p => p.prepared !== null || p.frames.size > 0).length, bytes: Array.from(residentSources.values()).reduce((sum, p) => sum + p.bytes, 0), byteLimit: INACTIVE_WIDGET_CACHE_BYTES, compact: Array.from(knownSources.values()).every(p => p.encoded === undefined) && Array.from(preparedSources.values()).every(p => p.source.encoded === undefined && p.program === undefined && p.prepared === undefined && p.frames === undefined) && Array.from(pendingLivePrograms.values()).every(p => p.vbc2 === undefined)} }',
+      __sourceProbe: '\nexport function inspectCaches() { return {retries: Array.from(unavailableRetries.entries()), retryProjects: Array.from(retryProjects), charged: chargedFrameMs, known: knownSources.size, prepared: preparedSources.size, stamps: residentSources.size, pending: pendingLivePrograms.size, publications: cardPublications.size, identities: activeIdentities.size, requests: activeRequests.size, heavy: Array.from(residentSources.values()).filter(p => p.prepared !== null || p.frames.size > 0).length, bytes: Array.from(residentSources.values()).reduce((sum, p) => sum + p.bytes, 0), byteLimit: INACTIVE_WIDGET_CACHE_BYTES, compact: Array.from(knownSources.values()).every(p => p.encoded === undefined) && Array.from(preparedSources.values()).every(p => p.source.encoded === undefined && p.program === undefined && p.prepared === undefined && p.frames === undefined) && Array.from(pendingLivePrograms.values()).every(p => p.vbc2 === undefined)} }',
       '../runtime/WidgetFrameBuilder': {...builder,
         prepareWidgetFrame(...args) {
           f.preparations++
@@ -1258,7 +1260,7 @@ async function updaterChecks(version, saved) {
       },
       './FormBindings': bindings,
       './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
-        getProject: id => id === 'target' && f.exists ? {id, createdAt: 1, name: 'Counter', icon: ''} : null,
+        getProject: id => f.projectIds.includes(id) && f.exists ? {id, createdAt: 1, name: 'Counter', icon: ''} : null,
         getLatestVersion: () => f.latest, runtimeFlags: () => store.runtimeFlags(),
         stateRoot: () => store.stateRoot()
       }},
@@ -1277,13 +1279,13 @@ async function updaterChecks(version, saved) {
       '../runtime/WidgetSnapshotStore': {WidgetSnapshotStore: class {
         async writeAfterDelivery(appId, frame, successfulDeliveries) {
           f.cached.push({appId, frame: structuredClone(frame), successfulDeliveries})
-          return 'WRITTEN'
+          return f.cacheWrite()
         }
-        purge() {}
-        sweep() {}
+        async purge(...args) { return f.cachePurge(...args) }
+        async sweep(...args) { return f.cacheSweep(...args) }
       }},
       '@kit.AbilityKit': {application: {
-        createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})
+        createModuleContext: async () => f.cacheContext()
       }, contextConstant: {AreaMode: {EL1: 0}}},
       './LiveFormService': {liveBinding(projectId, formId) {
         assert(formProcess, 'Main must use the actual prepareInitialLiveBinding')
@@ -1296,7 +1298,7 @@ async function updaterChecks(version, saved) {
         getPublishedRunningFormInfos: async () => Object.keys(entries).map(formId => ({formId, formName: 'live'})),
         async updateForm(id, data) { f.sent.push({id, data}); await f.send(id, data) }
       }}
-    }, modules)
+    }, modules, timers)
     if (!formProcess) f.updater.configureCardRefreshCommittedReader(() => f.snapshot)
     return f
   }
@@ -1306,6 +1308,480 @@ async function updaterChecks(version, saved) {
     version: {vmGeneration: format === 'LEGACY' ? 0 : 2, revision}, encoded,
     get digest() { assert.fail('Card refresh must not read the internal StateManager digest') }
   })
+  const actionFor = frame => ({widgetActionId: 'action-id', appId: 'target/' + version.id,
+    versionId: version.id, subtype: 2, formId: '101', actionId: '#touch', params: {value: 0},
+    sourceVersion: structuredClone(frame.sourceVersion)})
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  function timedFixture(count = 1) {
+    const timers = new Map()
+    let next = 0
+    const clock = {
+      setTimeout(fn, ms) { const id = next++; timers.set(id, {fn, ms}); return id },
+      clearTimeout(id) { timers.delete(id) },
+      setInterval, clearInterval}
+    const f = fixture(count, {timers: clock})
+    return Object.assign(f, {timers, fire(ms) {
+      for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn() }
+    }})
+  }
+  for (const method of ['refreshForms', 'refreshProjectCards']) {
+    const f = timedFixture(4)
+    f.snapshot = null
+    const refresh = () => method === 'refreshForms' ? f.updater.refreshForms() :
+      f.updater.refreshProjectCards('target', '', true)
+    await refresh()
+    assert.deepEqual(f.updater.inspectCaches().retries, [['target', 1]], 'one shared failure charges one project retry per batch')
+    const refreshes = f.refreshes
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.refreshes, refreshes, 'flush leaves unavailable retries behind the five-second timer')
+    for (let attempt = 2; attempt <= 4; attempt++) {
+      assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+      f.fire(5000)
+      await settle()
+      assert.deepEqual(f.updater.inspectCaches().retries, [['target', Math.min(attempt, 3)]])
+    }
+    assert.equal(f.refreshes, refreshes + 3, 'all three delayed retries run regardless of form count')
+    assert.equal(f.timers.size, 0, 'unavailable retries stop at the project limit')
+    f.snapshot = actorState('FORMAT2')
+    await f.updater.prepareInitialLiveBinding('target')
+    assert.deepEqual(f.updater.inspectCaches().retries, [], 'resident actor reads reset the retry allowance')
+    assert.equal(f.loads, 0)
+    f.snapshot = null
+    await refresh()
+    assert.deepEqual(f.updater.inspectCaches().retries, [['target', 1]])
+    f.snapshot = undefined
+    await f.updater.prepareInitialLiveBinding('target')
+    assert.deepEqual(f.updater.inspectCaches().retries, [], 'successful disk reads also reset retries')
+    assert.deepEqual(f.updater.inspectCaches().retryProjects, [], 'successful reads cancel obsolete delayed work')
+  }
+  {
+    const f = timedFixture()
+    f.snapshot = null
+    f.updater.scheduleCardRefresh('target')
+    f.updater.scheduleCardRefresh('target')
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.refreshes, 1, 'flush drains coalesced ordinary work but not the resulting delayed retry')
+    assert.deepEqual(f.updater.inspectCaches().retries, [['target', 1]])
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+  }
+  {
+    const f = timedFixture()
+    f.preparing = () => { f.now += 4 }
+    f.building = () => { f.now += 4 }
+    await f.updater.prepareInitialLiveBinding('target')
+    assert.equal(f.updater.inspectCaches().charged, 8, 'successive microtask drains retain their UI charge')
+    let completed = false
+    const pending = f.updater.prepareInitialLiveBinding('target').then(() => { completed = true })
+    await settle()
+    assert.equal(completed, false, 'a new drain yields after the cumulative eight-millisecond slice')
+    f.fire(0)
+    await pending
+    assert.equal(f.updater.inspectCaches().charged, 0, 'the event-loop yield resets the charge')
+  }
+  {
+    const f = timedFixture()
+    let release
+    f.send = () => new Promise(resolve => { release = resolve })
+    const pending = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    for (const budget of [NaN, Infinity, -Infinity, 1e12, 12]) {
+      let completed = false
+      const flush = f.updater.flushCardRefreshes(budget).then(() => { completed = true })
+      await settle()
+      assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [budget === 12 ? 12 : 3000])
+      f.fire(budget === 12 ? 12 : 3000)
+      await flush
+      assert.equal(completed, true, 'the timeout ends flush even if uptime has not advanced and send is hung')
+      assert.equal(f.timers.size, 0)
+    }
+    for (const budget of [0, -1]) {
+      await f.updater.flushCardRefreshes(budget)
+      assert.equal(f.timers.size, 0, 'nonpositive budgets do not wait')
+    }
+    release()
+    await pending
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.cached.length, 1, 'a flush timeout neither cancels nor loses the eventual successful delivery')
+  }
+  {
+    const f = fixture()
+    let release, completed = false
+    f.cacheSweep = () => new Promise(resolve => { release = resolve })
+    const sweep = f.updater.sweepWidgetSnapshots().then(() => { completed = true })
+    await settle()
+    assert.equal(completed, false, 'sweep returns the asynchronous cleanup promise')
+    release()
+    await sweep
+    let purged = false
+    f.cachePurge = (scope, exact) => {
+      assert.deepEqual([scope, exact], ['target/' + version.id, true])
+      return new Promise(resolve => { release = resolve })
+    }
+    f.updater.removeWidgetState('target', version.id)
+    const flush = f.updater.flushCardRefreshes().then(() => { purged = true })
+    await settle()
+    assert.equal(purged, false, 'flush waits for the asynchronous purge')
+    release()
+    await flush
+    for (const method of ['cachePurge', 'cacheSweep']) {
+      f[method] = async () => { throw Error('cleanup rejected') }
+      if (method === 'cachePurge') f.updater.removeWidgetState('target')
+      else await f.updater.sweepWidgetSnapshots()
+      await f.updater.flushCardRefreshes()
+    }
+  }
+  {
+    const f = fixture(), formId = '18446744073709551615'
+    const {cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES} = load('../widget/CardModel')
+    f.entries[formId] = f.entries['101']
+    delete f.entries['101']
+    f.built = frame => { frame.title += 'x'.repeat(8000 - CARD_DELIVERY_RESERVE_BYTES - cardFrameBytes(frame)) }
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 1, 'reserved boundary frame must reach updateForm')
+    const delivered = f.sent[0].data
+    assert.equal(delivered.formId, formId)
+    assert.equal(delivered.seq.length, 36)
+    assert.equal(delivered.widgetActionId.length, 36)
+    assert.equal(cardFrameBytes(f.cached[0].frame), 7872)
+    assert.equal(Buffer.byteLength(JSON.stringify(delivered), 'utf8'), 7984)
+    await f.updater.refreshForms()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 2)
+    assert.equal(f.builds, 1, 'resident frame reuses the same delivery reserve')
+    assert.notEqual(f.sent[1].data.seq, delivered.seq)
+    assert.notEqual(f.sent[1].data.widgetActionId, delivered.widgetActionId)
+    assert.equal(Buffer.byteLength(JSON.stringify(f.sent[1].data), 'utf8'), 7984)
+  }
+  {
+    const f = timedFixture(2), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    const hold = f.updater.holdSourceCard('101')
+    f.snapshot = actorState('FORMAT2', saved, 2)
+    f.updater.scheduleCardRefresh('target')
+    assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, hold, action), 'delivered')
+    hold.release()
+    f.fire(5000)
+    await settle()
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.map(item => item.id), ['101', '102'],
+      'the late five-second debounce cannot redraw the source version already answered')
+    await f.updater.refreshProjectCards('target', '', true)
+    assert.equal(f.sent.length, 2, 'ordinary successful deliveries are remembered independently for both forms')
+    const first = f.sent[0].data
+    f.snapshot = actorState('FORMAT2', saved, 3)
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.slice(-2).map(item => item.id), ['101', '102'])
+    assert.equal(f.sent[2].data.sourceVersion.revision, 3, 'identical payload with a new revision still delivers')
+    assert.notEqual(f.sent[2].data.seq, first.seq)
+    assert.notEqual(f.sent[2].data.widgetActionId, first.widgetActionId)
+    f.snapshot.version.vmGeneration++
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 6, 'generation is part of delivery identity even when revision and content match')
+    await f.updater.reconcileProject('target')
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 8, 'explicit reconciliation repairs possible Form-process overwrites')
+  }
+  {
+    const f = fixture()
+    let release
+    f.send = async () => { if (f.sent.length === 1) await new Promise(resolve => { release = resolve }) }
+    const first = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    const queued = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    release()
+    await Promise.all([first, queued])
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 1, 'a newer ordinary publication still observes the in-flight successful delivery')
+    assert.equal(f.cached.length, 1, 'skipping the queued redraw does not lose the successful cache advance')
+  }
+  for (const mutation of ['binding', 'dimension', 'removed']) {
+    const f = fixture()
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    if (mutation === 'binding') f.entries['101'].projectId = 'other'
+    if (mutation === 'dimension') f.entries['101'].dimension = 4
+    if (mutation === 'removed') delete f.entries['101']
+    f.registryChanged()
+    f.entries['101'] = {projectId: 'target', dimension: 2}
+    f.registryChanged()
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 2, mutation + ' invalidates delivery knowledge even when the previous target returns')
+  }
+  {
+    const f = timedFixture(2), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    const frame = await f.updater.prepareWidgetActionFrame(action)
+    assert.deepEqual(frame.sourceVersion, action.sourceVersion)
+    assert.equal(f.refreshes, 1)
+    assert.equal(f.preparations, 1)
+    assert.equal(f.builds, 1)
+    assert.equal(f.sent.length + f.cached.length, 0)
+    frame.sourceVersion.revision = 900
+    assert.equal((await f.updater.prepareWidgetActionFrame(action)).sourceVersion.revision, 1,
+      'action preparation cannot expose the resident frame for mutation')
+    assert.equal(f.updater.widgetActionTargetCurrent(action), true)
+    const hold = f.updater.holdSourceCard('101'), other = f.updater.holdSourceCard('101')
+    hold.release(); hold.release()
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.map(item => item.id), ['102'], 'one release cannot remove another source hold')
+    const cached = f.cached.length
+    assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, other, action), 'delivered')
+    assert.equal(f.sent.at(-1).id, '101')
+    const seq = f.sent.at(-1).data.seq
+    assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, other, action), 'delivered')
+    assert.notEqual(f.sent.at(-1).data.seq, seq)
+    assert.equal(f.cached.length, cached, 'touch never writes the delivery cache')
+    assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, other), 'failed',
+      'touch and committed require an explicit expected target')
+    f.snapshot = actorState('FORMAT2', saved, 2)
+    let release, completed = false
+    f.cacheWrite = () => new Promise(resolve => { release = resolve })
+    const committed = f.updater.respondToSourceCard('101', 'committed', () => true, other, action)
+      .then(result => { completed = true; return result })
+    await settle()
+    assert.equal(typeof release, 'function')
+    assert.equal(completed, false, 'committed waits for its own post-success cache attempt')
+    assert.equal(f.cached.at(-1).frame.sourceVersion.revision, 2)
+    release('FAILED')
+    assert.equal(await committed, 'delivered', 'cache failure does not undo successful delivery')
+    f.cacheWrite = async () => 'WRITTEN'
+    other.release()
+    const sent = f.sent.length
+    assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, other, action), 'superseded')
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, sent + 1, 'cache failure cannot erase successful source delivery knowledge')
+    assert.deepEqual(f.sent.slice(-2).map(item => item.id), ['101', '102'],
+      'ordinary refresh skips the source response version but delivers it to the other card')
+  }
+  {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    let release
+    f.send = async () => { if (f.sent.length === 1) await new Promise(resolve => { release = resolve }) }
+    const first = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    const queued = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    assert.equal(f.loads, 3, 'the ordinary queued job is already prepared')
+    const hold = f.updater.holdSourceCard('101')
+    const response = f.updater.respondToSourceCard('101', 'touch', () => true, hold, action)
+    await settle()
+    assert.equal(f.sent.length, 1, 'source responses share the existing per-form delivery tail')
+    hold.release()
+    release()
+    await Promise.all([first, queued])
+    assert.equal(await response, 'superseded')
+    assert.equal(f.sent.length, 1, 'taking and releasing a hold permanently fences prepared ordinary jobs')
+    assert.equal(f.cached.length, 0)
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+    f.snapshot = actorState('FORMAT2', saved, 2)
+    f.fire(5000)
+    await settle()
+    assert.equal(f.sent.length, 2, 'release compensates the fenced job without reviving it')
+    assert.equal(f.sent[1].data.sourceVersion.revision, 2)
+  }
+  for (const heldAtStart of [false, true]) {
+    const f = timedFixture(2)
+    let release
+    const hold = heldAtStart ? f.updater.holdSourceCard('101') : undefined
+    f.refreshing = () => new Promise(resolve => { release = resolve })
+    const pending = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    const activeHold = hold || f.updater.holdSourceCard('101')
+    activeHold.release()
+    release()
+    await pending
+    assert.deepEqual(f.sent.map(item => item.id), ['102'],
+      'a registry-delayed ordinary request cannot outlive a source hold')
+    f.refreshing = async () => {}
+    await f.updater.flushCardRefreshes()
+    assert.deepEqual(f.sent.map(item => item.id), ['102', '101'], 'flush drains the new catch-up, not the fenced request')
+  }
+  {
+    const f = timedFixture(2)
+    await f.updater.refreshProjectCards('target', '', true)
+    const first = f.updater.holdSourceCard('101'), last = f.updater.holdSourceCard('101')
+    f.snapshot = actorState('FORMAT2', saved, 2)
+    f.updater.scheduleCardRefresh('target')
+    f.fire(5000)
+    await settle()
+    assert.deepEqual(f.sent.slice(2).map(item => item.id), ['102'], 'debounce skips the held source card')
+    first.release(); first.release()
+    assert.equal(f.timers.size, 0, 'only the last hold release schedules compensation')
+    last.release()
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+    f.fire(5000)
+    await settle()
+    assert.deepEqual(f.sent.slice(2).map(item => item.id), ['102', '101'])
+    assert.equal(f.sent.at(-1).data.sourceVersion.revision, 2)
+    const unchanged = f.updater.holdSourceCard('101')
+    unchanged.release()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 4, 'catch-up does not redraw an already delivered version')
+    const generation = f.updater.holdSourceCard('101')
+    f.snapshot.version.vmGeneration++
+    generation.release()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 5, 'catch-up deduplicates the full version, not just revision')
+    assert.equal(f.sent.at(-1).data.sourceVersion.vmGeneration, f.snapshot.version.vmGeneration)
+    const digest = f.updater.holdSourceCard('101'), changed = JSON.parse(saved)
+    changed[2].find(field => field[0] === 'count')[1][1]++
+    f.snapshot.encoded = JSON.stringify(changed)
+    digest.release()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 6, 'same generation and revision with different content still catches up')
+    assert.notEqual(f.sent.at(-1).data.sourceVersion.stateDigest, f.sent.at(-2).data.sourceVersion.stateDigest)
+  }
+  for (const mutation of ['binding', 'removed']) {
+    const f = timedFixture(2)
+    const hold = f.updater.holdSourceCard('101')
+    hold.release()
+    f.refreshing = async () => {
+      if (mutation === 'binding') {
+        f.projectIds.push('other')
+        f.entries['101'] = {projectId: 'other', dimension: 4}
+      } else { delete f.entries['101'] }
+    }
+    f.fire(5000)
+    await settle()
+    assert.deepEqual(f.sent.map(item => [item.id, item.data.projectId, item.data.dimension]),
+      mutation === 'binding' ? [['101', 'other', 4]] : [], 'catch-up resolves the current target after registry refresh')
+  }
+  {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    const hold = f.updater.holdSourceCard('101')
+    let release
+    f.send = () => new Promise(resolve => { release = resolve })
+    const pending = f.updater.respondToSourceCard('101', 'committed', () => true, hold, action)
+    await settle()
+    const other = f.updater.holdSourceCard('101')
+    other.release()
+    release()
+    assert.equal(await pending, 'delivered', 'another hold cannot retire the matching owner response')
+    assert.equal(f.cached.length, 1)
+    hold.release()
+    f.fire(5000)
+    await settle()
+    assert.equal(f.sent.length, 1, 'successful source delivery needs no compensating send')
+  }
+  for (const mutation of ['binding', 'dimension', 'version', 'removed', 'non-live']) {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    if (mutation === 'binding') f.entries['101'].projectId = 'other'
+    if (mutation === 'dimension') f.entries['101'].dimension = 4
+    if (mutation === 'version') f.latest = {...version, id: version.id + '-next'}
+    if (mutation === 'removed') delete f.entries['101']
+    if (mutation === 'non-live') f.latest = {...version, vbc2: ''}
+    assert.equal(f.updater.widgetActionTargetCurrent(action), false)
+    assert.equal(await f.updater.prepareWidgetActionFrame(action), null)
+    assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, undefined, action),
+      mutation === 'removed' ? 'unbound' : 'superseded')
+    if (mutation === 'version' || mutation === 'dimension') {
+      assert.equal(await f.updater.respondToSourceCard('101', 'stale', () => true, undefined, action), 'delivered')
+      assert.equal(f.sent.at(-1).data.dimension, f.entries['101'].dimension)
+      assert.equal(f.sent.at(-1).data.versionId, f.latest.id, 'stale responds to current identity, not action identity')
+    }
+  }
+  for (const change of ['revision', 'digest', 'generation']) {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    const changed = JSON.parse(saved)
+    changed[2].find(field => field[0] === 'count')[1][1]++
+    f.snapshot = actorState('FORMAT2', change === 'digest' ? JSON.stringify(changed) : saved,
+      change === 'revision' ? 2 : 1)
+    const prepared = await f.updater.prepareWidgetActionFrame(action)
+    assert.equal(prepared.sourceVersion.vmGeneration, f.snapshot.version.vmGeneration,
+      'action preparation carries the current generation even when reusing identical content')
+    const result = await f.updater.respondToSourceCard('101', 'touch', () => true, undefined, action)
+    assert.equal(result, change === 'generation' ? 'delivered' : 'superseded',
+      'touch must preserve validated revision and digest but ignore generation-only changes')
+    assert.equal(f.sent.length, change === 'generation' ? 1 : 0)
+    assert.equal(f.cached.length, 0)
+    if (f.sent.length) assert.deepEqual(f.sent[0].data.sourceVersion, prepared.sourceVersion)
+  }
+  {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    let release
+    f.send = async () => { if (f.sent.length === 1) await new Promise(resolve => { release = resolve }) }
+    const pending = f.updater.respondToSourceCard('101', 'committed', () => true, undefined, action)
+    await settle()
+    const ordinary = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    release()
+    await ordinary
+    assert.equal(await pending, 'delivered', 'an ordinary refresh cannot supersede a response or its cache attempt')
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.cached.length, 1)
+  }
+  {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    let release
+    f.send = async () => { if (f.sent.length === 1) await new Promise(resolve => { release = resolve }) }
+    const first = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    const queued = f.updater.refreshProjectCards('target', '', true)
+    await settle()
+    const pending = f.updater.respondToSourceCard('101', 'touch', () => true, undefined, action)
+    await settle()
+    release()
+    await Promise.all([first, queued])
+    assert.equal(await pending, 'delivered')
+    assert.equal(f.sent.length, 2, 'only the in-flight ordinary delivery and touch may publish')
+    assert.equal(f.cached.length, 0, 'retired ordinary delivery and touch cannot cache')
+    assert.deepEqual(f.sent[1].data.sourceVersion, action.sourceVersion)
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 2, 'ordinary refresh skips the version delivered by touch after its hold releases')
+  }
+  for (const response of ['touch', 'committed', 'stale']) {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    await f.updater.refreshProjectCards('target', '', true)
+    await f.updater.flushCardRefreshes()
+    f.snapshot = null
+    assert.equal(await f.updater.respondToSourceCard('101', response, () => true, undefined, action), 'failed')
+    assert.equal(f.sent.length, 1, 'unavailable response preserves the previously delivered frame')
+    assert.equal(f.cached.length, 1)
+  }
+  for (const boundary of ['registry', 'read', 'send', 'cache-context']) {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    let alive = true, release
+    const held = () => new Promise(resolve => { release = resolve })
+    if (boundary === 'registry') f.refreshing = held
+    if (boundary === 'read') f.loadState = held
+    if (boundary === 'send') f.send = held
+    if (boundary === 'cache-context') f.cacheContext = held
+    const pending = f.updater.respondToSourceCard('101', 'committed', () => alive, undefined, action)
+    await settle()
+    assert.equal(typeof release, 'function', boundary + ' must interrupt an actual async operation')
+    alive = false
+    release(boundary === 'read' ? saved : {cacheDir: '/fixture/el1-cache'})
+    assert.equal(await pending, 'superseded')
+    assert.equal(f.sent.length, ['send', 'cache-context'].includes(boundary) ? 1 : 0)
+    assert.equal(f.cached.length, 0, 'dead response cannot start a cache write after ' + boundary)
+  }
+  {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    f.snapshot = null
+    await assert.rejects(f.updater.prepareWidgetActionFrame(action), /unavailable/)
+    assert.equal(await f.updater.respondToSourceCard('101', 'stale', () => true), 'failed')
+    f.snapshot = undefined
+    f.refreshing = async () => { throw Error('registry unavailable') }
+    await assert.rejects(f.updater.prepareWidgetActionFrame(action), /registry unavailable/)
+    assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, undefined, action), 'failed')
+    f.refreshing = async () => {}
+    f.send = async () => { throw Error('delivery refused') }
+    assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, undefined, action), 'failed')
+    assert.equal(f.cached.length, 0)
+    f.send = async () => {}
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+    f.fire(5000)
+    await settle()
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 2, 'a failed source response schedules the ordinary catch-up')
+  }
   for (const format of ['LEGACY', 'FORMAT2']) for (const source of ['disk', 'actor']) {
     for (const stage of ['prepare', 'build', 'binding', 'final']) {
       const f = fixture(4)
@@ -1635,7 +2111,7 @@ async function updaterChecks(version, saved) {
     await f.updater.flushCardRefreshes()
     assert.equal(f.preparations, preparations, 'non-live removal preserves current preparation')
     assert.equal(f.builds, builds, 'non-live removal preserves current dimension frames')
-    assert.equal(f.sent.length, sent + 1)
+    assert.equal(f.sent.length, sent, 'non-live removal preserves the successful delivery record')
     assert.equal(f.sent.at(-1).data.versionId, version.id)
     assert.deepEqual(f.entries, entries)
   }
@@ -1950,6 +2426,53 @@ async function updaterChecks(version, saved) {
 const project = store.createProject('Counter','🔢')
 const source = fs.readFileSync(path.join(__dirname,'examples/widget-counter.vera'),'utf8')
 ;(async () => {
+{
+  const widget = load('../widget/WidgetAction')
+  const {WidgetActionPort, parseWidgetAction} = load('../runtime/WidgetActionPort')
+  const caller = {uid: 20010001, pid: 321, tokenId: 456}
+  const sourceVersion = {vmGeneration: 1, revision: 2, versionId: 'v1', stamp: 'stamp', stateDigest: 'sha256:' + 'a'.repeat(64)}
+  const text = JSON.stringify(widget.widgetActionParameters('target', 'v1', 2, '101', 'action-id', sourceVersion, 'change', {value: 1}))
+  const events = []
+  let authorized = false, bound = 'other', reads = 0
+  const port = new WidgetActionPort({authorize: () => authorized,
+    async boundProject(formId) { assert.equal(formId, '101'); reads++; return bound },
+    enqueue(event) { events.push(event); return {outcome: 'enqueued', reason: ''} }})
+  assert.deepEqual(await port.receive('{', caller), {outcome: 'rejected', reason: 'UNAUTHORIZED'})
+  assert.equal(reads, 0, 'authorization precedes parsing and binding reads')
+  authorized = true
+  assert.deepEqual(await port.receive(text, caller), {outcome: 'rejected', reason: 'BINDING_MISMATCH'})
+  assert.deepEqual(events, [])
+  bound = 'target'
+  assert.deepEqual(await port.receive(text, caller), {outcome: 'enqueued', reason: ''})
+  assert.deepEqual(events, [{appId: 'target/v1', source: 'widget', action: parseWidgetAction(text)}])
+
+  let callback, disposed = false, received
+  const callee = {on(method, handler) { assert.equal(method, widget.WIDGET_ACTION_METHOD); callback = handler },
+    off(method) { assert.equal(method, widget.WIDGET_ACTION_METHOD); assert(disposed) }}
+  assert.equal(load('WidgetActionCall', {'@kit.IPCKit': {rpc: {}}}).registerWidgetActionCall(callee, context), null)
+  assert.equal(callback, undefined, 'disabled delivery registers nothing')
+  const identity = {...caller}
+  const adapter = load('WidgetActionCall', {
+    '../widget/WidgetAction': {...widget, WIDGET_ACTION_DELIVERY_ENABLED: true},
+    '@kit.IPCKit': {rpc: {IPCSkeleton: {getCallingUid: () => identity.uid,
+      getCallingPid: () => identity.pid, getCallingTokenId: () => identity.tokenId}}},
+    '../runtime/WidgetActionPort': {WidgetActionPort: class {
+      constructor(deps) { assert.equal(deps.authorize(caller), false); assert.equal(deps.enqueue, undefined) }
+      async receive(text, caller) { received = {text, caller} }
+      dispose() { disposed = true }
+    }}
+  }, new Map())
+  const cleanup = adapter.registerWidgetActionCall(callee, context)
+  const reply = callback({readString() { Object.assign(identity, {uid: 0, pid: 0, tokenId: 0}); return text }})
+  assert.deepEqual(received, {text, caller}, 'IPC identity is captured before parcel reading')
+  const replies = []
+  assert.equal(reply.marshalling({writeInt(value) { replies.push(value) }}), true)
+  assert.deepEqual(replies, [-1])
+  cleanup()
+  received = undefined
+  callback({readString() { assert.fail('stale callback must not read the parcel') }})
+  assert.equal(received, undefined)
+}
 const version = await store.createVersion(project.id,source,loadVera('VeraCompiler').compileVeraSource(source).vbc2,'Counter')
 bind('101',project.id); bind('102',project.id)
 assert.deepEqual(formBindings.formsFor(project.id), ['101','102'])

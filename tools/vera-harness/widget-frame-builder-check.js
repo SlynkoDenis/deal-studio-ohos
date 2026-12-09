@@ -484,7 +484,8 @@ if (process.argv[2] === '--host-child') {
     assert.deepEqual(card.compactFrame(render(basic)).actions, [])
   })
 
-  test('8000-byte UTF-8 limit counts compact metadata and actions, not JS character length', () => {
+  test('8000-byte UTF-8 limit reserves delivery IDs and counts compact metadata and actions', () => {
+    const frameLimit = 8000 - card.CARD_DELIVERY_RESERVE_BYTES
     const make = n => {
       const texts = Array(8).fill('ui.Text("body", "' + '\u754c'.repeat(256) + '")')
       for (let i = 0; i < 4; i++) texts.push('ui.Text("body", "' + 'x'.repeat(Math.max(0, Math.min(256, n - i * 256))) + '")')
@@ -506,16 +507,23 @@ if (process.argv[2] === '--host-child') {
     const atLimit = render(input)
     const compact = card.compactFrame(atLimit)
     assert.equal(card.cardFrameBytes(atLimit), Buffer.byteLength(JSON.stringify(compact), 'utf8'))
-    assert.equal(card.cardFrameBytes(atLimit), 8000, 'fixture must land exactly on byte boundary')
-    assert(JSON.stringify(compact).length < 8000)
+    assert.equal(card.cardFrameBytes(atLimit), 7872, 'fixture must land exactly on reserved byte boundary')
+    assert.equal(card.cardFrameBytes(atLimit), frameLimit)
+    assert(JSON.stringify(compact).length < frameLimit)
+    const { compactWidgetDelivery } = loadSource(path.join(sourceRoot, 'widget/WidgetAction.ets'))
+    const delivered = compactWidgetDelivery(atLimit, '18446744073709551615', crypto.randomUUID(), crypto.randomUUID())
+    assert.equal(Buffer.byteLength(JSON.stringify(delivered), 'utf8'), card.cardFrameBytes(atLimit) + 112)
+    assert(Buffer.byteLength(JSON.stringify(delivered), 'utf8') <= 8000)
+    assert.equal(atLimit.formId, '')
+    assert.equal(atLimit.seq, '')
     rejects(make(low + 1), 'CARD_LIMIT', /size budget/)
     rejects({ ...input, program: { ...input.program, title: input.program.title + 'x' } }, 'CARD_LIMIT', /size budget/)
     const withoutVersion = { ...compact }
     delete withoutVersion.sourceVersion
-    assert(Buffer.byteLength(JSON.stringify(withoutVersion), 'utf8') + 1 <= 8000, 'one-byte overflow would fit if metadata were excluded')
+    assert(Buffer.byteLength(JSON.stringify(withoutVersion), 'utf8') + 1 <= frameLimit, 'one-byte overflow would fit if metadata were excluded')
     assert.deepEqual(compact.actions, [{ kind: 'fixed', handler: 'change', value: 1 }])
     const withoutActions = { ...compact, actions: [] }
-    assert(Buffer.byteLength(JSON.stringify(withoutActions), 'utf8') + 1 <= 8000, 'one-byte overflow would fit if actions were excluded')
+    assert(Buffer.byteLength(JSON.stringify(withoutActions), 'utf8') + 1 <= frameLimit, 'one-byte overflow would fit if actions were excluded')
   })
 
   test('compact JSON retains readonly sourceVersion and typed actions without aliasing input metadata', () => {

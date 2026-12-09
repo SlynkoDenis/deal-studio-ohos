@@ -71,8 +71,44 @@ list.tap(listAfter,listAfter.token,'remove',33)
 assert.deepEqual(frame(list).nodes[0].children.map(row=>row.children[1].value),[11])
 const card = readText(path.join(__dirname, '../../entry/src/main/ets/widget/pages/LiveCard.ets'), 'utf8')
 const view = readText(path.join(__dirname, '../../entry/src/main/ets/widget/CardView.ets'), 'utf8')
-assert.match(card, /handler: action/, 'the card posts the handler a button or shape reports')
-assert.match(card, /handler: handler, x: x, y: y/, 'and the point a picture reports')
+assert.equal([...card.matchAll(/onTap: \(action: string, value: number\): void => \{\s*this\.post\(action, \{ value: value \}\)/g)].length,
+  2, 'cover and rest cards delegate the handler and value a button or shape reports')
+assert.equal([...card.matchAll(/onSwitch: \(handler: string, on: boolean\): void => \{\s*this\.post\(handler, \{ on: on \}\)/g)].length,
+  2, 'cover and rest cards delegate the handler and switch state')
+assert.equal([...card.matchAll(/onPoint: \(handler: string, x: number, y: number\): void => \{\s*this\.post\(handler, \{ x: x, y: y \}\)/g)].length,
+  2, 'cover and rest cards delegate the handler and point a picture reports')
+{
+  const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
+  const widget = loadVera('../widget/WidgetAction')
+  const { parseWidgetAction } = loadVera('../runtime/WidgetActionPort')
+  assert.equal(widget.WIDGET_ACTION_DELIVERY_ENABLED, false)
+  const method = card.slice(card.indexOf('  private post('), card.indexOf('  private openApp('))
+  const compiled = ts.transpileModule('class CardProbe {\n' + method + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }
+  }).outputText
+  const sourceVersion = { vmGeneration: 1, revision: 2, versionId: 'v1', stamp: 'stamp', stateDigest: 'sha256:' + 'a'.repeat(64) }
+  const metadata = { projectId: 'p1', versionId: 'v1', dimension: 2, formId: '101', widgetActionId: 'action-id',
+    sourceVersion, token: 'token', seq: 'seq' }
+  for (const enabled of [false, true]) {
+    const posts = []
+    const CardProbe = new Function('WIDGET_ACTION_DELIVERY_ENABLED', 'widgetActionParameters', 'postCardAction',
+      compiled + '\nreturn CardProbe;')(enabled, widget.widgetActionParameters, (_owner, post) => posts.push(post))
+    const probe = Object.assign(new CardProbe(), metadata)
+    probe.post('change', { value: 1 })
+    if (!enabled) {
+      assert.deepEqual(posts, [{ action: 'message', params: { token: 'token', seq: 'seq', handler: 'change', value: 1 } }])
+    } else {
+      assert.deepEqual(posts[0], { action: 'call', abilityName: 'EntryAbility', moduleName: 'entry',
+        params: { method: widget.WIDGET_ACTION_METHOD, widgetActionId: 'action-id', appId: 'p1/v1', versionId: 'v1',
+          subtype: 2, formId: '101', handler: 'change', sourceVersion, value: 1 } })
+      assert.deepEqual(parseWidgetAction(JSON.stringify(posts[0].params)), { widgetActionId: 'action-id', appId: 'p1/v1',
+        versionId: 'v1', subtype: 2, formId: '101', actionId: 'change', params: { value: 1 }, sourceVersion })
+      probe.widgetActionId = ''
+      probe.post('change', { value: 1 })
+      assert.equal(posts.length, 1, 'missing delivery metadata must not fall back to a legacy message')
+    }
+  }
+}
 assert.match(card, /frameKey: this.token \+ this.seq/, 'the nodes are made again for every frame: the token and seq are in their key')
 assert.match(view, /node.key \+ this.frameKey/)
 {
@@ -126,6 +162,49 @@ assert.match(view, /node.key \+ this.frameKey/)
     }
     assert.deepEqual(scales, Array(6).fill(density), 'plain, interactive and drift picture paths use the form density conversion')
   }
+}
+{
+  const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
+  const model = loadSource(path.join(sourceRoot, 'widget/CardModel.ets'))
+  const { gfxFit, gfxToSurface } = loadVera('GfxPaint')
+  const start = view.indexOf('  private pictureW(')
+  const at = view.indexOf('  private pictureAt(', start)
+  const end = view.indexOf('\n  }', at) + '\n  }'.length
+  const covering = view.match(/  private covering\([^\n]+/)
+  const touchedStart = view.indexOf('  private touched(')
+  const touchedEnd = view.indexOf('  private playing(', touchedStart)
+  assert(start >= 0 && at > start && end > at && covering && touchedEnd > touchedStart)
+  const compiled = ts.transpileModule('class SurfaceProbe {\n' +
+    'touches = Array(CARD_MAX_MOTIONS).fill(0)\n' + covering[0] + '\n' + view.slice(start, end) + '\n' +
+    view.slice(touchedStart, touchedEnd) + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
+  })
+  assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [])
+  const dependencies = { ...model, PICTURE_WIDTH: model.cardSize(2).pictureMax, gfxFit, gfxToSurface, SLOTS: model.CARD_MAX_MOTIONS }
+  const SurfaceProbe = new Function(...Object.keys(dependencies), compiled.outputText + '\nreturn SurfaceProbe;')(...Object.values(dependencies))
+  const callbacks = [...view.matchAll(/\.onClick\(\(event: ClickEvent\) => \{([\s\S]*?)\n\s*\}\)/g)]
+  assert.equal(callbacks.length, 1, 'the interactive surface has one actual click callback')
+  const click = new Function('node', 'event', callbacks[0][1])
+  const probe = new SurfaceProbe()
+  Object.assign(probe, { dimension: 2, fill: false })
+  const node = Object.assign(new model.CardNode(), { kind: 'surface', pointer: 'touch', w: 100, h: 200, size: 132, slot: 1, links: [0, 1] })
+  const calls = []
+  probe.onPoint = (...args) => calls.push(args)
+  for (const event of [{ x: 0, y: 70 }, { x: -1, y: 70 }, { x: NaN, y: 70 }]) click.call(probe, node, event)
+  assert.deepEqual(calls, [], 'margin, outside and nonfinite clicks are not posted')
+  assert(probe.touches.every(value => value === 0), 'refused clicks do not play Motion')
+  assert.deepEqual(probe.pictureAt(node, { x: 66, y: probe.pictureH(node) / 2 }), [50, 100])
+  Object.assign(node, { w: 100, h: 100, style: 'cover clear' })
+  Object.assign(probe, { dimension: 3, fill: true })
+  const coverEdge = probe.pictureAt(node, { x: 0, y: 0 })
+  assert.equal(coverEdge[0], 0)
+  assert(Math.abs(coverEdge[1] - 88 / 3.24) < 1e-12, 'cover coordinates reflect visible cropping')
+  probe.pictureW = () => 10
+  probe.pictureH = () => 10
+  Object.assign(node, { w: 1, h: 6, style: 'default' })
+  const fit = gfxFit(10, 10, node.w, node.h)
+  click.call(probe, node, { x: fit.offsetX + node.w * fit.scale, y: fit.offsetY + node.h * fit.scale })
+  assert.deepEqual(calls, [['touch', 1, 6]], 'the callback clamps roundoff at accepted edges')
 }
 // The token does not grow with the app's data: a log of 400 entries still fits the card, and a different log is a different token.
 {

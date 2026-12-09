@@ -1,106 +1,24 @@
 import { VirtualMachine, deserializeVbc2, encodeRuntimeValue, decodeRuntimeValue, RuntimeValue,
   VeraNumberValue, VeraStringValue, VeraBooleanValue } from './VeraInterpreter'
-import { UiHostEnvironment, VeraUiNode, decodeVeraUi } from './VeraUi'
+import { UiHostEnvironment } from './VeraUi'
+import { WidgetSettle } from '../runtime/WidgetSettle'
 import { SOURCE_TARGET } from './VeraSource'
 import { pointerValue } from './VeraGfx'
 import type { ProjectRuntimeFlags } from './ProjectStore'
 import { CardNode, LiveFrame, compactFrame, CARD_DIMENSIONS, TOUCH_ACTION } from '../widget/CardModel'
 import { LIVE_MAX_STEPS, LIVE_MAX_JSON, projectWidgetFrame } from '../runtime/WidgetFrameBuilder'
+export { SETTLE_STEP_MS, SETTLE_MAX_STEPS, SETTLE_CALM_STEPS, SETTLE_CLOCK_CALM_STEPS,
+  SETTLE_CLOCK_EARLY_STEPS, SETTLE_REASK_STEPS, SETTLE_MAX_WORK, SETTLE_MIN_TICK_MS } from '../runtime/WidgetSettle'
 export { CardNode, LiveFrame, compactFrame, compactNode, normalizeNodes, CardSize, cardSize, CARD_DIMENSIONS, TOUCH_ACTION } from '../widget/CardModel'
 export { LIVE_MAX_DEPTH, LIVE_MAX_TEXT, LIVE_MAX_COMMANDS, CARD_MOTIONS, LIVE_MAX_MOTIONS, LIVE_MAX_SURFACES,
   LIVE_MAX_PARTS, LIVE_MAX_DRIFTS, LIVE_MAX_SHAPES, LIVE_MAX_DRAWN, LIVE_MAX_TIMERS, LIVE_ROW_GAP,
   PICTURE_SIDE_MIN, LIVE_MAX_STEPS, LIVE_MAX_JSON, coverError, widgetHeight, pictureRoom } from '../runtime/WidgetFrameBuilder'
-
-/** After a tap the app's frame handlers run in steps of this many ms (a card has no frames of its own)... */
-export const SETTLE_STEP_MS: number = 33
-/**
- * ...for at most this many steps (20 s: a wheel takes 4 or 5, a 10 s countdown and the launch after it 14), and the state they reach is kept only
- * once this many steps in a row change nothing.
- */
-export const SETTLE_MAX_STEPS: number = 600
-export const SETTLE_CALM_STEPS: number = 3
-/**
- * A state whose only changing fields are clocks (each step adds the same to them: an animation's time, for the twinkle of stars or a flame)
- * for this many steps (1 s) by the end of the budget is at rest: the clock never stops, what it animates has.
- */
-export const SETTLE_CLOCK_CALM_STEPS: number = 30
-/**
- * ...and from this step on (10 s) such a state is taken at once rather than at the end of the budget: a motion at a steady speed (a rocket
- * rising) looks like a clock too, and most are over by then. On the phone it halved what a tap on a never-resting scene cost (365 ms).
- */
-export const SETTLE_CLOCK_EARLY_STEPS: number = 300
-/** How often, in steps, the view is asked again what runs (a tap may have started a ticker that the next tick stops). */
-export const SETTLE_REASK_STEPS: number = 5
-/**
- * The most work settling may do, whatever the steps: a tap runs in the form extension, which the system stops when it is busy for long.
- * Counted, not timed, so a tap comes to rest or not the same on every device and at any load: the check in a TaskPool worker, the
- * card in the form extension and the preview in the app agree (a wall-clock limit let a busy form extension leave a wheel spinning
- * that the check had seen land). The work is the VM steps the handlers and the views run plus the characters of the state encoded
- * each step (encoding was most of a step's cost on the phone: SETTLE_MAX_STEPS). A state not at rest by then is left as the tap left it.
- * About 2 s on the phone at worst. Measured there (2026-11-12): a frame handler heavy on VM steps did 1000000 of this work in 309 ms on
- * the card (form extension) and 291 ms in the app's TaskPool worker; a state of 5500 characters, where encoding is most of the work, did
- * it in 22 ms, and a light wheel that never stops (600 steps, 110000) in 29 ms. A wheel that lands is about 5000.
- */
-export const SETTLE_MAX_WORK: number = 6000000
-/** A ticker runs at most this often, in ms, as the app runs it (VeraPreview.startTimer): an interval of 1 is not a thousand ticks a second. */
-export const SETTLE_MIN_TICK_MS: number = 16
 
 /** A live source call widgetRefresh made, for the card to make: its parameters and the handler its answer goes to. */
 export class SourceRequest {
   params: Map<string, string>
   handler: string
   constructor(params: Map<string, string>, handler: string) { this.params = params; this.handler = handler }
-}
-
-/** A handler that moves a state on with the time: a ui.Surface frame function (interval 0, every step) or a running ui.Ticker's. */
-class ClockDriver {
-  handler: string
-  interval: number
-  constructor(handler: string, interval: number) { this.handler = handler; this.interval = interval }
-}
-
-/**
- * The fields of a state from one step to the next: see() says whether nothing but clocks changed -- numbers that grew by the same amount as
- * at the step before -- while everything else stayed as it was.
- */
-class StateClocks {
-  private values: Map<string, string> = new Map<string, string>()
-  private numbers: Map<string, number> = new Map<string, number>()
-  private steps: Map<string, number> = new Map<string, number>()
-
-  /** `encoded` is the state as encodeRuntimeValue wrote it. */
-  see(encoded: Object): boolean {
-    let fields = Array.isArray(encoded) && (encoded as Object[]).length > 2 && Array.isArray((encoded as Object[])[2]) ? (encoded as Object[])[2] as Object[] : []
-    let onlyClocks = this.values.size > 0 || this.numbers.size > 0
-    for (let entry of fields) {
-      if (!Array.isArray(entry) || (entry as Object[]).length < 2) { continue }
-      let name = String((entry as Object[])[0])
-      let value = (entry as Object[])[1]
-      let isNumber = Array.isArray(value) && (value as Object[])[0] === 'n' && typeof (value as Object[])[1] === 'number'
-      // A number is compared as a number; anything else as its text, written only for what is not a number.
-      let text = isNumber ? '' : JSON.stringify(value)
-      if (isNumber) {
-        let now = (value as Object[])[1] as number
-        let before = this.numbers.get(name)
-        let step = before !== undefined ? now - before : 0
-        let stepBefore = this.steps.get(name)
-        let clock = step !== 0 && stepBefore !== undefined && Math.abs(step - stepBefore) <= 1e-6 * Math.max(1, Math.abs(step))
-        if (step !== 0 && !clock) { onlyClocks = false }
-        this.numbers.set(name, now)
-        this.steps.set(name, step)
-      } else {
-        if (this.values.has(name) && this.values.get(name) !== text) { onlyClocks = false }
-        this.values.set(name, text)
-      }
-    }
-    return onlyClocks
-  }
-}
-
-function slowest(drivers: ClockDriver[]): number {
-  let most = 0
-  for (let driver of drivers) { most = Math.max(most, driver.interval) }
-  return most
 }
 
 export class WidgetSession {
@@ -115,9 +33,6 @@ export class WidgetSession {
   private hasSize: boolean = false
   /** Whether what the last tap started came to rest on the card (settle); true when there was nothing to run. */
   lastTapRested: boolean = true
-  /** What the settle under way has done so far (SETTLE_MAX_WORK). */
-  private work: number = 0
-
   private readOnly: boolean = false
 
   constructor(vbc2: string, versionId: string, saved: string, readOnlyFlags: ProjectRuntimeFlags | null = null) {
@@ -164,103 +79,30 @@ export class WidgetSession {
     this.lastTapRested = rested
   }
 
-  /**
-   * What moves the app's state on with the time, as its view now asks: the ui.Surface frame functions (about 60 a second) and the ui.Ticker
-   * handlers that are running, with their intervals. Asked again as the state goes on, since a tap often starts a ticker (a countdown).
-   */
-  private clockDrivers(state: RuntimeValue): ClockDriver[] {
-    let drivers: ClockDriver[] = []
-    let view: RuntimeValue
-    try {
-      view = this.vm.execute('view', [state])
-    } catch (e) {
-      this.work += this.vm.stepsExecuted()
-      return []
-    }
-    this.work += this.vm.stepsExecuted()
-    try {
-      let walk = (nodes: VeraUiNode[]): void => {
-        for (let node of nodes) {
-          if (node.kind === 'surface' && node.action.length > 0) { drivers.push(new ClockDriver(node.action, 0)) }
-          if (node.kind === 'ticker' && node.checked && node.action.length > 0 && node.minimum > 0) {
-            drivers.push(new ClockDriver(node.action, Math.max(SETTLE_MIN_TICK_MS, node.minimum)))
-          }
-          walk(node.children)
-        }
-      }
-      walk(decodeVeraUi(view))
-    } catch (e) {
-      return []
-    }
-    return drivers
-  }
-
-  /**
-   * What a tap started, finished: a card has no frames or tickers, so a wheel set spinning by a tap would spin for ever and its Spin button
-   * stay off, and a countdown started by a tap would never reach its launch (found on the phone). The app's frame handlers and running tickers
-   * run on the state in SETTLE_STEP_MS steps of its clock, as the app would run them (a ticker of 200 ms every sixth step or so), and the state
-   * they reach is kept once it stops changing. What they ask of the phone (a tick's vibration, a sound) is dropped, as the card can do none of
-   * it, and never answered. A state that does not come to rest within SETTLE_MAX_STEPS -- a game that plays on, a clock that counts -- is left
-   * as the tap left it, so the card never plays a game on for the person; so is one whose step traps, and one not at rest after SETTLE_MAX_WORK.
-   */
   private settle(): void {
-    let started = Date.now()
-    this.work = 0
-    let current = this.state
-    let drivers = this.clockDrivers(current)
-    this.lastTapRested = true
-    if (drivers.length === 0) { return }
-    let owed = new Map<string, number>()
-    let last = JSON.stringify(encodeRuntimeValue(current))
-    let calm = 0
-    let clocks = new StateClocks()
-    clocks.see(encodeRuntimeValue(current) as Object)
-    let clockCalm = 0
-    let step = 0
-    let rested = false
+    let settle = new WidgetSettle({
+      execute: (entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args),
+      view: (state: RuntimeValue): RuntimeValue => this.vm.execute('view', [state]),
+      encode: (state: RuntimeValue): Object => encodeRuntimeValue(state) as Object,
+      decode: (encoded: Object): RuntimeValue => decodeRuntimeValue(encoded),
+      steps: (): number => this.vm.stepsExecuted(),
+      clearEffects: (): void => { this.host.pendingEffects = [] },
+      now: (): number => Date.now(),
+      tolerateViewFailure: true
+    })
     this.host.effectsAllowed = true
     try {
-      for (; step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK; step++) {
-        // What runs may change with the state: a ticker started or stopped. Asked again every few steps, not every one (a view is not free).
-        if (step > 0 && step % SETTLE_REASK_STEPS === 0) { drivers = this.clockDrivers(current) }
-        for (let driver of drivers) {
-          this.host.pendingEffects = []
-          if (driver.interval === 0) {
-            current = this.vm.execute(driver.handler, [current, new VeraNumberValue(SETTLE_STEP_MS)])
-            this.work += this.vm.stepsExecuted()
-            continue
-          }
-          let due = (owed.has(driver.handler) ? owed.get(driver.handler)! : 0) + SETTLE_STEP_MS
-          while (due >= driver.interval) {
-            current = this.vm.execute(driver.handler, [current, new VeraNumberValue(driver.interval)])
-            this.work += this.vm.stepsExecuted()
-            due -= driver.interval
-          }
-          owed.set(driver.handler, due)
-        }
-        // One encoding a step serves both: the state as a whole, and its fields one by one (encoding is most of a step's cost).
-        let tree = encodeRuntimeValue(current) as Object
-        let encoded = JSON.stringify(tree)
-        this.work += encoded.length
-        calm = encoded === last ? calm + 1 : 0
-        last = encoded
-        clockCalm = clocks.see(tree) ? clockCalm + 1 : 0
-        // A ticker slower than the calm window would look like rest between its ticks: wait out the slowest one too.
-        rested = calm >= Math.max(SETTLE_CALM_STEPS, Math.ceil(slowest(drivers) / SETTLE_STEP_MS) + 1) ||
-          (step + 1 >= SETTLE_CLOCK_EARLY_STEPS && clockCalm >= SETTLE_CLOCK_CALM_STEPS)
+      let result = settle.run(this.state)
+      this.state = result.state
+      this.lastTapRested = result.outcome !== 'left'
+      if (result.outcome !== 'none') {
+        console.info('VERA-WIDGET settle ' + (this.lastTapRested ? 'rested' : 'left as tapped') +
+          ' steps=' + result.steps.toString() + ' work=' + result.work.toString() + ' ms=' + result.durationMs.toString())
       }
-      // Only its clocks still going, everything they animate still for a second: what the tap started is over.
-      if (!rested && clockCalm >= SETTLE_CLOCK_CALM_STEPS) { rested = true }
-      if (rested) { this.state = current }
-      this.lastTapRested = rested
-    } catch (e) {
-      this.lastTapRested = false
-      // A step that traps does not count: the state stays as the tap left it.
     } finally {
       this.host.effectsAllowed = false
       this.host.pendingEffects = []
     }
-    console.info('VERA-WIDGET settle ' + (rested ? 'rested' : 'left as tapped') + ' steps=' + step.toString() + ' work=' + this.work.toString() + ' ms=' + (Date.now() - started).toString())
   }
 
   frame(projectId: string, title: string, icon: string, dimension: number = 2): LiveFrame {
