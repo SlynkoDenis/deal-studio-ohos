@@ -1,4 +1,4 @@
-import { SECTION_CONTRACT, phoneRule, foundTargets } from '../SectionRules'
+import { SECTION_CONTRACT, phoneRule, foundTargets, calledTargets } from '../SectionRules'
 import { ASK_RULE } from '../../../../VeraAsk'
 import { isScene } from '../../../../VeraCompose'
 import { SCENE_GUIDE } from '../../../../agent/AgentScene'
@@ -20,7 +20,7 @@ export class CompactSectionRewritePipeline implements SectionRewritePipeline {
     let scene = section.needs.some((need: string): boolean => isScene(need))
     let system = compact ? COMPACT_SECTION_RULES + '\nUI signatures:\n' + compactCatalogue() :
       section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
-      phoneRule(phone) + ASK_RULE + (scene ? SCENE_GUIDE : '')
+      phoneRule(phone, calledTargets(section.previous).length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
     let user = 'Request: ' + section.prompt + '\n\nThe section must do:\n- ' + section.needs.join('\n- ') +
       (section.inputs.length > 0 ? '\n\nThe person sets these on the screen and nothing else uses them yet; the section uses them:\n- ' +
         section.inputs.join('\n- ') : '') +

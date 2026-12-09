@@ -1,15 +1,8 @@
 import { ASK_TARGET } from '../../../VeraAsk'
+import { SECTION_FORMAT, SECTION_NAMES_RULE, PASSTHROUGH_RULE } from '../../../agent/SectionFormat'
 
-export const SECTION_CONTRACT: string = '\n\nNow you do not write a whole program. You add ONE section to a VERA-L program that already exists, ' +
-  'and you write only that section, in exactly this form and nothing else:\n' +
-  '<classes>\nany @jsonable record classes the section needs, or nothing\n</classes>\n' +
-  '<fields>\none state field per line, as  name: type = initial value  (or nothing)\n</fields>\n' +
-  '<functions>\nthe handlers and helper functions the section needs\n</functions>\n' +
-  '<view>\nstatements that build the section and add it with sections.push(ui.Section(...));\n</view>\n' +
-  'Rules for the section:\n' +
-  '- Begin the name of every class, field and function with c_ (classes with C_), so nothing clashes with the program.\n' +
-  '- A handler returns only the fields it changes, followed by __PASSTHROUGH__ just before the closing brace, which stands ' +
-  'for every other field of the state kept as it is: return {c_count: state.c_count + 1__PASSTHROUGH__};\n' +
+export const SECTION_CONTRACT: string = '\n\n' + SECTION_FORMAT +
+  'Rules for the section:\n' + SECTION_NAMES_RULE + PASSTHROUGH_RULE +
   '- The view statements run inside view(state): they may read any state field, but the local variables of the program\'s ' +
   'other sections are not visible there.\n' +
   '- Do not repeat, change or restyle anything the program already has. Do what the section must do, completely.\n' +
@@ -41,9 +34,12 @@ const DECLINE_RULE: string = '- When some of the needs cannot be done but others
   'asked for, a list is a "card", a field the person fills in is a setting. <cannot need> is only for what the person does not get ' +
   'at all on this screen, never for how it looks.\n'
 
-/** The rule for phone calls: none, or only the targets the phone's lookups found. */
-export function phoneRule(phone: string): string {
-  if (phone.length === 0) {
+/**
+ * The rule for phone calls: none, or only the targets the phone's lookups found and, when a section is changed, those it
+ * already calls (`keeps`).
+ */
+export function phoneRule(phone: string, keeps: boolean = false): string {
+  if (phone.length === 0 && !keeps) {
     return DECLINE_RULE + '- The section never calls sdk.call, except "' + ASK_TARGET + '" as said below: what the phone does is not its job.\n' +
       '- Words written from what the person entered (suggestions, recipes, ideas) are never declined: "' + ASK_TARGET + '" writes them.\n' +
       '- If the section cannot really do it with this language and these components -- it needs a live feed from somewhere ' +
@@ -53,7 +49,8 @@ export function phoneRule(phone: string): string {
       'captured photo as a file URI. Do not use sdk.call camera targets for a screen that should keep the preview inside itself.\n'
   }
   return DECLINE_RULE + '- What the phone or another app must do, the section does with sdk.call from a handler, calling ONLY targets from ' +
-    '"Phone functions found" in the request (and "' + ASK_TARGET + '", as said below), copied exactly, with the parameters they show, values from the screen\'s state. ' +
+    '"Phone functions found" in the request' + (keeps ? ' or already called by the section as it is now' : '') +
+    ' (and "' + ASK_TARGET + '", as said below), copied exactly, with the parameters they show, values from the screen\'s state. ' +
     'Its answer handler shows what came back: an answer starting with "declined" or "error" is a failure, anything else succeeded.\n' +
     '- A function that opens another app with the action ready for the person to confirm (a message filled in, a contact ' +
     'form, a route) does the job: use it, and say on the screen that the person confirms it there.\n' +
@@ -68,7 +65,22 @@ export function phoneRule(phone: string): string {
     '- If none of the phone functions found does what is needed, or it needs something the phone cannot give a program ' +
     '(a live feed from somewhere the phone cannot reach, the person\'s location), decline that need as above, beside the rest; a bare <cannot>' + CANNOT_FORM +
     '</cannot> only when none of the needs can be done. Never fake it, never pretend a call happened, ' +
-    'never call a target that is not listed.\n'
+    'never call a target that is not listed' + (keeps ? ' or already called' : '') + '.\n'
+}
+
+/**
+ * The targets a section's own code calls, ASK_TARGET aside: a section being changed was written with them found, and keeps
+ * them whatever its change is looked up as (AgentSectionEdit.ets looks up the change alone).
+ */
+export function calledTargets(code: string): string[] {
+  let out: string[] = []
+  let literal = new RegExp('sdk\\.call\\(\\s*"([^"]+)"', 'g')
+  let m: RegExpExecArray | null = literal.exec(code)
+  while (m !== null) {
+    if (m[1] !== ASK_TARGET && out.indexOf(m[1]) < 0) { out.push(m[1]) }
+    m = literal.exec(code)
+  }
+  return out
 }
 
 /** The targets the phone's lookups found, as the "call" or "target" of each result. */

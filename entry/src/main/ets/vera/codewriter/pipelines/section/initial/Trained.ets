@@ -1,4 +1,4 @@
-import { SECTION_CONTRACT, phoneRule, foundTargets } from '../SectionRules'
+import { SECTION_CONTRACT, phoneRule, foundTargets, calledTargets } from '../SectionRules'
 import { ASK_RULE } from '../../../../VeraAsk'
 import { isScene } from '../../../../VeraCompose'
 import { SCENE_GUIDE } from '../../../../agent/AgentScene'
@@ -14,10 +14,12 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
   private requestsV2: boolean
   private adapters: string[]
   private unwrapSource: boolean
-  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false) {
+  private formOnly: boolean
+  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false, formOnly: boolean = false) {
     this.requestsV2 = requestsV2
     this.adapters = adapters
     this.unwrapSource = unwrapSource
+    this.formOnly = formOnly
   }
   async handle(request: SectionInitialRequest, inference: InferenceServer,
       cancellation?: OperationCancellation): Promise<SectionInitialResponse> {
@@ -26,7 +28,7 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
     let phone = foundTargets(section.phone).length > 0 ? section.phone : ''
     let scene = section.needs.some((need: string): boolean => isScene(need))
     let system = section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
-      phoneRule(phone) + ASK_RULE + (scene ? SCENE_GUIDE : '')
+      phoneRule(phone, calledTargets(section.previous).length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
     let user = 'Request: ' + section.prompt + '\n\nThe section must do:\n- ' + section.needs.join('\n- ') +
       (section.inputs.length > 0 ? '\n\nThe person sets these on the screen and nothing else uses them yet; the section uses them:\n- ' +
         section.inputs.join('\n- ') : '') +
@@ -47,7 +49,7 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
     let options = new InferenceOptions(request.maxOutputTokens, request.thinking)
     options.observation.label = request.thinking ? 'A section of its own, thinking' : 'A section of its own'
     let language = request.section.language
-    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [])
+    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [], this.formOnly)
     if (this.requestsV2) { prefix.messages = withSignatures(prefix.messages) }
     options.thinking = false
     let adapter = request.section.previous.length > 0 ? 'refine' : 'first'

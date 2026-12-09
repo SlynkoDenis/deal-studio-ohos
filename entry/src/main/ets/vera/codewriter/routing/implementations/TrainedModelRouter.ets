@@ -14,17 +14,19 @@ import { TrainedConversationTurnPipeline } from '../../pipelines/conversation/tu
 import { TrainedProgramInitialPipeline } from '../../pipelines/program/initial/Trained'
 import { TrainedProgramEditPipeline } from '../../pipelines/program/edit/Trained'
 import { TrainedProgramRepairPipeline } from '../../pipelines/program/repair/Trained'
-export function trainedModelPipelines(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false): CodeRequestPipelines {
+/** `formOnly`: the section, app and widget writers send the answer's form alone (LocalPrompt.localForm), for a model trained so. */
+export function trainedModelPipelines(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false,
+    formOnly: boolean = false): CodeRequestPipelines {
   let pipelines = new CodeRequestPipelines()
-  pipelines.sectionInitial = new TrainedSectionInitialPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.sectionEdit = new TrainedSectionEditPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.sectionRewrite = new TrainedSectionRewritePipeline(requestsV2, adapters, unwrapSource)
+  pipelines.sectionInitial = new TrainedSectionInitialPipeline(requestsV2, adapters, unwrapSource, formOnly)
+  pipelines.sectionEdit = new TrainedSectionEditPipeline(requestsV2, adapters, unwrapSource, formOnly)
+  pipelines.sectionRewrite = new TrainedSectionRewritePipeline(requestsV2, adapters, unwrapSource, formOnly)
   pipelines.functionBodies = new TrainedFunctionBodiesPipeline(requestsV2, adapters, unwrapSource)
   pipelines.functionBodiesRepair = new TrainedFunctionBodiesRepairPipeline(requestsV2, adapters, unwrapSource)
   pipelines.surface = new TrainedSurfacePipeline(requestsV2, adapters, unwrapSource)
   pipelines.programRewrite = new TrainedProgramRewritePipeline(requestsV2, adapters, unwrapSource)
-  pipelines.widgetInitial = new TrainedWidgetInitialPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.widgetRepair = new TrainedWidgetRepairPipeline(requestsV2, adapters, unwrapSource)
+  pipelines.widgetInitial = new TrainedWidgetInitialPipeline(requestsV2, adapters, unwrapSource, formOnly)
+  pipelines.widgetRepair = new TrainedWidgetRepairPipeline(requestsV2, adapters, unwrapSource, formOnly)
   pipelines.conversationTurn = new TrainedConversationTurnPipeline(requestsV2, adapters)
   pipelines.programInitial = new TrainedProgramInitialPipeline(requestsV2, adapters, unwrapSource)
   pipelines.programEdit = new TrainedProgramEditPipeline(requestsV2, adapters, unwrapSource)
@@ -33,6 +35,6 @@ export function trainedModelPipelines(requestsV2: boolean, adapters: string[], u
 }
 
 export function createTrainedModelRouter(inference: InferenceServer, requestsV2: boolean, adapters: string[],
-    cancellation?: OperationCancellation, unwrapSource: boolean = false): CodeRequestRouter {
-  return new CodeRequestRouter(inference, trainedModelPipelines(requestsV2, adapters, unwrapSource), cancellation)
+    cancellation?: OperationCancellation, unwrapSource: boolean = false, formOnly: boolean = false): CodeRequestRouter {
+  return new CodeRequestRouter(inference, trainedModelPipelines(requestsV2, adapters, unwrapSource, formOnly), cancellation)
 }

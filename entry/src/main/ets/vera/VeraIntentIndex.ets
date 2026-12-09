@@ -156,7 +156,7 @@ function catalogEntry(spec: IntentSpec): IntentEntry {
 
 /**
  * The line a model copies for a celia or registry intent: its required parameters written in as `"name", "<kind>"`
- * pairs, the shape find_sdk_function's lines have (DeepSeekEngine.sdkCallExample), so a call that needs one never starts
+ * pairs, the shape find_sdk_function's lines have (SdkCallShape.sdkCallExample), so a call that needs one never starts
  * from an empty list; `[]` when none is required.
  */
 export function intentCallHint(target: string, required: CallParam[], mode: string): string {

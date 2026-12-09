@@ -1,17 +1,42 @@
 /**
- * The system prompt the on-device model was trained with, from the one the app sends the cloud. vera-tuning's
- * tools/export.js cut the language (the skill with the UI catalogue, what the agent host is given as `language`) out of
- * the hole writers' system prompts before training, and says the phone must send the local model exactly that:
- *   - a section, a section's edits, the whole screen: what follows the language (the section contract and its rules);
- *   - a program edit or repair asked with the language alone: 'You change a VERA-L program as the person asks.';
- *   - the whole program written again (program-rewrite): 'You write a VERA-L program again, changed as the person asks.';
- *   - a widget: the card's part alone, what languageWith (AgentSurface.ets) puts where the UI catalogue was.
+ * The system prompt the on-device model is trained with and sent, from the one the app sends the cloud. The cloud's
+ * writers are told the language (the skill with the UI catalogue, what the agent host is given as `language`) and every
+ * rule; the on-device model is told only the form of its answer, and learns the rules from the cloud's answers it is
+ * trained on (vera-tuning's tools/render-local.js renders the training data through this same code). Only a release
+ * trained so is sent it (LocalModelRelease.formOnly); an earlier one gets cutLanguage's, the rules kept:
+ *   - a section, a section's edits and repairs, the whole screen: LOCAL_SECTION_SYSTEM, the section's form;
+ *   - the whole app in one contribution: LOCAL_APP_SYSTEM, its form, and the presentation the plan chose;
+ *   - a program edit or repair asked with the language alone: EDIT_SYSTEM; the whole program written again: REWRITE_SYSTEM;
+ *   - Make widget: LOCAL_WIDGET_SYSTEM, the widget answer's form; the card's constructors go in the request
+ *     (LocalSignatures.ets).
+ * Another writer that carries the language (a game on a surface, a 3D world) gets what follows the language, as before.
  * Every other request (catalogue holes, chat, Vera.Ask, Vera.Live, the plan) never carried the language and is sent as it
- * is. Pure: tools/vera-harness/local-model-check.js holds it to the rules above.
+ * is. tools/vera-harness/local-model-check.js holds it to the rules above.
  */
+
+import { SECTION_FORMAT, SECTION_NAMES_RULE, PASSTHROUGH_RULE } from './agent/SectionFormat'
+import { APP_FORMAT, APP_COMPONENTS, APP_COMPACT, APP_PAGES, APP_TABS, APP_NAMES_RULE, APP_PASSTHROUGH_RULE } from './agent/AgentAppContract'
+import { WIDGET_ONLY } from './VeraWidgetRefine'
 
 export const EDIT_SYSTEM: string = 'You change a VERA-L program as the person asks.'
 export const REWRITE_SYSTEM: string = 'You write a VERA-L program again, changed as the person asks.'
+
+/** VeraAsk.ets's ASK_TARGET, written out: VeraAsk.ets imports LocalModel.ets, which imports this file. */
+const ASK_TARGET: string = 'Vera.Ask.text'
+
+/** A section: its form, its names, how a handler keeps the rest, how a need is declined, and the one function no lookup shows. */
+export const LOCAL_SECTION_SYSTEM: string = SECTION_FORMAT + SECTION_NAMES_RULE + PASSTHROUGH_RULE +
+  '- A need that cannot be done is answered, beside the rest, with <cannot need="the need, copied exactly">one short sentence for ' +
+  'the person</cannot>.\n' +
+  '- sdk.call("' + ASK_TARGET + '", ["prompt", text, "maxWords", "60"], "handlerName") from a button\'s handler has words written ' +
+  'while the app runs; the handler is told the answer as a string.\n'
+
+/** The whole app in one contribution: its names and views, how a handler keeps the rest, as the cloud is told them. */
+const LOCAL_APP_RULES: string = APP_NAMES_RULE + APP_PASSTHROUGH_RULE
+
+/** Make widget: the form of its answer; which constructors a card may use is in the request. */
+export const LOCAL_WIDGET_SYSTEM: string = 'Write a home-screen widget for this existing program.\n' + WIDGET_ONLY.trim()
+
 const WIDGET_START: string = 'UI constructors (all return ui.View):'
 const WIDGET_END: string = 'Clock -- time.'
 // A rewrite's request says so; its repair reads like any program repair, and was trained as one 170 times to 9 (data v1).
@@ -31,8 +56,8 @@ function contentOf(m: Record<string, Object>): string {
   return typeof c === 'string' ? c as string : ''
 }
 
-/** The card's part of a widget writer's system prompt, or null when it is not the language built around one. */
-function widgetPart(system: string, language: string): string | null {
+/** What languageWith (AgentSurface.ets) put where the language's catalogue was, or null when `system` is not built so. */
+function catalogueSwap(system: string, language: string): string | null {
   let start = language.indexOf(WIDGET_START)
   let end = language.indexOf(WIDGET_END)
   if (start < 0 || end <= start) { return null }
@@ -42,8 +67,18 @@ function widgetPart(system: string, language: string): string | null {
   return system.substring(head.length, system.length - tail.length).trim()
 }
 
-/** The system prompt for `system` and the request `user`, cut as the training data was; `system` itself when it carries no language. */
-export function localSystem(system: string, user: string, known: string[] = languages): string {
+/** The whole app's system prompt for the on-device model: its form, the presentation the plan chose, its components. */
+function localAppSystem(rest: string): string {
+  let shown = (rest.indexOf(APP_COMPACT) >= 0 ? APP_COMPACT : '') +
+    (rest.indexOf(APP_TABS) >= 0 ? APP_TABS : (rest.indexOf(APP_PAGES) >= 0 ? APP_PAGES : ''))
+  return APP_FORMAT + LOCAL_APP_RULES + shown + APP_COMPONENTS
+}
+
+/**
+ * The language cut out of `system`, as vera-tuning's tools/export.js cuts it: what follows the language, the one line of a
+ * program edit or rewrite, or what replaced the language's catalogue; `system` itself when it carries no language.
+ */
+export function cutLanguage(system: string, user: string, known: string[] = languages): string {
   for (let language of known) {
     if (system.startsWith(language)) {
       let rest = system.substring(language.length).trimStart()
@@ -53,21 +88,41 @@ export function localSystem(system: string, user: string, known: string[] = lang
       }
       return EDIT_SYSTEM
     }
-    let widget = widgetPart(system, language)
-    if (widget !== null) { return widget }
+    let swapped = catalogueSwap(system, language)
+    if (swapped !== null) { return swapped }
   }
   return system
 }
 
-/** `messages` with the system message cut by localSystem; the same array when nothing changes. */
-export function localMessages(messages: Record<string, Object>[], known: string[] = languages): Record<string, Object>[] {
+/**
+ * What the on-device model is told for a system prompt with the language cut out (cutLanguage): the form of its answer
+ * for a section, the whole app or Make widget; anything else as it is. vera-tuning's tools/render-local.js gives the
+ * training data, cut already, through this.
+ */
+export function localForm(cut: string): string {
+  if (cut.startsWith(SECTION_FORMAT)) { return LOCAL_SECTION_SYSTEM }
+  if (cut.startsWith(APP_FORMAT)) { return localAppSystem(cut) }
+  if (cut.startsWith(WIDGET_START) && cut.indexOf(WIDGET_ONLY) >= 0) { return LOCAL_WIDGET_SYSTEM }
+  return cut
+}
+
+/** The system prompt for `system` and the request `user`, as the on-device model is sent it; `system` itself when it carries no language. */
+export function localSystem(system: string, user: string, known: string[] = languages): string {
+  return localForm(cutLanguage(system, user, known))
+}
+
+/**
+ * `messages` with the system message cut: by localSystem for a release trained on the answer's form alone (formOnly), else by
+ * cutLanguage, as data/v2 had it; the same array when nothing changes.
+ */
+export function localMessages(messages: Record<string, Object>[], known: string[] = languages, formOnly: boolean = false): Record<string, Object>[] {
   if (messages.length === 0 || contentOf(messages[0]) === '' || messages[0]['role'] !== 'system') { return messages }
   let user = ''
   for (let m of messages) {
     if (m['role'] === 'user') { user = contentOf(m) }
   }
   let system = contentOf(messages[0])
-  let cut = localSystem(system, user, known)
+  let cut = formOnly ? localSystem(system, user, known) : cutLanguage(system, user, known)
   if (cut === system) { return messages }
   let first: Record<string, Object> = {}
   for (let key of Object.keys(messages[0])) { first[key] = messages[0][key] }

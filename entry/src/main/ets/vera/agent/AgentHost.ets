@@ -10,6 +10,7 @@ import { blockDefaults } from '../VeraTemplateContent'
 import { BlockRequest, BlockFill, PreparedSections } from '../SectionFill'
 import { CodeRequestHandler } from '../codewriter/routing/CodeRequestRouter'
 import { AgentQuestion, PersonAnswer } from './AgentQuestions'
+import { callShowsParams } from '../SdkCallShape'
 
 /** The catalogue's defaults for every section: what a host with no model to ask gives. */
 export async function defaultBlockFill(request: BlockRequest): Promise<BlockFill> {
@@ -105,8 +106,44 @@ export const LOOKUP_CHARS: number = 8000
 /** How many intents the writer is always shown room for, however long the SDK's answer is. */
 export const LOOKUP_MIN_INTENTS: number = 4
 
-/** The records of an answer ({"results": [...]}), or null when it is not one: '' (a lookup cache's miss) or an error. */
-function answerRecords(answer: string): string[] | null {
+function text(record: Record<string, Object>, key: string): string {
+  let v = record[key]
+  return typeof v === 'string' ? v as string : ''
+}
+
+/**
+ * One result of find_sdk_function or find_intent_function as one line, saying all its record does without the JSON:
+ *   intent: [kind] sdk.call(...) -- description (with its parameters' types, values and required-ness)
+ *   SDK:    sdk.call(...) -> returnType -- description Parameters: params
+ * An SDK result's target is the call's first argument; its parameter list is left out only when the call shows every
+ * parameter and its type (callShowsParams), so an adapter's optional parameters, allowed values and defaults stay. Its
+ * "implemented" mark is left out: find_sdk_function returns only functions that are. A record of any other shape is
+ * shown as its JSON. A line break inside a text (an example in a parameter's description) is written as a space, so a
+ * result is always one line.
+ */
+export function recordLine(record: Record<string, Object>): string {
+  return recordText(record).replace(/\s*\n\s*/g, ' ')
+}
+
+function recordText(record: Record<string, Object>): string {
+  let call = text(record, 'call')
+  let description = text(record, 'description')
+  let kind = text(record, 'kind')
+  let target = text(record, 'target')
+  if (call.length > 0 && kind.length > 0 && target.length === 0) {
+    return '[' + kind + '] ' + call + (description.length > 0 ? ' -- ' + description : '')
+  }
+  if (call.length > 0 && target.length > 0 && kind.length === 0 && call.indexOf('"' + target + '"') >= 0) {
+    let params = text(record, 'params')
+    let returns = text(record, 'returnType')
+    return call + (returns.length > 0 ? ' -> ' + returns : '') + (description.length > 0 ? ' -- ' + description : '') +
+      (params.length > 0 && !callShowsParams(target, params, call) ? ' Parameters: ' + params : '')
+  }
+  return JSON.stringify(record)
+}
+
+/** The records of an answer ({"results": [...]}) as lines, or null when it is not one: '' (a lookup cache's miss) or an error. */
+function answerLines(answer: string): string[] | null {
   let parsed: Object | null = null
   try {
     parsed = JSON.parse(answer) as Object
@@ -116,50 +153,51 @@ function answerRecords(answer: string): string[] | null {
   if (parsed === null || typeof parsed !== 'object') { return null }
   let results = (parsed as Record<string, Object>)['results']
   if (!Array.isArray(results)) { return null }
-  return (results as Object[]).map((r: Object): string => JSON.stringify(r))
+  return (results as Object[]).map((r: Object): string =>
+    r !== null && typeof r === 'object' && !Array.isArray(r) ? recordLine(r as Record<string, Object>) : JSON.stringify(r))
 }
 
-/** The part of one answer that fits: its header and whole records; '' when none fits. */
+/** The part of one answer that fits: its header and whole lines; '' when none fits. */
 class FittedAnswer {
   text: string = ''
   shown: number = 0
 }
 
 /**
- * The records of one answer that fit in `room` characters with its header, whole, in order. An answer that is not
+ * The lines of one answer that fit in `room` characters with its header, whole, in order. An answer that is not
  * records (the search's error) is shown as it is when it fits; '' (nothing to show) is left out.
  */
 function fittedAnswer(header: string, answer: string, room: number): FittedAnswer {
   let out = new FittedAnswer()
-  let records = answerRecords(answer)
-  if (records === null) {
+  let lines = answerLines(answer)
+  if (lines === null) {
     let said = answer.trim()
     if (said.length > 0 && header.length + said.length <= room) { out.text = header + said }
     return out
   }
   let kept: string[] = []
-  let used = header.length + '{"results":[]}'.length
-  for (let record of records) {
-    let more = record.length + (kept.length > 0 ? 1 : 0)
+  let used = header.length
+  for (let line of lines) {
+    let more = line.length + (kept.length > 0 ? 1 : 0)
     if (used + more > room) { break }
-    kept.push(record)
+    kept.push(line)
     used += more
   }
-  out.text = kept.length > 0 ? header + '{"results":[' + kept.join(',') + ']}' : ''
+  out.text = kept.length > 0 ? header + kept.join('\n') : ''
   out.shown = kept.length
   return out
 }
 
-/** The room the first `count` records of `answer` take with `header`, whole, at most `cap`. */
+/** The room the first `count` lines of `answer` take with `header`, whole, at most `cap`. */
 function roomFor(header: string, answer: string, count: number, cap: number): number {
-  let records = answerRecords(answer)
-  if (records === null) {
+  let lines = answerLines(answer)
+  if (lines === null) {
     let said = answer.trim()
     return said.length > 0 ? Math.min(cap, header.length + said.length) : 0
   }
-  if (records.length === 0 || count <= 0) { return 0 }
-  let used = header.length + '{"results":[]}'.length
-  let first = records.slice(0, count)
+  if (lines.length === 0 || count <= 0) { return 0 }
+  let used = header.length
+  let first = lines.slice(0, count)
   for (let i = 0; i < first.length; i++) {
     let more = first[i].length + (i > 0 ? 1 : 0)
     if (used + more > cap) { break }
@@ -172,8 +210,8 @@ const SDK_HEADER = 'find_sdk_function:\n'
 const INTENT_HEADER = 'find_intent_function:\n'
 
 /**
- * What host.lookup answers for a need: find_sdk_function's results, then find_intent_function's, in at most LOOKUP_CHARS
- * characters, each cut after the last record that fits whole. The SDK's answer goes first but leaves room for the first
+ * What host.lookup answers for a need: find_sdk_function's results, then find_intent_function's, one line each
+ * (recordLine), in at most LOOKUP_CHARS characters, each cut after the last line that fits whole. The SDK's answer goes first but leaves room for the first
  * LOOKUP_MIN_INTENTS intents (at most half the window), so a long SDK answer never hides every intent; room either leaves
  * unused goes to the other. An answer of which no record is shown is left out, not shown empty: empty would say nothing
  * was found.

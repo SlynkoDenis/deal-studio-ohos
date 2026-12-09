@@ -262,21 +262,71 @@ const run = async () => {
   }
   console.log('local-model: a cancel stops the reply being written and drops the waiting ones')
 
-  // The language is cut out of a hole writer's system prompt, as the training data had it (LocalPrompt.ets).
+  // The on-device model is told only the form of its answer (LocalPrompt.ets): the language and the rules are cut out of a
+  // writer's system prompt, the request-specific parts kept.
   {
     const lp = loadVera('LocalPrompt')
+    const {SECTION_FORMAT} = loadVera('agent/SectionFormat')
+    const app = loadVera('agent/AgentAppContract')
+    const {languageWith} = loadVera('agent/AgentSurface')
+    const refine = loadVera('VeraWidgetRefine')
+    const custom = loadVera('agent/AgentCustom')
     const L = 'LANG head\nUI constructors (all return ui.View):\n  ui.Column\nClock -- time.\nLANG tail'
-    assert.equal(lp.localSystem(L + '\n\nNow you do not write a whole program.', 'Request: x', [L]), 'Now you do not write a whole program.')
+    // Every system prompt the section writer builds (writeSection): plain, with phone functions, as one app (pages, tabs).
+    const systems = []
+    for (const setup of [r => {}, r => { r.phone = 'For "x":\nfind_sdk_function:\nsdk.call("Kit.m.f", [], "onAnswer") -- d' },
+      r => { r.needs = ['roll two dice in 3D'] },
+      r => { r.appPlan = {compact: false, presentation: 'pages', needs: [], base: {}, screens: [], startScreen: 'home'} },
+      r => { r.appPlan = {compact: true, presentation: 'tabs', needs: [], base: {}, screens: [], startScreen: 'home'} }]) {
+      const r = new custom.CustomRequest(); r.prompt = 'p'; r.needs = ['n']; r.whole = true; r.compose = () => 'x'; setup(r)
+      await custom.writeSection(r, L, async s => { systems.push(s); throw Error('stop') }).catch(() => {})
+    }
+    assert.equal(systems.length, 5)
+    for (const s of systems.slice(0, 3)) assert.equal(lp.localSystem(s, 'Request: x', [L]), lp.LOCAL_SECTION_SYSTEM, 'a section is told its form')
+    assert.ok(lp.LOCAL_SECTION_SYSTEM.startsWith(SECTION_FORMAT) && lp.LOCAL_SECTION_SYSTEM.length < 2000)
+    for (const rule of ['c_', '__PASSTHROUGH__', '<cannot need=', loadVera('VeraAsk').ASK_TARGET]) assert.ok(lp.LOCAL_SECTION_SYSTEM.includes(rule), rule)
+    const pages = lp.localSystem(systems[3], 'x', [L]), tabs = lp.localSystem(systems[4], 'x', [L])
+    for (const a of [pages, tabs]) assert.ok(a.startsWith(app.APP_FORMAT) && a.includes('__PASSTHROUGH__') && a.endsWith(app.APP_COMPONENTS) && a.length < systems[3].length / 2)
+    assert.ok(pages.includes(app.APP_PAGES) && !pages.includes(app.APP_TABS) && !pages.includes(app.APP_COMPACT), 'the presentation the plan chose')
+    assert.ok(tabs.includes(app.APP_TABS) && tabs.includes(app.APP_COMPACT) && !tabs.includes(app.APP_PAGES))
+    // A program edit or repair asked with the language alone, and the whole program written again.
     assert.equal(lp.localSystem(L, 'The program: ...\nAdd a button', [L]), lp.EDIT_SYSTEM)
     assert.equal(lp.localSystem(L, 'The program: ...\nWrite the whole program again with the change made', [L]), lp.REWRITE_SYSTEM)
     assert.equal(lp.localSystem(L, 'x is your previous attempt and it failed validation', [L]), lp.EDIT_SYSTEM)
-    assert.equal(lp.localSystem('LANG head\nUI constructors (all return ui.View):\n  card parts\nClock -- time.\nLANG tail', 'The program:', [L]),
-      'UI constructors (all return ui.View):\n  card parts', 'a widget writer keeps the card part')
+    // Make widget: its answer's form; another writer built around the language (a game) keeps what replaced the catalogue.
+    assert.equal(lp.localSystem(languageWith(L, refine.CARD_KINDS, refine.widgetRefinementPrompt(false)), 'The program:', [L]), lp.LOCAL_WIDGET_SYSTEM)
+    assert.ok(lp.LOCAL_WIDGET_SYSTEM.includes(refine.WIDGET_ONLY.trim()))
+    const game = languageWith(L, ['Surface'], 'SURFACE GUIDE')
+    assert.ok(lp.localSystem(game, 'x', [L]).endsWith('SURFACE GUIDE'), 'a game keeps its guide')
+    // The training data, cut already (vera-tuning's export.js), is given the same form by localForm.
+    for (const s of systems.concat(languageWith(L, refine.CARD_KINDS, refine.widgetRefinementPrompt(false)), game))
+      assert.equal(lp.localForm(lp.cutLanguage(s, 'x', [L])), lp.localSystem(s, 'x', [L]))
+    assert.equal(lp.localForm(systems[0].slice(L.length).trimStart()), lp.LOCAL_SECTION_SYSTEM)
+    assert.equal(lp.localForm(lp.EDIT_SYSTEM), lp.EDIT_SYSTEM)
+    // An unknown tail and a prompt without the language are sent as they are.
+    assert.equal(lp.localSystem(L + '\n\nSome new writer.', 'x', [L]), 'Some new writer.')
     assert.equal(lp.localSystem('You turn a request into a JSON plan', 'Tip calculator', [L]), 'You turn a request into a JSON plan')
     lp.noteLocalLanguage(L)
-    native.replies.push({text: '<classes>\n</classes>'})
-    await local.localChatBody({messages: [{role: 'system', content: L + '\n\nNow you do not write a whole program.'}, {role: 'user', content: 'Request: x'}]})
-    assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\nNow you do not write a whole program.<|im_end|>'), 'the model is sent the cut prompt')
+    // A release trained so is sent the form alone (formOnly); an earlier one the cloud's prompt with the language cut, its rules kept.
+    const {LOCAL_MODEL} = loadVera('LocalModelConfig')
+    assert.equal(LOCAL_MODEL.formOnly, false, 'VERA v2 was trained with the rules')
+    for (const formOnly of [false, true]) {
+      LOCAL_MODEL.formOnly = formOnly
+      native.replies.push({text: '<classes>\n</classes>'})
+      await local.localChatBody({messages: [{role: 'system', content: systems[0]}, {role: 'user', content: 'Request: x'}]})
+      const want = formOnly ? lp.LOCAL_SECTION_SYSTEM.trim() : systems[0].slice(L.length).trim()
+      assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\n' + want + '<|im_end|>'), 'the model is sent the cut prompt')
+    }
+    LOCAL_MODEL.formOnly = false
+    assert.equal(lp.localMessages([{role: 'system', content: systems[3]}, {role: 'user', content: 'x'}])[0].content, systems[3].slice(L.length).trimStart())
+    // Make widget's request carries every constructor a card may use, before what the program was made for.
+    const {widgetSignatures, BLOCK_HEAD} = loadVera('LocalSignatures')
+    const asked = 'The program:\nfunction view(s) {}\n\nIt was made for: a counter\n\nThe home-screen widget should show: the count'
+    const withCards = widgetSignatures(asked)
+    assert.ok(withCards.indexOf(BLOCK_HEAD) > withCards.indexOf('function view') && withCards.indexOf(BLOCK_HEAD) < withCards.indexOf('It was made for'))
+    for (const k of refine.CARD_KINDS) assert.ok(withCards.includes('ui.' + k + '('), k)
+    assert.equal(widgetSignatures(withCards), withCards, 'never twice')
+    assert.equal(widgetSignatures('Request: x'), 'Request: x')
   }
   // Whether a request starts something, changes it or mends it, which is what its adapter is chosen by.
   {
@@ -289,7 +339,7 @@ const run = async () => {
     assert.deepEqual([holes.turn, holes.problem], ['repair', '[{"hole": "a"}]'])
     assert.equal(lp.describeRequest('You turn a request for a small phone app into a JSON plan', 'Tip calculator').turn, 'first')
   }
-  console.log('local-model: the language is cut out as in the training data')
+  console.log('local-model: the language and the rules are cut out, the form of the answer kept')
 
   // The plan is the cloud's even while the phone answers the rest: never trained on, it looped and did not parse there.
   {
@@ -484,6 +534,8 @@ const run = async () => {
     bad(o => { o.name = '../model' }, /name may hold only/)
     bad(o => { delete o.requestIndex }, /requestIndex must be a non-empty string/)
     bad(o => { o.requestsV2 = false }, /requestIndex is for a model with requestsV2/)
+    bad(o => { o.formOnly = 1 }, /formOnly must be true or false/)
+    bad(o => { delete o.requestIndex; o.requestsV2 = false; o.formOnly = true }, /formOnly is for a model with requestsV2/)
     bad(o => { o.rewrites = 'yes' }, /rewrites must be true or false/)
     assert.throws(() => modelConfig.parseLocalModelConfig('{'), /not JSON/)
     const adapterless = JSON.parse(good)

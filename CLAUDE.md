@@ -151,6 +151,8 @@ template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and hands back SSE lines 
 JevProxy still asks the cloud (it reads logprobs), Jev and Exa are not model calls. `VERA-LOCAL` in hilog.
 
 What the local model is sent differs from the cloud's on the way out, and only there (the cloud's requests do not change):
+a system prompt of the answer's form alone (`LocalPrompt.ets`: `LOCAL_SECTION_SYSTEM`, the app's form, `LOCAL_WIDGET_SYSTEM`; the rules
+are learned from the cloud's answers, and a widget's card constructors go in its request);
 the signatures it may need, by past requests like this one (`LocalSignatures.ets`, `rawfile/local-requests.json`, the same
 index as vera-tuning's `data/v2/request-index.json`); programs to edit or repair collapsed, with `__PASSTHROUGH__` for the fields a handler keeps
 (`LocalPassthrough.ets`, filled out before they are checked or kept). vera-tuning's examples are rendered by this same code,

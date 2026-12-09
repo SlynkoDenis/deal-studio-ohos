@@ -16,7 +16,8 @@
 
 import { CATALOG, ComponentSpec, PropSpec, stylesFor } from './VeraUiCatalog'
 import { stdFunctionLines } from './VeraCompiler'
-import { EDIT_SYSTEM, REWRITE_SYSTEM } from './LocalPrompt'
+import { EDIT_SYSTEM, REWRITE_SYSTEM, LOCAL_WIDGET_SYSTEM } from './LocalPrompt'
+import { CARD_KINDS } from './VeraWidgetRefine'
 
 export const SHOWN: number = 20
 export const NEIGHBOURS: number = 50
@@ -282,15 +283,36 @@ function requestIndex(): RequestIndex | null {
   return current
 }
 
+/** Where Make widget's request (agent/AgentWidget.ets) goes on from the program to what it was made for. */
+const WIDGET_BEFORE: string = '\n\nIt was made for: '
+
+/**
+ * Make widget's request with every constructor a card may use (CARD_KINDS) before what the program was made for: the
+ * on-device model is told only the answer's form (LocalPrompt.ets's LOCAL_WIDGET_SYSTEM), and a card has few of them, so
+ * all are shown rather than picked. The request itself when it is not one, or already carries them.
+ */
+export function widgetSignatures(user: string): string {
+  let at = user.indexOf(WIDGET_BEFORE)
+  if (at < 0 || !user.startsWith('The program:\n') || user.indexOf(BLOCK_HEAD) >= 0) { return user }
+  let block = describe(BLOCK_HEAD, CARD_KINDS.map((k: string): string => 'ui.' + k))
+  return block.length > 0 ? user.substring(0, at) + '\n\n' + block + user.substring(at) : user
+}
+
 /** `messages`, as LocalPrompt.ets cut them, with the last request's block; the same array when it carries none. */
 export function withSignatures(messages: Record<string, Object>[]): Record<string, Object>[] {
   if (messages.length !== 2) { return messages }
-  let index = requestIndex()
-  if (index === null) { return messages }
   let system = messages[0]['content']
   let user = messages[1]['content']
   if (typeof system !== 'string' || typeof user !== 'string') { return messages }
-  let made = signaturesFor(index!, system as string, user as string)
+  let made: Signatures | null = null
+  if (system === LOCAL_WIDGET_SYSTEM) {
+    made = new Signatures()
+    made.user = widgetSignatures(user as string)
+  } else {
+    let index = requestIndex()
+    if (index === null) { return messages }
+    made = signaturesFor(index!, system as string, user as string)
+  }
   if (made === null || made.user === user) { return messages }
   let last: Record<string, Object> = {}
   for (let key of Object.keys(messages[1])) { last[key] = messages[1][key] }

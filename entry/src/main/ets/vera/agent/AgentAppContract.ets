@@ -3,22 +3,34 @@ import { NeedsPlan } from '../NeedsPlan'
 import { BytecodeModule } from '../VeraInterpreter'
 import { describeComponents } from '../VeraUiCatalog'
 
-export const APP_CONTRACT: string = '\n\nWrite ONE shared contribution implementing the whole planned app, not a program per screen. ' +
+/** The form the whole app's contribution is answered in: shared by the cloud's contract and the on-device model's (LocalPrompt.ets). */
+export const APP_FORMAT: string = 'Write ONE shared contribution implementing the whole planned app, not a program per screen. ' +
   'The host supplies AppState, init(), view() and exactly one AppTheme. Answer only in this existing section format:\n' +
   '<classes>\nany @jsonable record classes, named C_...\n</classes>\n' +
   '<fields>\none shared state field per line: c_name: type = initial value\n</fields>\n' +
   '<functions>\nnamed screen views, shared handlers and helpers\n</functions>\n' +
-  '<view>\nif/else choosing only the active c_view_<screenId>(state), then sections.push(active);\n</view>\n' +
+  '<view>\nif/else choosing only the active c_view_<screenId>(state), then sections.push(active);\n</view>\n'
+
+/** How the app's contribution names what it adds and its screens: shared by the cloud's contract and the on-device model's. */
+export const APP_NAMES_RULE: string = '- Every field and function starts with c_; every class with C_. Reserve c_view_ for declared screens. Each declared screen has function c_view_<screenId>(state: AppState): ui.View. ' +
+  'It returns ui.Screen("<screenId>", children); for an editor of a selected record the identity may be "<screenId>:" + the stable record id. ' +
+  'These functions contain no AppTheme; the host wraps only the active Screen in one AppTheme. Start on startScreen.\n'
+
+/** How a handler keeps the shared fields it does not change: shared by the cloud's contract and the on-device model's. */
+export const APP_PASSTHROUGH_RULE: string = '- A handler returns only changed fields followed by __PASSTHROUGH__ just before its closing brace: return {c_screen: "home"__PASSTHROUGH__}; ' +
+  'This placeholder preserves EVERY other shared field. A helper view is pure and all screen views take the SAME AppState.\n'
+
+/** The components a contribution may use without looking them up. */
+export const APP_COMPONENTS: string = '\nScreen and BackHandler are available without discovery:\n' + describeComponents(['Screen', 'BackHandler'])
+
+export const APP_CONTRACT: string = '\n\n' + APP_FORMAT +
   'Rules:\n' +
   '- Every requested user action must have a reachable control on an appropriate screen, including deletion when requested. ' +
   'Declaring a handler is not enough: bind the control to it and pass the stable record ID. Before answering, trace each requested action from control to handler to visible result. Do not add unrequested actions.\n' +
-  '- Every field and function starts with c_; every class with C_. Reserve c_view_ for declared screens. Each declared screen has function c_view_<screenId>(state: AppState): ui.View. ' +
-  'It returns ui.Screen("<screenId>", children); for an editor of a selected record the identity may be "<screenId>:" + the stable record id. ' +
-  'These functions contain no AppTheme; the host wraps only the active Screen in one AppTheme. Start on startScreen.\n' +
+  APP_NAMES_RULE +
   '- Navigation is ordinary handlers changing c_screen: string. Dispatch with if/else, never eager ui.When or a list of prebuilt screens. ' +
   'A secondary screen includes one BackHandler that returns to the appropriate screen or cancels its draft. The start screen has none.\n' +
-  '- A handler returns only changed fields followed by __PASSTHROUGH__ just before its closing brace: return {c_screen: "home"__PASSTHROUGH__}; ' +
-  'This placeholder preserves EVERY other shared field. A helper view is pure and all screen views take the SAME AppState.\n' +
+  APP_PASSTHROUGH_RULE +
   '- Each need owns its data once. Actions on app-owned records change AppState, not records in another phone app unless explicitly requested. ' +
   'uses names that same data on another screen: a summary, detail or editor may legitimately show the same records. ' +
   'Never make a separate authoritative collection for each presentation. Use stable generated record IDs, never positions, for selection, edits and callbacks.\n' +
@@ -32,16 +44,19 @@ export const APP_CONTRACT: string = '\n\nWrite ONE shared contribution implement
   'and do not navigate away from whatever screen the person is now on. Do not invent platform calls or data.\n' +
   '- Implement the supplied needs, shared references and transitions together; do not add unrelated screens or features. ' +
   'A repair or refinement preserves the declared views and shared ownership unless the person explicitly requests a change.\n' +
-  '\nScreen and BackHandler are available without discovery:\n' + describeComponents(['Screen', 'BackHandler'])
+  APP_COMPONENTS
 
 /** Same app writer for either entry point; presentation changes the shell, not state ownership. */
+export const APP_COMPACT: string = '\nThis is a compact Chat widget: no header of its own; keep each active view short. '
+export const APP_PAGES: string = '\nUse page navigation: push only the active named Screen. Do not add Tabs.\n'
+export const APP_TABS: string = '\nUse one ui.Tabs for the planned peer views. Its labels follow screens order; its numeric selection handler maps the index to c_screen. ' +
+  'Build a children array with the active c_view_<id>(state) at its index and ui.Column("default", []) at every inactive index. ' +
+  'Only the selected Screen is constructed; never eagerly call inactive views. Keep one AppTheme and one active Screen. ' +
+  'Use startScreen as the initial selected tab. Record-specific detail/editor flows should use pages, not peer tabs.\n' + describeComponents(['Tabs'])
+
 export function appPresentation(plan: NeedsPlan): string {
-  let compact = plan.compact ? '\nThis is a compact Chat widget: no header of its own; keep each active view short. ' : ''
-  if (plan.presentation !== 'tabs') { return compact + '\nUse page navigation: push only the active named Screen. Do not add Tabs.\n' }
-  return compact + '\nUse one ui.Tabs for the planned peer views. Its labels follow screens order; its numeric selection handler maps the index to c_screen. ' +
-    'Build a children array with the active c_view_<id>(state) at its index and ui.Column("default", []) at every inactive index. ' +
-    'Only the selected Screen is constructed; never eagerly call inactive views. Keep one AppTheme and one active Screen. ' +
-    'Use startScreen as the initial selected tab. Record-specific detail/editor flows should use pages, not peer tabs.\n' + describeComponents(['Tabs'])
+  let compact = plan.compact ? APP_COMPACT : ''
+  return compact + (plan.presentation !== 'tabs' ? APP_PAGES : APP_TABS)
 }
 
 /** A cheap sanity check, not semantic coverage: a generated mutation must at least have a reference. */

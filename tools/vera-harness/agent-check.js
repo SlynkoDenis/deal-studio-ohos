@@ -145,6 +145,29 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     }
     assert.equal(parseSection('no tags'), null)
     assert.equal(parseSection(good).stateFields[0].name, 'c_count')
+    // A section being changed keeps calling what it calls, whatever its change was looked up as (AgentSectionEdit.ets looks
+    // up the change alone): a change that finds nothing, or something else, does not make its own call a made-up one.
+    {
+      const torch = 'CameraKit.CameraManager.setTorchMode'
+      const lit = section('function c_bump(state: AppState, value: number): AppState {\n  sdk.call("' + torch + '", ["mode", "ON"], "c_on");\n' +
+        '  return {c_count: state.c_count + 1__PASSTHROUGH__};\n}\nfunction c_on(state: AppState, value: string): AppState {\n  return state;\n}',
+        'sections.push(ui.Section("content", "", "", [ui.Button("primary", "Count " + ui.numberToString(state.c_count), "c_bump", 0, true)]));')
+      const other = 'For "x":\nfind_sdk_function:\nsdk.call("SensorServiceKit.vibrator.vibrate", [], "onAnswer") -- Vibrates.'
+      for (const phone of ['', other]) {
+        const seen = []
+        const changed = Object.assign(new CustomRequest(), {needs: ['Show the count bigger'], prompt: 'p', previous: lit, phone,
+          compose: s => c.assembleProgram(comp, [], s)})
+        const r = await writeSection(changed, 'LANGUAGE', async (system, user) => { seen.push(system); return lit })
+        assert.ok(r.section !== null && r.attempts === 1, r.failed)
+        assert.match(seen[0], /or already called by the section as it is now/)
+        // Not being changed, the same call is one nothing found.
+        const fresh = Object.assign(new CustomRequest(), {needs: ['a counter'], prompt: 'p', phone, compose: s => c.assembleProgram(comp, [], s)})
+        const tries = []
+        const f = await writeSection(fresh, 'LANGUAGE', async (system) => { tries.push(system); return lit })
+        assert.equal(f.section, null)
+        assert.doesNotMatch(tries[0], /already called by the section as it is now/)
+      }
+    }
     let r = await run([good])
     assert.ok(r.section !== null && r.attempts === 1, r.failed)
     assert.match(asks[0].system, /^LANGUAGE/)

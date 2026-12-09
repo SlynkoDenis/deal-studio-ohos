@@ -22,7 +22,7 @@ export const LOCAL_MODEL_TEMPLATES: string[] = ['qwen2.5', 'qwen3.5']
 /** The adapters llama_chat.h loads and LocalModel.adapterFor puts on. */
 export const LOCAL_MODEL_ADAPTERS: string[] = ['refine', 'repair']
 
-const KEYS: string[] = ['name', 'label', 'template', 'nCtx', 'requestsV2', 'requestIndex', 'rewrites', 'files']
+const KEYS: string[] = ['name', 'label', 'template', 'nCtx', 'requestsV2', 'requestIndex', 'formOnly', 'rewrites', 'files']
 const FILE_KEYS: string[] = ['url', 'bytes', 'sha256']
 
 /** A file of the model beside its base: an adapter, named as llamaChatRun knows it ('refine' or 'repair'). */
@@ -57,6 +57,12 @@ export class LocalModelRelease {
   requestsV2: boolean = false
   /** With requestsV2: the version of the request index it was trained with, rawfile/local-requests.json's "version". */
   requestIndex: string = ''
+  /**
+   * With requestsV2: trained on system prompts of the answer's form alone (LocalPrompt.ets's localForm), the rules learned
+   * from the answers, and a widget's card constructors in its request. Without it the system prompt is the cloud's with the
+   * language cut out, the rules kept, as data/v2 had it.
+   */
+  formOnly: boolean = false
   /**
    * Writes a plain program again whole, with a change made, well enough to be offered when edits of it failed
    * (AgentSurfaceEdit's rewriteProgram, GeneratePage's refineByEdits). Set only for a model measured to pass such rewrites.
@@ -146,6 +152,8 @@ export function parseLocalModelConfig(text: string): LocalModelRelease {
   r.requestsV2 = flagOf(o, 'requestsV2', '')
   if (r.requestsV2) { r.requestIndex = textOf(o, 'requestIndex', '') }
   else if (present(o, 'requestIndex')) { throw new Error('requestIndex is for a model with requestsV2') }
+  r.formOnly = flagOf(o, 'formOnly', '')
+  if (r.formOnly && !r.requestsV2) { throw new Error('formOnly is for a model with requestsV2') }
   r.rewrites = flagOf(o, 'rewrites', '')
   let files = objectOf(o['files'], 'files')
   if (!present(files, 'base')) { throw new Error('files.base is missing') }
@@ -193,6 +201,7 @@ export function useLocalModelConfig(text: string): string {
   LOCAL_MODEL.adapters = r.adapters
   LOCAL_MODEL.requestsV2 = r.requestsV2
   LOCAL_MODEL.requestIndex = r.requestIndex
+  LOCAL_MODEL.formOnly = r.formOnly
   LOCAL_MODEL.rewrites = r.rewrites
   if (configError.length > 0) { console.error('VERA-LOCAL ' + configError) }
   return configError
