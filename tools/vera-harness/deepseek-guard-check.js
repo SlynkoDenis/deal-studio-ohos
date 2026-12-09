@@ -557,8 +557,7 @@ async function discoveryUnavailable() {
   })
 }
 
-// Both searches ask the cloud model and the on-device model for the same list: the same limit and the same least
-// similarity. The local model is trained on what the cloud model was shown, so its list must not differ.
+// Both searches give the cloud model 16 and the on-device model 8 (its context is small), with the same least similarity.
 async function intentLimitPerModel() {
   const asked = []
   const local = settings.useLocalModel
@@ -579,7 +578,7 @@ async function intentLimitPerModel() {
   })
   const min = engineModule.exports.SEARCH_MIN_SCORE
   assert(min > 0 && min < 1, 'a least similarity is set')
-  assert.deepEqual(asked, [['intent', 16, min], ['sdk', 16, min], ['intent', 16, min], ['sdk', 16, min]])
+  assert.deepEqual(asked, [['intent', 16, min], ['sdk', 16, min], ['intent', 8, min], ['sdk', 8, min]])
 }
 
 // Below the least similarity nothing is returned, above it at most the limit, best first.

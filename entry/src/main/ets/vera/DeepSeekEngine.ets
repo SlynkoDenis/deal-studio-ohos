@@ -86,9 +86,10 @@ const SDK_TOOL_NAME = 'find_sdk_function'
 const SDK_SEARCH_LIMIT = 16
 const INTENT_TOOL_NAME = 'find_intent_function'
 // 16, as the agent's lookups gave before (8 by embedding, then up to 8 more by keyword): the embeddings alone, as deep.
-// The same for the cloud and the on-device model: the local model is trained on what the cloud model was shown, so a
-// different list would ask it to call functions it never saw in training.
 const INTENT_SEARCH_LIMIT = 16
+// 8 of each for the on-device model: its context is small, and a chat that looks up two or three times would not fit
+// 16 + 16 answers. The least similarity is the same, so its list is the cloud's, cut shorter.
+const LOCAL_SEARCH_LIMIT = 8
 /**
  * The similarity (cosine, embeddinggemma) a candidate needs to be shown at all, intents and SDK alike: below it nothing
  * the phone has is near the need, and the answer is empty. Without it every need got its 16 nearest, a quiz as much as a
@@ -352,14 +353,17 @@ export async function discoveryToolResult(name: string, need: string, round: num
   let top = ''
   let found = 0
   let text = ''
+  let local = settings.useLocalModel()
   try {
     if (name === INTENT_TOOL_NAME) {
-      let results = await findIntentFunctionByEmbedding(need, INTENT_SEARCH_LIMIT, SEARCH_MIN_SCORE)
+      let results = await findIntentFunctionByEmbedding(need, local ? LOCAL_SEARCH_LIMIT : INTENT_SEARCH_LIMIT,
+        SEARCH_MIN_SCORE)
       found = results.length
       top = results.length > 0 ? results[0].kind + ':' + results[0].name : ''
       text = intentResultsJson(results)
     } else {
-      let results = await findSdkFunctionByEmbedding(need, SDK_SEARCH_LIMIT, isSdkTargetImplemented, SEARCH_MIN_SCORE)
+      let results = await findSdkFunctionByEmbedding(need, local ? LOCAL_SEARCH_LIMIT : SDK_SEARCH_LIMIT,
+        isSdkTargetImplemented, SEARCH_MIN_SCORE)
       found = results.length
       top = results.length > 0 ? results[0].kit + '.' + results[0].module + '.' + results[0].name : ''
       text = sdkResultsJson(results)
