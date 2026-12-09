@@ -491,6 +491,27 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.doesNotMatch(r.source, new RegExp(alarm))
     assert.match(r.source, /ui\.InsetBanner\("warning", "Part of this app could not be built"/)
   }
+  // A figure the plan works out by its own formula reads only the screen's numbers: no phone functions are looked up for
+  // it, and the request carries none; every other need is looked up as before.
+  {
+    const c = loadVera('VeraCompose')
+    const {writeHole} = loadVera('agent/AgentHole')
+    const sketch = c.parseSketch(fixture('tip', 'sketch.json'))
+    sketch.values[0].formula = 'bill * pct / 100'
+    const plan = c.wholeScreenPlan(sketch, false)
+    assert.deepEqual(plan.slots.filter(s => s.worked).map(s => s.need), [plan.slots.find(s => s.need.startsWith('shows Tip')).need])
+    const {host} = replayHost('tip')
+    host.language = 'VERA-L'
+    const lookups = [], users = []
+    host.lookup = async need => { lookups.push(need); return 'find_sdk_function:\nsdk.call("SensorServiceKit.vibrator.vibrate", [], "onAnswer") -- Vibrates.' }
+    host.askCode = async (system, user) => { users.push(user); return '<cannot>nothing</cannot>' }
+    host.askJev = async () => JSON.stringify({answers: {}})
+    await writeHole(plan, 'tip calculator', [], host)
+    assert.deepEqual(lookups, plan.slots.filter(s => !s.worked).map(s => s.need))
+    assert.ok(users.length > 0)
+    assert.doesNotMatch(users[0], /For "shows Tip/)
+    assert.match(users[0], /For "the person sets Bill amount/)
+  }
   // Nothing narrower serves: the whole screen is one hole, written against the sketch and read by Jev against everything
   // it says the screen does, before any generation.
   {

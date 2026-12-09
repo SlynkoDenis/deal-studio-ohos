@@ -69,6 +69,11 @@ export class PlanSlot {
   when: string = ''
   /** Something the phone or another app does: whoever writes it is shown the phone's functions found for it. */
   phone: boolean = false
+  /**
+   * A figure the plan works out by its own formula: over the inputs, constants, live figures, figures before it, entries and
+   * the clock, with arithmetic only (NeedsPlan.ets). Nothing of the phone's is in it, so no phone functions are looked up for it.
+   */
+  worked: boolean = false
   /** The kinds of component that may fill it ([] for any); a layout's slot names them. */
   accepts: string[] = []
   /** The request asked for it; a slot the plan added on its own can be left out rather than refuse the screen. */

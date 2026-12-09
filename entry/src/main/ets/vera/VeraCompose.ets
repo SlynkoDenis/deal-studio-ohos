@@ -1968,6 +1968,8 @@ export class Composition {
   customReads: string[] = []
   /** The needs of `custom` that are something the phone or another app does: the section is shown the phone's functions for them. */
   phoneNeeds: string[] = []
+  /** The needs of `custom` that are figures the plan works out by its own formula (PlanSlot.worked). */
+  workedNeeds: string[] = []
   /**
    * For such a need, the effect Jev named for it before something it needs (a place, a title) could not be given: a section of
    * the catalogue that does that effect does the need too (dropProvided).
@@ -2942,6 +2944,7 @@ function dropValues(comp: Composition, answers: Record<string, Object>, failed: 
         return
       }
       comp.custom.push('the figure "' + v.label + '": ' + v.means + figureForm(v))
+      if (v.formula.length > 0) { comp.workedNeeds.push(comp.custom[comp.custom.length - 1]) }
       for (let input of sketch.inputs) { if (new RegExp('\\b' + input.id + '\\b').test(v.formula)) { comp.customReads.push(input.id) } }
       leaving.push(id)
       written.push(id)
@@ -4534,6 +4537,7 @@ export function screenPlan(comp: Composition, blockValues: Map<string, string>[]
     let slot = new PlanSlot('custom.' + i.toString(), comp.custom[i])
     slot.reads = comp.customReads.slice()
     slot.phone = comp.phoneNeeds.indexOf(comp.custom[i]) >= 0
+    slot.worked = comp.workedNeeds.indexOf(comp.custom[i]) >= 0
     if (custom !== null) { add(slot, FILL_HOLE, plan.components.length - 1) } else { add(slot, FILL_OPEN, -1, TO_WRITE) }
   }
   for (let i = 0; i < comp.unbound.length; i++) { add(new PlanSlot('unbound.' + i.toString(), comp.unbound[i]), FILL_OPEN, -1, 'nothing does it') }
@@ -4558,12 +4562,12 @@ export function wholeScreenPlan(sketch: Sketch, widget: boolean): ScreenPlan {
   // A clock says what a timed screen is about; a list icon says nothing about the subject, so a screen with only a list gets none.
   plan.globals.set('__HEADER_ICON__', hasClock(sketch) ? 'clock' : '')
   let n = 0
-  let add = (need: string, phone: boolean = false): void => { plan.addToWrite('screen.' + (n++).toString(), need, phone) }
+  let add = (need: string, phone: boolean = false): PlanSlot => plan.addToWrite('screen.' + (n++).toString(), need, phone)
   for (let input of sketch.inputs) {
     add('the person sets ' + input.label + (input.options.length > 0 ? ' (one of: ' +
       input.options.map((o: SketchOption): string => o.label).join(', ') + ')' : (input.unit.length > 0 ? ' (' + input.unit + ')' : '')))
   }
-  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')) }
+  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')).worked = v.formula.length > 0 }
   if (sketch.hasCountdown) { add('counts ' + sketch.countdown + ' down to zero, with start, stop and reset') }
   if (sketch.hasStopwatch) { add('counts ' + sketch.stopwatch + ' up from zero, with start, stop and reset') }
   if (sketch.list !== null) {
