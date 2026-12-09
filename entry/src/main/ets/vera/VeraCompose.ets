@@ -865,6 +865,29 @@ function formulaNames(sketch: Sketch, index: number): string[] {
   return out
 }
 
+/** Whether `formula` names `id` by itself, not as part of a longer name or after a dot. */
+export function formulaNamesId(formula: string, id: string): boolean {
+  return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + id + '(?![A-Za-z0-9_])').test(formula)
+}
+
+/**
+ * Whether the plan works value `v` out by its own formula over the screen's own numbers (PlanSlot.worked), so the phone's
+ * functions are not looked up for it: it has a formula, and the formula reads no live figure, directly or through a value
+ * before it. One that reads a live figure (a basket's price at today's rate) is looked up as before: in the whole screen's
+ * plan the live figure has no slot of its own, and a figure that failed for want of it (nothing fetches it) is written with
+ * whatever the lookup finds.
+ */
+export function workedByPlan(sketch: Sketch, v: SketchValue): boolean {
+  if (v.formula.trim().length === 0) { return false }
+  let live: string[] = sketch.live.map((l: SketchLive): string => l.id)
+  let readsLive = (w: SketchValue): boolean => live.some((id: string): boolean => formulaNamesId(w.formula, id))
+  for (let w of sketch.values) {
+    if (w.id === v.id) { break }
+    if (readsLive(w)) { live.push(w.id) }
+  }
+  return !readsLive(v)
+}
+
 // ---- The vocabulary Jev chooses from ----
 
 class Formula {
@@ -1970,7 +1993,7 @@ export class Composition {
   phoneNeeds: string[] = []
   /**
    * The needs of `custom` that are figures the plan works out by its own formula (PlanSlot.worked): a figure that could not be
-   * bound, and one over the entries left beside a record_log (replaceList).
+   * bound, and one over the entries left beside a record_log (replaceList), when its formula reads no live figure (workedByPlan).
    */
   workedNeeds: string[] = []
   /**
@@ -2388,6 +2411,7 @@ export function replaceList(comp: Composition, kind: string): void {
   let numbers = kind === 'record_log' ? '' : planNumbers(comp.sketch)
   let leaving = valuesOverEntries(comp)
   let gone: SketchValue[] = comp.sketch.values.filter((v: SketchValue): boolean => leaving.indexOf(v.id) >= 0)
+  let worked: SketchValue[] = gone.filter((v: SketchValue): boolean => workedByPlan(comp.sketch, v))
   comp.sketch = withList(comp.sketch, null)
   comp.sketch.values = comp.sketch.values.filter((v: SketchValue): boolean => leaving.indexOf(v.id) < 0)
   for (let v of gone) {
@@ -2398,7 +2422,7 @@ export function replaceList(comp: Composition, kind: string): void {
     if (kind !== 'record_log') { comp.claimed.push(shown) }
     else if (customEnabled) {
       comp.custom.push(shown)
-      if (v.formula.length > 0) { comp.workedNeeds.push(shown) }
+      if (worked.indexOf(v) >= 0) { comp.workedNeeds.push(shown) }
     } else { comp.unbound.push(shown) }
     comp.dropped.push('value "' + v.label + '": left to what the section that keeps the entries publishes')
   }
@@ -2950,7 +2974,7 @@ function dropValues(comp: Composition, answers: Record<string, Object>, failed: 
         return
       }
       comp.custom.push('the figure "' + v.label + '": ' + v.means + figureForm(v))
-      if (v.formula.length > 0) { comp.workedNeeds.push(comp.custom[comp.custom.length - 1]) }
+      if (workedByPlan(sketch, v)) { comp.workedNeeds.push(comp.custom[comp.custom.length - 1]) }
       for (let input of sketch.inputs) { if (new RegExp('\\b' + input.id + '\\b').test(v.formula)) { comp.customReads.push(input.id) } }
       leaving.push(id)
       written.push(id)
@@ -4573,7 +4597,7 @@ export function wholeScreenPlan(sketch: Sketch, widget: boolean): ScreenPlan {
     add('the person sets ' + input.label + (input.options.length > 0 ? ' (one of: ' +
       input.options.map((o: SketchOption): string => o.label).join(', ') + ')' : (input.unit.length > 0 ? ' (' + input.unit + ')' : '')))
   }
-  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')).worked = v.formula.length > 0 }
+  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')).worked = workedByPlan(sketch, v) }
   if (sketch.hasCountdown) { add('counts ' + sketch.countdown + ' down to zero, with start, stop and reset') }
   if (sketch.hasStopwatch) { add('counts ' + sketch.stopwatch + ' up from zero, with start, stop and reset') }
   if (sketch.list !== null) {

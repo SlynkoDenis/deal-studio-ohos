@@ -75,6 +75,11 @@ export class AgentHost {
    * answer for the need, as text with each result's call; '' when nothing can be looked up (then nothing is called).
    */
   lookup: (need: string) => Promise<string> = async (_need: string): Promise<string> => ''
+  /**
+   * Whether a target a section already calls is still on this phone: an SDK function with an adapter, an intent the phone
+   * still has. A section being changed keeps only those calls (AgentCustom.ets). Every target, for a host that cannot tell.
+   */
+  callable: (target: string) => boolean = (_target: string): boolean => true
   /** The language as generation is shown it (the skill prompt with the UI catalogue), for the custom section. */
   language: string = ''
   /** How a full-canvas program is written (rawfile vera-surface-skill.txt), for a game; '' sends every request to the agent. */

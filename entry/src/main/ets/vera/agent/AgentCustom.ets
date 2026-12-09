@@ -111,6 +111,11 @@ export class CustomRequest {
    * `needs` are then the change; the section keeps everything else it does.
    */
   previous: string = ''
+  /**
+   * Whether a target the section as it is now calls is still on this phone (an SDK function with an adapter, an intent the
+   * phone still has): only those it may go on calling. The host's (AgentHost.callable).
+   */
+  callable: (target: string) => boolean = (_target: string): boolean => true
 }
 
 /** Jev reads the section against each need: a section that only says it cannot, or does something else, does not count. */
@@ -335,6 +340,12 @@ export function sectionWriterRequest(request: CustomRequest, language: string): 
   out.parts = request.parts.slice()
   out.facts = request.facts.slice()
   out.phone = request.phone
+  // A section being changed may go on calling what it calls and the phone still has: its change alone was looked up. A call
+  // to a target gone since (its app removed, its adapter dropped) would answer an error on every tap: it is taken out.
+  let looked = foundTargets(request.phone)
+  let called = calledTargets(request.previous)
+  out.kept = called.filter((t: string): boolean => looked.indexOf(t) >= 0 || request.callable(t))
+  out.gone = called.filter((t: string): boolean => out.kept.indexOf(t) < 0)
   out.whole = request.whole
   out.ownsClock = request.ownsClock
   out.ownsList = request.ownsList
@@ -349,11 +360,9 @@ export async function writeSection(request: CustomRequest, language: string, han
   let result = new CustomResult()
   let started = Date.now()
   let looked = foundTargets(request.phone)
-  // A section being changed may go on calling what it calls: its change alone was looked up.
-  let kept = calledTargets(request.previous)
-  let found = looked.concat(kept.filter((t: string): boolean => looked.indexOf(t) < 0))
-  let scene = request.needs.some((n: string): boolean => isScene(n))
   let task = sectionWriterRequest(request, language)
+  let found = looked.concat(task.kept.filter((t: string): boolean => looked.indexOf(t) < 0))
+  let scene = request.needs.some((n: string): boolean => isScene(n))
   let attemptMode = 'initial'
   let attemptPrevious = ''
   let attemptProblem = ''

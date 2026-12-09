@@ -1,5 +1,5 @@
 import { SEARCH_MARK, SPLIT_MARK, REPLACE_MARK } from '../../../../VeraRepair'
-import { SECTION_CONTRACT, phoneRule, foundTargets, calledTargets, KEPT_HEADER } from '../SectionRules'
+import { SECTION_CONTRACT, phoneRule, foundTargets, KEPT_HEADER, GONE_HEADER } from '../SectionRules'
 import { ASK_RULE } from '../../../../VeraAsk'
 import { isScene } from '../../../../VeraCompose'
 import { SCENE_GUIDE } from '../../../../agent/AgentScene'
@@ -38,8 +38,7 @@ export class TrainedSectionEditPipeline implements SectionEditPipeline {
     throwIfCancelled(cancellation)
     let section = request.section
     let phone = foundTargets(section.phone).length > 0 ? section.phone : ''
-    // A section being changed may go on calling what it calls: its change alone was looked up.
-    let kept = calledTargets(section.previous)
+    let kept = section.kept
     let scene = section.needs.some((need: string): boolean => isScene(need))
     let system = section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
       phoneRule(phone, kept.length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
@@ -55,6 +54,8 @@ export class TrainedSectionEditPipeline implements SectionEditPipeline {
         'the only targets the section may call):\n' + phone : '') +
       (kept.length > 0 ? '\n\n' + KEPT_HEADER + ' (it may go on calling them, with the parameters it passes now):\n- ' +
         kept.join('\n- ') : '') +
+      (section.gone.length > 0 ? '\n\n' + GONE_HEADER + ' (take these calls out, and what only they did):\n- ' +
+        section.gone.join('\n- ') : '') +
       (section.appPlan !== null ? appContext(section.appPlan!) :
         (section.whole ? '\n\nThe program has nothing yet but its header: your section is the whole screen, everything the request ' +
           'asks for. It may push several ui.Section(...) in its view.' : '')) +

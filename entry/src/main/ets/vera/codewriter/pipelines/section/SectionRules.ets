@@ -36,6 +36,8 @@ const DECLINE_RULE: string = '- When some of the needs cannot be done but others
 
 /** The request's list of the targets a section being changed already calls, which it may go on calling. */
 export const KEPT_HEADER = 'Already called by the section as it is now'
+/** The request's list of the targets a section being changed calls that this phone no longer has. */
+export const GONE_HEADER = 'Called by the section as it is now, but no longer on this phone'
 
 /**
  * The rule for phone calls: none, or only the targets the phone's lookups found and, when a section is changed, those it

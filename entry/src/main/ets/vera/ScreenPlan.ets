@@ -70,8 +70,9 @@ export class PlanSlot {
   /** Something the phone or another app does: whoever writes it is shown the phone's functions found for it. */
   phone: boolean = false
   /**
-   * A figure the plan works out by its own formula: over the inputs, constants, live figures, figures before it, entries and
-   * the clock, with arithmetic only (NeedsPlan.ets). Nothing of the phone's is in it, so no phone functions are looked up for it.
+   * A figure the plan works out by its own formula: over the inputs, constants, figures before it, entries and the clock, with
+   * arithmetic only (NeedsPlan.ets). Nothing of the phone's is in it, so no phone functions are looked up for it. One whose
+   * formula reads a live figure, directly or through a figure before it, is not marked: the phone may be what fetches it.
    */
   worked: boolean = false
   /** The kinds of component that may fill it ([] for any); a layout's slot names them. */

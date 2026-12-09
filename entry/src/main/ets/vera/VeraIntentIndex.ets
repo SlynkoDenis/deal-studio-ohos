@@ -347,3 +347,18 @@ export function allEntries(): IntentEntry[] {
   cachedEntries = entries
   return entries
 }
+
+/**
+ * The targets the pool calls, or null while it is not built: asking allEntries() for it before the registry, the summaries
+ * and celia's index are read would build it without them, for good.
+ */
+export function poolTargetsIfBuilt(): Set<string> | null {
+  if (cachedEntries === null) { return null }
+  let out: Set<string> = new Set<string>()
+  let call = new RegExp('sdk\\.call\\(\\s*"([^"]+)"')
+  for (let e of cachedEntries!) {
+    let m = call.exec(e.callHint)
+    if (m !== null) { out.add(m[1]) }
+  }
+  return out
+}

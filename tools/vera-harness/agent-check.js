@@ -173,6 +173,22 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
         assert.equal(f.section, null)
         assert.doesNotMatch(tries[0], /Already called by the section as it is now/)
       }
+      // A target the phone no longer has (its app removed, its adapter dropped) is not kept: the request names it to be
+      // taken out, and a section that still calls it is not accepted. One the change's lookup found again stays.
+      {
+        const users = []
+        const gone = Object.assign(new CustomRequest(), {needs: ['Show the count bigger'], prompt: 'p', previous: lit, phone: '',
+          callable: t => t !== torch, compose: s => c.assembleProgram(comp, [], s)})
+        const r = await writeSection(gone, 'LANGUAGE', async (system, user) => { users.push(user); return lit })
+        assert.equal(r.section, null)
+        assert.doesNotMatch(users[0], /Already called by the section as it is now/)
+        assert.match(users[0], new RegExp('no longer on this phone[^\\n]*:\\n- ' + torch.replace(/\./g, '\\.')))
+        const again = Object.assign(new CustomRequest(), {needs: ['Show the count bigger'], prompt: 'p', previous: lit,
+          phone: 'For "x":\nfind_sdk_function:\nsdk.call("' + torch + '", ["mode", "<string>"], "onAnswer") -- Torch.',
+          callable: () => false, compose: s => c.assembleProgram(comp, [], s)})
+        const k = await writeSection(again, 'LANGUAGE', async () => lit)
+        assert.ok(k.section !== null, k.failed)
+      }
     }
     let r = await run([good])
     assert.ok(r.section !== null && r.attempts === 1, r.failed)
@@ -511,6 +527,18 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.ok(users.length > 0)
     assert.doesNotMatch(users[0], /For "shows Tip/)
     assert.match(users[0], /For "the person sets Bill amount/)
+    // One over a live figure, directly or through a figure before it, is looked up: the whole screen's plan has no slot for
+    // the live figure, and the phone may be what fetches it.
+    {
+      const live = c.parseSketch(fixture('tip', 'sketch.json'))
+      live.live = [Object.assign(new c.SketchLive(), {id: 'rate', label: 'Rate'})]
+      live.values[0].formula = 'billAmount * rate'
+      assert.equal(c.workedByPlan(live, live.values[0]), false)
+      assert.ok(!c.wholeScreenPlan(live, false).slots.find(s => s.need.startsWith('shows Tip')).worked)
+      assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'tipAmount * 2'})), false)
+      assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'billAmount * 2'})), true)
+      assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'x.rate * 2'})), true)
+    }
     // A figure over the entries that a record_log leaves to the section (replaceList) is the plan's formula too; without
     // one it is looked up as before.
     for (const formula of ['entries.total', '']) {
