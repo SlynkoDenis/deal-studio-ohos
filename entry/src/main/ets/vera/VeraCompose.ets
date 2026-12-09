@@ -1968,7 +1968,10 @@ export class Composition {
   customReads: string[] = []
   /** The needs of `custom` that are something the phone or another app does: the section is shown the phone's functions for them. */
   phoneNeeds: string[] = []
-  /** The needs of `custom` that are figures the plan works out by its own formula (PlanSlot.worked). */
+  /**
+   * The needs of `custom` that are figures the plan works out by its own formula (PlanSlot.worked): a figure that could not be
+   * bound, and one over the entries left beside a record_log (replaceList).
+   */
   workedNeeds: string[] = []
   /**
    * For such a need, the effect Jev named for it before something it needs (a place, a title) could not be given: a section of
@@ -2393,7 +2396,10 @@ export function replaceList(comp: Composition, kind: string): void {
     // A section that shows its own figures over the entries (today's total toward the goal, doses taken) is said to show this one,
     // and the finished screen is read for it; one it does not show goes back to be written. Beside record_log the readers show it.
     if (kind !== 'record_log') { comp.claimed.push(shown) }
-    else if (customEnabled) { comp.custom.push(shown) } else { comp.unbound.push(shown) }
+    else if (customEnabled) {
+      comp.custom.push(shown)
+      if (v.formula.length > 0) { comp.workedNeeds.push(shown) }
+    } else { comp.unbound.push(shown) }
     comp.dropped.push('value "' + v.label + '": left to what the section that keeps the entries publishes')
   }
   comp.blocks.push(kind)

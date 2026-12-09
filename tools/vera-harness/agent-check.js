@@ -511,6 +511,16 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.ok(users.length > 0)
     assert.doesNotMatch(users[0], /For "shows Tip/)
     assert.match(users[0], /For "the person sets Bill amount/)
+    // A figure over the entries that a record_log leaves to the section (replaceList) is the plan's formula too; without
+    // one it is looked up as before.
+    for (const formula of ['entries.total', '']) {
+      const x = c.readComposition(fixture('expenses', 'jev-answer.json'), c.parseSketch(fixture('expenses', 'sketch.json')))
+      x.sketch.values[0].formula = formula
+      c.replaceList(x, 'record_log')
+      const shown = x.custom.find(n => n.startsWith('shows Total spent'))
+      assert.ok(shown, require('util').inspect(x.custom))
+      assert.equal(x.workedNeeds.includes(shown), formula !== '')
+    }
   }
   // Nothing narrower serves: the whole screen is one hole, written against the sketch and read by Jev against everything
   // it says the screen does, before any generation.
