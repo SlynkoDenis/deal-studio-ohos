@@ -2038,6 +2038,7 @@ function settleTick(state: AppState, ms: number): AppState {
 }
 function sourceOnly(state: AppState, value: number): AppState {
   state.n = state.n + value;
+  state.refreshes = 33;
   sdk.call("Vera.Source.fetch", ["key", "value"], "answered");
   return state;
 }
@@ -2295,14 +2296,15 @@ test('widget action validates after checkpoint readiness, advances unchanged sta
   turnClean(p)
 })
 
-test('widget effect results use EFFECT_RESULT turns with durable ordering and widget effect admission', async () => {
+test('widget effect results commit as EFFECT_RESULT without settling active clock drivers and enforce effect admission', async () => {
   const p = await turnProbe(), turns = []
   const begin = p.state.beginTurn.bind(p.state)
   p.state.beginTurn = (commitClass, source) => {
     turns.push({ commitClass, source })
     return begin(commitClass, source)
   }
-  await p.actor.runWidgetAction([turnCall('sourceOnly', [number(1)])], () => {})
+  assert.deepEqual(await p.actor.runWidgetAction([turnCall('sourceOnly', [number(1)])], () => {}),
+    { revision: 2, effects: 1, settlePending: false })
   assert.deepEqual(turns, [{ commitClass: 'IMMEDIATE', source: 'INPUT' }])
   p.reset()
   const hold = p.storage.hold()

@@ -8,7 +8,7 @@ import { requestHeadline, changeNote, versionCountText } from '../vera/ProjectTe
 import { projectOperations, ProjectOperationStatus, ProjectShortcutState } from '../vera/ProjectOperations'
 import { common } from '@kit.AbilityKit'
 import { app, PrimaryButton, TonalButton, QuietButton, DangerButton } from '../components/AppStyle'
-import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
+import { AppNavigationSession, AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { publishLiveWidget, WIDGET_ADDED } from '../vera/LiveWidgetPublish'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
@@ -38,6 +38,7 @@ struct ProjectPanelDialog {
 @Component
 export struct ProjectPage {
   params: AppRouteParams = new AppRouteParams()
+  navigationSession: AppNavigationSession | null = null
 
   @Consume('navPathStack') pathStack: NavPathStack
 
@@ -126,9 +127,11 @@ export struct ProjectPage {
     this.pageVisible = true
     this.returningToIndex = false
     this.reload()
+    if (this.project !== null) { this.navigationSession?.projectShown(this.params) }
   }
 
   destinationHidden(): void {
+    this.navigationSession?.projectHidden(this.params)
     this.pageVisible = false
     this.widgetRefreshGeneration++
     this.closePanels()

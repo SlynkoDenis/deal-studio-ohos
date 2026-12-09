@@ -341,8 +341,8 @@ function external(program, value, key = 'project/version') {
     vmGeneration: previous?.vmGeneration || 1, revision: (previous?.revision || 0) + 1,
     stamp: program.stamp }, value))
 }
-function host(factory = null) {
-  const h = new InProcessHost(() => now, factory)
+function host(factory = null, stateSaved) {
+  const h = new InProcessHost(() => now, factory, stateSaved)
   hosts.push(h)
   return h
 }
@@ -2638,9 +2638,8 @@ test('every world view carries detached preorder scenes through acquire, promoti
   accepted(h.postRefresh(a, 'APP'))
   await finish(h.whenIdle())
   a = p.handles[p.handles.length - 1]
-  assert.equal(p.frames.length, 2)
+  assert.equal(p.frames.length, 1)
   assertScenes(p.frames[0], 7)
-  assertScenes(p.frames[1], 8)
   a = await finish(h.replaceProgram(a, programs.world, persistent('world/version', encoded(8))))
   assertScenes(latest(p), 8)
   const previous = latest(p)
@@ -4350,6 +4349,7 @@ function widgetFixture(h, handle, descriptors, overrides = {}) {
       assert(alive())
       assert.equal(held, 1)
       events.push(['respond', formId, response])
+      return 'delivered'
     },
     effect: async () => 'ok',
     diagnostic: event => diagnostics.push(event),
@@ -4373,6 +4373,7 @@ test('dormant cold widget activation skips refresh and UI attach reuses the acto
     assert.equal(kind, 'committed')
     assert(alive())
     await response.promise
+    return 'delivered'
   }
   accepted(await finish(h.acquireWidgetAction(program, persistent(), f.action, f.dependencies)))
   await microtasks()
@@ -4400,6 +4401,315 @@ test('dormant cold widget activation skips refresh and UI attach reuses the acto
   assert.equal(actors[0].calls.filter(call => call === 'runWidgetRefresh').length, 0)
   assert.equal(reopened.diagnostics.at(-1).outcome, 'executed')
   assert.equal(reopened.released(), 1)
+})
+
+test('APP refresh collapses requests, counts UI activation and runs only the current project headlessly', async () => {
+  const { APP_REFRESH_MIN_INTERVAL_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
+  assert.equal(APP_REFRESH_MIN_INTERVAL_MS, 60000)
+  const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
+  const saved = [], { actors, factory } = delayedActors(), h = host(factory, id => saved.push(id)), p = probe()
+  const target = { appId: 'project/version', program, options: persistent(), current: () => true }
+  let current = 'project', resolutions = 0
+  const resolve = async () => { resolutions++; return target }
+  const request = () => h.postAppRefresh('project', resolve, () => current === 'project')
+  let a = await acquire(h, p, program, persistent())
+  request()
+  await finish(h.whenIdle())
+  assert.equal(resolutions, 0)
+  await finish(h.release(a))
+  a = await acquire(h, p, program, persistent())
+  request()
+  await finish(h.whenIdle())
+  assert.equal(resolutions, 0)
+  assert.equal((await snapshot(h, a)).refreshes, 2)
+  const revision = h.committedState(a.appId).version.revision
+  await finish(h.release(a))
+  advance(APP_REFRESH_MIN_INTERVAL_MS - 1)
+  request()
+  await finish(h.whenIdle())
+  assert.equal(resolutions, 0)
+  advance(1)
+  saved.length = 0
+  records.length = 0
+  const gate = deferred(), replacement = deferred()
+  let originalCurrent = true
+  h.postAppRefresh('project', async () => { await gate.promise; return resolve() }, () => originalCurrent && current === 'project')
+  const settled = watch(h.whenAppRefreshSettled('project'))
+  request()
+  await microtasks()
+  request()
+  current = 'other'
+  h.postAppRefresh('other', async () => { resolutions++; return { ...target, appId: 'other/version', options: persistent('other/version') } }, () => current === 'other')
+  const queued = watch(h.whenAppRefreshSettled('other'))
+  await microtasks()
+  assert.equal(resolutions, 0)
+  assert.equal(settled.done, false)
+  assert.equal(queued.done, false)
+  current = 'project'
+  originalCurrent = false
+  h.postAppRefresh('project', async () => { await replacement.promise; return resolve() }, () => current === 'project')
+  gate.resolve()
+  await finish(queued)
+  await microtasks()
+  assert.equal(settled.done, false)
+  replacement.resolve()
+  await finish(settled)
+  await finish(h.whenIdle())
+  assert.equal(resolutions, 2)
+  assert.equal(actors.length, 2)
+  assert.equal(actors[1].owner.subscriber, null)
+  assert.equal(actors[1].calls.filter(call => call === 'runWidgetAction').length, 1)
+  assert.equal(actors[1].calls.includes('runWidgetRefresh'), false)
+  const committed = h.committedState(target.appId)
+  assert.equal(committed.version.revision, revision + 1)
+  assert.equal(stateOf(committed.encoded).refreshes, 3)
+  request()
+  await finish(h.whenIdle())
+  assert.equal(resolutions, 2)
+  assert.deepEqual(saved, ['project'])
+  assert.equal(count('save'), 1)
+  assert.equal(h.leases.size, 0)
+  assert.equal(widgetBackground.busy(), false)
+})
+
+test('APP refresh waits through widget action and queued checkpoint, then resolves the latest target once', async () => {
+  const { WIDGET_ACTION_MAX_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
+  const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
+  const h = host(), a = await acquire(h, probe(), programs.basic, persistent())
+  const response = deferred(), checkpoint = deferred()
+  let responding = false, checkpointRunning = false, resolutions = 0, queuedResolutions = 0
+  const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+    respond: async () => { responding = true; await response.promise; return 'delivered' }
+  })
+  let appId = 'refresh/old'
+  const resolve = async () => { resolutions++; return { appId, program, options: persistent(appId), current: () => true } }
+  const request = () => h.postAppRefresh('refresh', resolve, () => true)
+  external(program, encoded(), appId)
+  const old = disk.get(stateFile(appId))
+  let pending
+  try {
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await until(() => responding)
+    records.length = 0
+    request()
+    const settled = watch(h.whenAppRefreshSettled('refresh')), idle = watch(h.whenIdle())
+    await microtasks()
+    pending = widgetBackground.checkpoint(async grant => {
+      assert(grant.alive())
+      checkpointRunning = true
+      await checkpoint.promise
+    })
+    h.postAppRefresh('other', async () => { queuedResolutions++; return null }, () => true)
+    request()
+    advance(WIDGET_ACTION_MAX_MS + 1)
+    await microtasks()
+    assert.equal(widgetBackground.busy(), true)
+    assert.equal(checkpointRunning, false)
+    assert.equal(resolutions, 1)
+    assert.equal(queuedResolutions, 0)
+    assert.equal(settled.done, false)
+    assert.equal(idle.done, false)
+    assert.equal(background.requests.length, 1)
+    assert.equal(count('task-submit'), 0)
+    assert.equal(count('log-warn'), 0)
+    response.resolve()
+    await until(() => checkpointRunning)
+    request()
+    await microtasks()
+    assert.equal(resolutions, 1)
+    assert.equal(queuedResolutions, 0)
+    assert.equal(settled.done, false)
+    assert.equal(background.requests.length, 2)
+    assert.equal(count('task-submit'), 0)
+    appId = 'refresh/new'
+    external(program, encoded(), appId)
+    checkpoint.resolve()
+    await finish(pending)
+    await finish(settled)
+    await finish(idle)
+    assert.equal(resolutions, 2)
+    assert.equal(queuedResolutions, 1)
+    assert.equal(disk.get(stateFile('refresh/old')), old)
+    const committed = h.committedState(appId)
+    assert.equal(committed.version.revision, 2)
+    assert.equal(stateOf(committed.encoded).refreshes, 1)
+    assert.equal(count('save'), 1)
+    assert.deepEqual(background.requests.map(r => r.reason), ['VERA widget action', 'VERA state checkpoint', 'VERA widget action'])
+    assert.deepEqual(background.cancellations, [1, 2, 3])
+    assert.equal(widgetBackground.busy(), false)
+  } finally {
+    response.resolve()
+    checkpoint.resolve()
+    if (pending) await finish(pending)
+    await finish(h.whenIdle())
+  }
+})
+
+for (const mode of ['not current', 'recent UI refresh', 'elapsed UI refresh interval']) {
+  test('APP refresh revalidates after checkpoint contention: ' + mode, async () => {
+    const { APP_REFRESH_MIN_INTERVAL_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
+    const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
+    const h = host(), appId = 'project/version', gate = deferred()
+    let current = true, resolutions = 0
+    external(program, encoded(), appId)
+    const checkpoint = widgetBackground.checkpoint(async () => { await gate.promise })
+    try {
+      h.postAppRefresh('project', async () => {
+        resolutions++
+        return { appId, program, options: persistent(), current: () => true }
+      }, () => current)
+      const settled = watch(h.whenAppRefreshSettled('project'))
+      await microtasks()
+      assert.equal(resolutions, 1)
+      assert.equal(settled.done, false)
+      assert.equal(background.requests.length, 1)
+      assert.equal(count('task-submit'), 0)
+      if (mode === 'not current') current = false
+      else {
+        await finish(h.acquire('', program, persistent(), probe().subscriber))
+        assert.equal(stateOf(h.committedState(appId).encoded).refreshes, 1)
+        assert.equal(settled.done, false)
+        if (mode === 'elapsed UI refresh interval') advance(APP_REFRESH_MIN_INTERVAL_MS)
+      }
+      const before = disk.get(stateFile()), saves = count('save')
+      gate.resolve()
+      await finish(checkpoint)
+      await finish(settled)
+      await finish(h.whenIdle())
+      if (mode === 'elapsed UI refresh interval') {
+        assert.equal(resolutions, 2)
+        assert.equal(background.requests.length, 2)
+        assert.equal(count('save'), saves + 1)
+        assert.equal(stateOf(h.committedState(appId).encoded).refreshes, 2)
+      } else {
+        assert.equal(resolutions, 1)
+        assert.equal(background.requests.length, 1)
+        assert.equal(count('save'), saves)
+        assert.equal(disk.get(stateFile()), before)
+      }
+      assert.equal(widgetBackground.busy(), false)
+    } finally {
+      gate.resolve()
+      await finish(checkpoint)
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const mode of ['denial', 'disposal']) {
+  test('APP refresh ' + mode + ' terminates a background availability wait without retry', async () => {
+    const { APP_REFRESH_MIN_INTERVAL_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
+    const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
+    const h = host(), appId = 'project/version'
+    external(program, encoded(), appId)
+    const before = disk.get(stateFile()), grant = widgetBackground.acquireAction(() => {})
+    assert(grant)
+    let resolutions = 0
+    try {
+      h.postAppRefresh('project', async () => {
+        resolutions++
+        return { appId, program, options: persistent(), current: () => true }
+      }, () => true)
+      const settled = watch(h.whenAppRefreshSettled('project'))
+      await microtasks()
+      assert.equal(settled.done, false)
+      assert.equal(resolutions, 1)
+      assert.equal(background.requests.length, 1)
+      if (mode === 'disposal') {
+        await finish(h.dispose())
+        assert.equal(widgetBackground.busy(), true)
+        await finish(settled)
+        grant.release()
+      } else {
+        background.request = () => { throw Error('denied') }
+        grant.release()
+        await finish(settled)
+        assert.equal(records.filter(r => r.type === 'log-warn' && r.message.includes('RESOURCE_DENIED')).length, 1)
+        background.request = null
+      }
+      advance(APP_REFRESH_MIN_INTERVAL_MS)
+      await finish(h.whenIdle())
+      assert.equal(resolutions, mode === 'denial' ? 2 : 1)
+      assert.equal(background.requests.length, mode === 'denial' ? 2 : 1)
+      assert.equal(count('task-submit'), 0)
+      assert.equal(disk.get(stateFile()), before)
+      assert.equal(widgetBackground.busy(), false)
+    } finally {
+      grant.release()
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+test('APP refresh rejects disallowed and multiple effects and retains its lease through the effect-result commit', async () => {
+  const source = vera('VeraSource'), fetch = source.sourceFetch, network = deferred(), unrelated = deferred()
+  const call = `sdk.call("${source.SOURCE_TARGET}", [], "answered");`
+  const saved = [], h = host(null, id => saved.push(id))
+  const request = (projectId, refresh) => {
+    const appId = projectId + '/version', program = compile(fixture({ refresh: 'state.n = state.n + 10; ' + refresh }))
+    external(program, encoded(), appId)
+    h.postAppRefresh(projectId, async () => ({ appId, program, options: persistent(appId), current: () => true }), () => true)
+    return appId
+  }
+  let fetches = 0, task
+  source.sourceFetch = () => { fetches++; return network.promise }
+  try {
+    for (const [id, refresh] of [['bad', effect('refresh')], ['multiple', call + call]]) {
+      records.length = 0
+      const appId = request(id, refresh)
+      await finish(h.whenAppRefreshSettled(id))
+      const committed = h.committedState(appId)
+      assert.equal(committed.version.revision, 1)
+      assert.equal(stateOf(committed.encoded).n, 1)
+      assert(records.some(record => record.type === 'log-warn' && record.message.includes('EFFECT_UNAVAILABLE')))
+      assert.equal(count('save'), 0)
+    }
+    assert.equal(fetches + count('save'), 0)
+    assert.deepEqual(saved, [])
+    const appId = request('project', call)
+    const settled = watch(h.whenAppRefreshSettled('project'))
+    await until(() => fetches === 1)
+    await finish(h.whenAppRefreshSettled('absent'))
+    assert.equal(settled.done, false)
+    h.postAppRefresh('unrelated', async () => { await unrelated.promise; throw Error('target lookup failed') }, () => true)
+    const other = watch(h.whenAppRefreshSettled('unrelated'))
+    const lease = [...h.leases.values()][0], idle = watch(h.whenIdle())
+    assert.equal(h.committedState(appId).version.revision, 2)
+    assert.equal(lease.ui, false)
+    assert.equal(widgetBackground.busy(), true)
+    worker.taskpool.plans.push({ hold: true })
+    network.resolve('ok')
+    await until(() => {
+      task = worker.taskpool.executions.find(entry => !entry.finished && entry.args[2].kind === 'commit')
+      return task !== undefined
+    })
+    assert.equal(lease.record.current.kind, 'WIDGET_EFFECT')
+    assert.equal(lease.record.current.lease, lease)
+    assert.equal(idle.done, false)
+    assert.equal(settled.done, false)
+    assert.equal(other.done, false)
+    assert.equal(widgetBackground.busy(), true)
+    worker.taskpool.finish(task)
+    await finish(settled)
+    const committed = h.committedState(appId)
+    assert.equal(committed.version.revision, 3)
+    assert.equal(stateOf(committed.encoded).n, 13)
+    assert.deepEqual(saved, ['project', 'project'])
+    assert.equal(h.leases.size, 0)
+    assert.equal(widgetBackground.busy(), false)
+    assert.equal(other.done, false)
+    assert.equal(idle.done, false)
+    unrelated.resolve()
+    await finish(other)
+    await finish(idle)
+    assert(records.some(record => record.type === 'log-warn' && record.message.includes('target lookup failed')))
+  } finally {
+    unrelated.resolve()
+    network.resolve('cleanup')
+    if (task && !task.finished) worker.taskpool.finish(task)
+    source.sourceFetch = fetch
+    await finish(h.whenIdle())
+  }
 })
 
 test('dormant widget preparation overrun rejects without mutation and refreshes the current source', async () => {
@@ -4480,6 +4790,7 @@ test('dormant widget action validates descriptors, commits once, and holds throu
       assert.equal(response, f.released() === 0 ? 'committed' : 'stale')
       assert(alive())
       await gate.promise
+      return response === 'stale' ? 'failed' : 'delivered'
     }
   })
   const revision = f.action.sourceVersion.revision
@@ -4500,8 +4811,30 @@ test('dormant widget action validates descriptors, commits once, and holds throu
   accepted(h.postWidgetAction(a, f.action, f.dependencies))
   await finish(h.whenIdle())
   assert.equal(f.diagnostics.at(-1).outcome, 'stale')
+  assert.equal(f.diagnostics.at(-1).delivery, 'failed')
   assert.equal((await snapshot(h, a)).calls, 1)
   assert.equal(p.errors.length, 0)
+})
+
+test('widget response diagnostics distinguish delivery results from durable execution', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.basic, persistent())
+  for (const result of ['delivered', 'failed', 'superseded', 'unbound', 'throw']) {
+    const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
+      respond: async () => {
+        if (result === 'throw') throw Error('delivery refused')
+        return result
+      }
+    })
+    p.reset()
+    accepted(h.postWidgetAction(a, f.action, f.dependencies))
+    await finish(h.whenIdle())
+    assert.equal(h.committedState(a.appId).version.revision, f.action.sourceVersion.revision + 1)
+    assert.deepEqual(f.diagnostics.map(({ outcome, reason, delivery }) => [outcome, reason, delivery]),
+      [['executed', '', result === 'throw' ? 'failed' : result]])
+    assert.equal(p.saved.length, 1)
+    assert.equal(p.errors.length, 0)
+    assert.equal(f.released(), 1)
+  }
 })
 
 test('dormant touch repeats without a turn and typed arguments reject extra fields and out-of-bounds points', async () => {
@@ -4642,6 +4975,7 @@ function settleTick(state: AppState, ms: number): AppState {
       assert.equal(f.released(), 0)
       const committed = h.committedState(a.appId)
       responses.push({ response, revision: committed.version.revision, n: stateOf(committed.encoded).n })
+      return 'failed'
     }
   })
   const gate = actors[0].hold('runSettleTurn'), revision = f.action.sourceVersion.revision
@@ -4660,6 +4994,8 @@ function settleTick(state: AppState, ms: number): AppState {
     await finish(h.whenIdle())
     assert.deepEqual(responses, [{ response: 'committed', revision: revision + 2, n: 5 }])
     assert.equal(f.diagnostics.at(-1).settle.outcome, 'rested')
+    assert.equal(f.diagnostics.at(-1).outcome, 'executed')
+    assert.equal(f.diagnostics.at(-1).delivery, 'failed')
     assert.deepEqual(p.saved, ['project', 'project'])
     assert.deepEqual(scheduled, ['project', 'project'])
     assert.equal(f.released(), 1)
@@ -4692,7 +5028,7 @@ test('dormant source effects and result commits remain host-owned until response
   }
   const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'change', value: 2 }], {
     effect: async effect => { request = effect; return network.promise },
-    respond: async () => { assert(settled); await cacheWrite.promise }
+    respond: async () => { assert(settled); await cacheWrite.promise; return 'delivered' }
   })
   f.action.actionId = 'change'
   p.reset()
@@ -5017,7 +5353,7 @@ for (const expired of [false, true]) {
     const response = deferred(), checkpoint = deferred(), diagnostics = []
     let responding = false, work = 0, duplicateWork = 0
     const f = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }], {
-      respond: async () => { responding = true; await response.promise }
+      respond: async () => { responding = true; await response.promise; return 'delivered' }
     })
     const completion = actors[0].hold('checkpointBackground')
     let pending

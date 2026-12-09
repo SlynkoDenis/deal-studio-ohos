@@ -70,9 +70,13 @@ function fixture(options = {}) {
       assert.equal(dependencies['../vera/VeraPermissions'].AbilityContext.value, ability.context);
       assert(initialization.includes('store') && initialization.includes('bindings'));
       initialization.push('host');
-      return { committedState: appId => appId, async checkpointBackground() {
-        if (options.checkpointError) throw Error('checkpoint failed');
-      } };
+       return { committedState: appId => appId,
+         async whenAppRefreshSettled(id) { options.onAppBarrier?.(id); },
+
+        postAppRefresh(id, resolveTarget, current) { options.onAppRefresh?.({ id, resolveTarget, current }); },
+        async checkpointBackground() {
+          if (options.checkpointError) throw Error('checkpoint failed');
+        } };
     } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error(...args) { errors.push(args); } } },
     '../components/LaunchTrust': loadSource(path.join(sourceRoot, 'components/LaunchTrust.ets')),
@@ -88,9 +92,12 @@ function fixture(options = {}) {
     '../vera/FormBindings': { formBindings: { init() { initialization.push('bindings'); } },
       async refreshFormBindings() { initialization.push('refreshBindings'); } },
     '../vera/FormUpdater': {
-      configureCardRefreshCommittedReader(reader) { committedReader = reader; initialization.push('reader'); },
-      removeWidgetState() {},
-      async sweepWidgetSnapshots() {},
+       configureCardRefreshCommittedReader(reader) { committedReader = reader; initialization.push('reader'); },
+       configureCardRefreshAppBarrier(reader) { options.barrier = reader; initialization.push('barrier'); },
+       removeWidgetState() {},
+       async sweepWidgetSnapshots() {},
+       async refreshForms() { initialization.push('reconcile'); options.onReconcile?.(options.barrier); },
+      resolveAppRefreshTarget(id, current) { return options.resolveAppRefreshTarget?.(id, current); },
       BACKGROUND_FLUSH_MS: 3000,
       async flushCardRefreshes(budget) { if (options.flush) options.flush(budget); }
     },
@@ -116,11 +123,11 @@ function fixture(options = {}) {
     }
   };
   const mod = { exports: {} };
-  new Function('require', 'module', 'exports', 'LocalStorage', compiled.outputText)(name => {
+  new Function('require', 'module', 'exports', 'LocalStorage', 'AppStorage', compiled.outputText)(name => {
     if (Object.hasOwn(dependencies, name)) { return dependencies[name]; }
     if (name === '@kit.ArkUI' || name.startsWith('../vera/')) { return {}; }
     throw Error('Unexpected ability dependency: ' + name);
-  }, mod, mod.exports, LocalStorage);
+  }, mod, mod.exports, LocalStorage, { setOrCreate() {} });
   const ability = new mod.exports.default();
   ability.context = { filesDir: '/fixture/files', async setOnNewWantSkipScenarios() {} };
   ability.callee = {};
@@ -131,6 +138,7 @@ function fixture(options = {}) {
       paths: [],
       size() { return this.paths.length; },
       getAllPathName() { return this.paths.map(info => info.name); },
+      getParamByIndex(index) { return this.paths[index]?.param; },
       popToIndex(index, animated = true) {
         if (index < 0 || index >= this.paths.length) { return; }
         this.paths.splice(index + 1);
@@ -381,6 +389,64 @@ async function test(name, run) {
 }
 
 (async () => {
+  await test('APP refresh tracks the foreground project and waits for runner attachment', async () => {
+    const requests = [], reconciliations = [], barriers = [];
+    const f = await ready({ onAppRefresh: request => requests.push(request),
+      onReconcile(barrier) { reconciliations.push(requests.length); barrier(project.id); },
+      onAppBarrier(id) { barriers.push(id); },
+      async resolveAppRefreshTarget(id, current) { return current() ? { id, current } : null; } });
+    f.ability.onCreate({}, callLaunch);
+    const { session, stack } = f.stage;
+    f.ability.onForeground();
+    assert.equal(requests.length, 0);
+
+    const projectSource = fs.readFileSync(path.join(sourceRoot, 'pages/ProjectPage.ets'), 'utf8');
+    const details = projectPath();
+    stack.paths.push(details);
+    const page = { params: details.param, project, navigationSession: session, reload() {}, closePanels() {} };
+    extractMethods(projectSource, ['destinationShown', 'destinationHidden'], page,
+      { ProjectShortcutState: { Unknown: 'unknown' } });
+    page.destinationShown();
+    assert.deepEqual(requests.map(request => request.id), [project.id]);
+    assert.equal((await requests[0].resolveTarget()).current, requests[0].current);
+
+    const runnerSource = fs.readFileSync(path.join(sourceRoot, 'pages/RunnerPage.ets'), 'utf8');
+    const route = runnerPath('project-2');
+    stack.paths.push(route);
+    assert.equal(requests[0].current(), false);
+    const runner = { params: route.param, navigationSession: session, persistKey: 'project-2/' + runnable.id,
+      destinationHidden: true, actorAttached: false };
+    extractMethods(runnerSource, ['showDestination', 'hideDestination', 'onActorAttached', 'registerOpenProject'], runner);
+    runner.showDestination();
+    page.destinationHidden();
+    assert.equal(requests.length, 1);
+    runner.onActorAttached('wrong-app');
+    assert.equal(requests.length, 1);
+    runner.onActorAttached(runner.persistKey);
+    assert.deepEqual(requests.map(request => request.id), [project.id, 'project-2']);
+    f.ability.onBackground();
+    assert.equal(requests[1].current(), false);
+    f.ability.onForeground();
+    assert.deepEqual(requests.map(request => request.id), [project.id, 'project-2', 'project-2']);
+    assert.equal(requests[2].current(), true);
+    assert.deepEqual(reconciliations, [0, 0, 3]);
+    assert.deepEqual(barriers, [project.id, project.id, project.id]);
+    runner.hideDestination();
+    stack.paths.pop();
+    const reopened = runnerPath('project-2');
+    stack.paths.push(reopened);
+    const reopenedRunner = { params: reopened.param, navigationSession: session, persistKey: runner.persistKey,
+      destinationHidden: true, actorAttached: false };
+    extractMethods(runnerSource, ['showDestination', 'onActorAttached', 'registerOpenProject'], reopenedRunner);
+    reopenedRunner.onActorAttached(reopenedRunner.persistKey);
+    assert.equal(requests.length, 3, 'attachment alone is not visibility');
+    reopenedRunner.showDestination();
+    assert.equal(requests.length, 4);
+    assert.equal(await requests[2].resolveTarget(), null, 'reopening the same project does not revive its previous request');
+    assert.equal(requests[3].current(), true);
+    f.ability.onWindowStageDestroy();
+    assert.equal(requests[3].current(), false);
+  });
   await test('background widget flush uses remaining coordinated grant even when checkpoint fails', async () => {
     for (const remaining of [null, 0, 250, 5000]) {
       for (const checkpointError of [false, true]) {
@@ -428,15 +494,15 @@ async function test(name, run) {
     for (const name of guards) { f.ability[name] = () => assert.fail('CALL must skip ' + name); }
     f.ability.onCreate(callWant, callLaunch);
     f.ability.onNewWant(callWant, callLaunch);
-    assert.deepEqual(f.initialization, ['settings', 'store', 'bindings', 'host', 'reader', 'callee',
-      'removeListener', 'liveListener', 'refreshBindings']);
+    assert.deepEqual(f.initialization, ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'callee',
+      'removeListener', 'liveListener', 'reconcile']);
     assert.equal(f.readCommitted('project/version'), 'project/version');
     assert.equal(f.ability.vmSafetyLaunchMode, 'normal');
     assert.equal(f.ability.pendingRoute, null);
     guards.forEach((name, index) => { f.ability[name] = saved[index]; });
     f.ability.onNewWant({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
     assert.equal(f.ability.pendingRoute.kind, 'proof');
-    assert.deepEqual(f.initialization.slice(9), ['catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
+    assert.deepEqual(f.initialization.slice(10), ['catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
       'selector', 'settings', 'modelCheck']);
     const stage = f.createStage();
     stage.loaded({});

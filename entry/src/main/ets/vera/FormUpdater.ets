@@ -4,13 +4,15 @@ import { systemDateTime } from '@kit.BasicServicesKit'
 import { formBindingData, formProvider } from '@kit.FormKit'
 import { store } from './ProjectStore'
 import { LiveFrame, WidgetSourceVersion, cardJsonBytes } from '../widget/CardModel'
-import { WidgetAction, compactWidgetDelivery } from '../widget/WidgetAction'
+import { WidgetAction, WidgetSourceDeliveryResult, compactWidgetDelivery } from '../widget/WidgetAction'
 import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame,
   PreparedWidgetFrame, WidgetFrameBudget, WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import type { StateSnapshot } from '../runtime/shared/StatePort'
+import type { AcquireOptions, ProgramRef } from '../runtime/shared/Messages'
+import { deserializeVbc2 } from './VeraInterpreter'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { WidgetStateReader } from '../runtime/WidgetStateReader'
-import { WidgetSnapshotStore } from '../runtime/WidgetSnapshotStore'
+import { WidgetSnapshotEntry, WidgetSnapshotStore } from '../runtime/WidgetSnapshotStore'
 import { veraStateStamp } from './VeraStateStamp'
 import { formBindings, refreshFormBindings, setFormRegistryChanged, setFormRemoved } from './FormBindings'
 import { liveBinding, liveFormRefresh, formRenderNow, STRICT_FORM_RENDER_ENABLED,
@@ -19,7 +21,14 @@ import { AbilityContext } from './VeraPermissions'
 
 export type CardRefreshCommittedReader = (appId: string) => StateSnapshot | null | undefined
 
+export type CardRefreshAppBarrier = (projectId: string) => Promise<void> | null | undefined
+
 let committedReader: CardRefreshCommittedReader | null = null
+let waitForAppRefresh: CardRefreshAppBarrier | null = null
+
+export function configureCardRefreshAppBarrier(reader: CardRefreshAppBarrier): void {
+  waitForAppRefresh = reader
+}
 
 export function configureCardRefreshCommittedReader(reader: CardRefreshCommittedReader): void {
   committedReader = reader
@@ -227,6 +236,10 @@ interface CardBatch {
   reads: Map<string, Promise<CardSource | null>>
   cached: Set<string>
   unavailable: Set<string>
+  reconcile: boolean
+  cacheReads: Map<string, Promise<WidgetSnapshotEntry | null>>
+  cacheDigestSource: CardSource | null
+  cacheDigest: string
 }
 
 interface DeliveredCardVersion {
@@ -444,7 +457,7 @@ function rememberSource(source: CardSource, authoritative: boolean = false): Car
 }
 
 async function readCardSource(identity: CardReadIdentity, current: () => boolean,
-    immediate: boolean): Promise<CardSource | null> {
+    immediate: boolean, reconcile: boolean = false): Promise<CardSource | null> {
   let program = identity.program
   if (program.versionId.length === 0 || program.vbc2.length === 0) { return null }
   let resident = residentIfCurrent(program)
@@ -456,7 +469,10 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
   }
   if (!current()) { throw new Error('Widget refresh superseded') }
   let snapshot = actorSnapshot(program.appId)
-  if (snapshot === null) { throw new CardSourceUnavailableError() }
+  if (snapshot === null) {
+    if (reconcile) { reconcileDiagnostic(program.appId, 'UNAVAILABLE') }
+    throw new CardSourceUnavailableError()
+  }
   let source: CardSource
   if (snapshot !== undefined) {
     source = snapshotSource(snapshot)
@@ -464,10 +480,14 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
     let load = await new WidgetStateReader(store.stateRoot()).readCommitted(program.appId, stamp)
     if (!current()) { throw new Error('Widget refresh superseded') }
     snapshot = actorSnapshot(program.appId)
-    if (snapshot === null) { throw new CardSourceUnavailableError() }
+    if (snapshot === null) {
+      if (reconcile) { reconcileDiagnostic(program.appId, 'UNAVAILABLE') }
+      throw new CardSourceUnavailableError()
+    }
     if (snapshot !== undefined) {
       source = snapshotSource(snapshot)
     } else {
+      if (reconcile && load.kind !== 'READY') { reconcileDiagnostic(program.appId, load.kind) }
       if (load.kind === 'ABSENT') {
         if (knownSources.has(program.appId)) { throw new Error('Widget committed state became absent') }
         resetUnavailableCard(program.projectId)
@@ -483,7 +503,10 @@ async function readCardSource(identity: CardReadIdentity, current: () => boolean
   if (source.appId !== program.appId || source.stamp !== stamp) { throw new Error('Widget committed identity mismatch') }
   return frameTask((): CardSource => {
     let latest = actorSnapshot(program.appId)
-    if (latest === null) { throw new CardSourceUnavailableError() }
+    if (latest === null) {
+      if (reconcile) { reconcileDiagnostic(program.appId, 'UNAVAILABLE') }
+      throw new CardSourceUnavailableError()
+    }
     let committed = latest !== undefined ? snapshotSource(latest) : source
     if (committed.appId !== program.appId || committed.stamp !== stamp) {
       throw new Error('Widget committed identity mismatch')
@@ -510,8 +533,43 @@ function sourceCurrent(identity: CardReadIdentity, source: CardSource | null): b
   return known !== undefined && known !== null && sameContent(source, known)
 }
 
-function newBatch(): CardBatch {
-  return { reads: new Map<string, Promise<CardSource | null>>(), cached: new Set<string>(), unavailable: new Set<string>() }
+function newBatch(reconcile: boolean = false): CardBatch {
+  return { reads: new Map<string, Promise<CardSource | null>>(), cached: new Set<string>(), unavailable: new Set<string>(),
+    reconcile: reconcile, cacheReads: new Map<string, Promise<WidgetSnapshotEntry | null>>(), cacheDigestSource: null,
+    cacheDigest: '' }
+}
+
+function reconcileDiagnostic(appId: string, result: string, dimension: number = 0,
+    cachedRevision: number = -1, committedRevision: number = -1): void {
+  console.info('WIDGET_RECONCILE appId=' + appId + ' dimension=' + dimension + ' cachedRevision=' + cachedRevision +
+    ' committedRevision=' + committedRevision + ' result=' + result)
+}
+
+function readReconcileCache(identity: CardReadIdentity, batch: CardBatch): Promise<WidgetSnapshotEntry | null> {
+  let key = identity.program.appId + ':' + identity.dimension.toString()
+  let reading = batch.cacheReads.get(key)
+  if (reading === undefined) {
+    reading = deliveryCache().then((cache: WidgetSnapshotStore): Promise<WidgetSnapshotEntry | null> =>
+      cache.read(identity.program.appId, identity.dimension)).catch((): null => null)
+    batch.cacheReads.set(key, reading)
+  }
+  return reading
+}
+
+function matchingCacheFrame(entry: WidgetSnapshotEntry | null, identity: CardReadIdentity, source: CardSource,
+    batch: CardBatch): LiveFrame | undefined {
+  let program = identity.program
+  if (entry === null || !source.format2 || entry.appId !== program.appId || entry.dimension !== identity.dimension ||
+      entry.versionId !== program.versionId || entry.sourceVersion.versionId !== program.versionId ||
+      entry.sourceVersion.revision !== source.revision || entry.sourceVersion.stamp !== source.stamp ||
+      entry.sourceVersion.stateDigest.length === 0 || entry.frame.title !== program.title || entry.frame.icon !== program.icon) {
+    return undefined
+  }
+  if (batch.cacheDigestSource === null || !sameContent(batch.cacheDigestSource, source)) {
+    batch.cacheDigest = stateDigestOf(source.encoded)
+    batch.cacheDigestSource = source
+  }
+  return entry.sourceVersion.stateDigest === batch.cacheDigest ? entry.frame : undefined
 }
 
 function compactCard(frame: LiveFrame): CompactCardFrame {
@@ -542,10 +600,14 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
   let program = identity.program
   let reading = batch.reads.get(program.appId)
   if (reading === undefined) {
-    reading = readCardSource(identity, sharedRead ? (): boolean => identity.current(false) : current, immediate)
+    reading = readCardSource(identity, sharedRead ? (): boolean => identity.current(false) : current, immediate, batch.reconcile)
     batch.reads.set(program.appId, reading)
   }
   let source = await reading
+  let entry: WidgetSnapshotEntry | null = null
+  if (batch.reconcile && source !== null && source.format2 && current()) {
+    entry = await readReconcileCache(identity, batch)
+  }
   let built: ResidentCardSource | null = null
   return frameTask((budget: WidgetFrameBudget, buildStarted: number): MainCardBinding => {
     if (program.versionId.length > 0 && program.vbc2.length > 0) {
@@ -575,7 +637,13 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
     if (prepared.failure !== null) { throw prepared.failure }
     let failure = prepared.failures.get(identity.dimension)
     if (failure !== undefined) { throw failure }
-    if (resident.prepared === null) {
+    let frame = resident.frames.get(identity.dimension)
+    if (frame === undefined && batch.reconcile) {
+      frame = matchingCacheFrame(entry, identity, source, batch)
+      reconcileDiagnostic(program.appId, frame === undefined ? 'REBUILD' : 'REUSE', identity.dimension,
+        entry?.sourceVersion.revision ?? -1, source.revision)
+    }
+    if (frame === undefined && resident.prepared === null) {
       try {
         resident.prepared = prepareWidgetFrame(program, source.encoded, { vmGeneration: source.generation,
           revision: source.revision, stamp: source.stamp, stateDigest: source.format2 ? undefined : '' }, { budget: budget })
@@ -585,7 +653,6 @@ async function prepareMainBinding(identity: CardReadIdentity, current: () => boo
       }
     }
     built = resident
-    let frame = resident.frames.get(identity.dimension)
     try {
       if (frame === undefined) {
         frame = buildWidgetFrame(resident.prepared!, identity.dimension, { budget: budget })
@@ -780,6 +847,49 @@ function sourceCardAllowed(formId: string, hold?: SourceCardHold): boolean {
   return hold === undefined ? holds === undefined : holds !== undefined && holds.has(hold)
 }
 
+export interface WidgetActionTarget {
+  appId: string
+  program: ProgramRef
+  options: AcquireOptions
+  current: () => boolean
+}
+
+export async function resolveAppRefreshTarget(projectId: string, isCurrent: () => boolean): Promise<WidgetActionTarget | null> {
+  if (projectId.length === 0 || !isCurrent()) { return null }
+  try {
+    await refreshMainBindings()
+    if (!isCurrent() || formBindings.formsFor(projectId).length === 0) { return null }
+    const project = store.getProject(projectId)
+    if (project === null) { return null }
+    const version = store.getLatestVersion(projectId)
+    if (version === null || version.vbc2.length === 0) { return null }
+    const createdAt = project.createdAt
+    const versionId = version.id
+    const vbc2 = version.vbc2
+    const functions = deserializeVbc2(vbc2).functions
+    if (!functions.some((fn): boolean => fn.name === 'widget') ||
+        !functions.some((fn): boolean => fn.name === 'widgetRefresh')) { return null }
+    const appId = projectId + '/' + versionId
+    const program: ProgramRef = { vbc2: vbc2, stamp: veraStateStamp(vbc2) }
+    const options: AcquireOptions = { mode: 'LIVE_PERSISTENT', persistKey: appId, seedState: '' }
+    const current = (): boolean => {
+      if (!isCurrent()) { return false }
+      try {
+        if (formBindings.formsFor(projectId).length === 0 || store.getProject(projectId)?.createdAt !== createdAt) {
+          return false
+        }
+        const live = store.getLatestVersion(projectId)
+        return live !== null && live.id === versionId && live.vbc2 === vbc2
+      } catch { return false }
+    }
+    const target: WidgetActionTarget = { appId: appId, program: program, options: options, current: current }
+    return target
+  } catch (error) {
+    if (isCurrent()) { console.warn('VERA-FORM APP refresh target: ' + (error as Error).message) }
+    return null
+  }
+}
+
 export function widgetActionTargetCurrent(action: WidgetAction): boolean {
   let projectId = formBindings.projectFor(action.formId)
   if (projectId.length === 0 || formBindings.dimensionFor(action.formId) !== action.subtype) { return false }
@@ -810,10 +920,10 @@ export async function prepareWidgetActionFrame(action: WidgetAction): Promise<Li
 
 export function respondToSourceCard(formId: string, response: 'touch' | 'committed' | 'stale',
     alive: () => boolean, hold?: SourceCardHold,
-    expected?: WidgetAction): Promise<'delivered' | 'superseded' | 'unbound' | 'failed'> {
+    expected?: WidgetAction): Promise<WidgetSourceDeliveryResult> {
   let sourceHold = hold === undefined && sourceCardAllowed(formId) ? holdSourceCard(formId) : hold
   let request = beginCardRequest(true)
-  return track((async (): Promise<'delivered' | 'superseded' | 'unbound' | 'failed'> => {
+  return track((async (): Promise<WidgetSourceDeliveryResult> => {
     let identity: CardReadIdentity | null = null
     let current = (): boolean => alive() && sourceCardAllowed(formId, sourceHold)
     try {
@@ -878,7 +988,7 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
       let binding: formBindingData.FormBindingData
       if (live && mainProcess) {
         const pending = pendingLivePrograms.get(projectId)
-        let allowAbsent = pending !== undefined && pending.appId === identity.program.appId &&
+        let allowAbsent = !batch.reconcile && pending !== undefined && pending.appId === identity.program.appId &&
           identity.program.vbc2.length > 0 && await frameTask((): boolean =>
             pending.programKey === residentProgram(identity.program).programKey, current, false)
         data = await prepareMainBinding(identity, current, batch, false, allowAbsent)
@@ -905,28 +1015,61 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
 
 function refreshRunningForms(excludeFormId: string, includeLive: boolean, sourceCatchups?: Set<string>): Promise<void> {
   let request = beginCardRequest()
-  return track((async (): Promise<void> => {
+  return (async (): Promise<void> => {
+    let work: Promise<void>[] = []
     try {
-      await refreshMainBindings()
-      let live = new Set<string>(formBindings.liveIds())
-      let batch = newBatch()
+      await track((async (): Promise<void> => {
+        await refreshMainBindings()
+        let live = new Set<string>(formBindings.liveIds())
+        let batch = newBatch()
 
-      await Promise.all(formBindings.runningIds().filter((formId: string): boolean => formId !== excludeFormId &&
-        (sourceCatchups !== undefined ? sourceCatchups.has(formId) && live.has(formId) :
-          (live.has(formId) ? includeLive : true))).map(async (formId: string): Promise<void> => {
-        let projectId = formBindings.projectFor(formId)
-        if (sourceCatchups !== undefined && projectId.length === 0) { return }
-        try {
-          await updateCardById(formId, live.has(formId), projectId, true, request, batch, sourceCatchups === undefined)
-        } catch (error) {
-          console.warn('VERA-FORM refresh: ' + (error as Error).message)
-          if (error instanceof CardSourceUnavailableError) { retryUnavailableCard(projectId, batch) }
+        let update = async (formId: string, projectId: string, cardRequest: CardRequest, cardBatch: CardBatch): Promise<void> => {
+          try {
+            await updateCardById(formId, live.has(formId) || cardBatch.reconcile, projectId, true, cardRequest, cardBatch,
+              sourceCatchups === undefined)
+          } catch (error) {
+            console.warn('VERA-FORM refresh: ' + (error as Error).message)
+            if (error instanceof CardSourceUnavailableError) { retryUnavailableCard(projectId, cardBatch) }
+          }
         }
-      }))
+        let projects = new Set<string>()
+        for (let formId of formBindings.runningIds()) {
+          if (formId === excludeFormId || (sourceCatchups !== undefined ? !sourceCatchups.has(formId) || !live.has(formId) :
+              live.has(formId) && !includeLive)) { continue }
+          let projectId = formBindings.projectFor(formId)
+          if (sourceCatchups !== undefined && projectId.length === 0) { continue }
+          if (includeLive && sourceCatchups === undefined && live.has(formId) && projectId.length > 0) {
+            projects.add(projectId)
+          } else { work.push(track(update(formId, projectId, request, batch), activeUpdates)) }
+        }
+        for (let projectId of projects) {
+          work.push((async (): Promise<void> => {
+            let waiting: Promise<void> | null | undefined
+            try { waiting = waitForAppRefresh?.(projectId) }
+            catch (_error) { waiting = undefined }
+            let deferred = waiting !== undefined && waiting !== null
+            if (waiting !== undefined && waiting !== null) { await waiting.catch((): void => {}) }
+            await track((async (): Promise<void> => {
+              let cardRequest = deferred ? beginCardRequest() : request
+              try {
+                if (deferred) { await refreshMainBindings() }
+                let cardBatch = newBatch(true)
+                await Promise.all(formBindings.formsFor(projectId).filter((id: string): boolean => id !== excludeFormId)
+                  .map((id: string): Promise<void> => update(id, projectId, cardRequest, cardBatch)))
+              } catch (error) {
+                console.warn('VERA-FORM reconcile: ' + (error as Error).message)
+              } finally {
+                if (deferred) { activeRequests.delete(cardRequest) }
+              }
+            })(), activeUpdates)
+          })())
+        }
+      })(), activeUpdates)
+      await Promise.all(work)
     } catch (error) {
       console.warn('VERA-FORM list: ' + (error as Error).message)
     } finally { activeRequests.delete(request) }
-  })(), activeUpdates)
+  })()
 }
 
 export function refreshForms(excludeFormId: string = ''): Promise<void> {

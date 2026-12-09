@@ -1630,23 +1630,24 @@ const hostBaseline = {
     'hasEffects = this.host.pendingEffects.length > 0;', 'this.host.effectsAllowed = false;',
     'this.host.pendingEffects = [];', 'this.host.effectsAllowed = false;', 'this.host.pendingEffects = [];',
     'this.host.pendingEffects = [];', 'this.host.pendingEffects = [];', 'this.host.pendingEffects = [];',
-    'effects = this.host.pendingEffects', 'this.host.pendingEffects = [];', 'before !== null && effects.length === 0', 'await this.publish(result, effects, owner, render);',
+    'effects = this.host.pendingEffects', 'this.host.pendingEffects = [];', 'before !== null && effects.length === 0', 'await this.publish(result, effects, owner, render, hooks?.widgetView === true);',
     'this.host.pendingEffects = [];', 'this.host.effectsAllowed = false;'
   ],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.runWidgetTurn': [
     'pending = this.host.pendingEffects',
     'pending.length > 1 || pending.some((effect: HostEffect): boolean => effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)',
-    'effects = pending.length;', 'effects === 0', 'this.host.pendingEffects = [];',
+    'effects = pending.length;', "source === 'INPUT' && effects === 0",
     'return { revision: result.revision, effects: effects, settlePending: settlePending };'
   ],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.runSettleTurn': [
     'this.host.effectsAllowed = false;', 'this.host.effectsAllowed = true;', 'this.host.pendingEffects = [];'
   ],
-  'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.publish': ['await this.publishOwned(result, effects, owner, render);'],
+  'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.publish': ['await this.publishOwned(result, effects, owner, render, widgetView);'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.publishOwned': [
     'effects.length > 0', 'this.callbacks.effects({ mode: version.mode, vmGeneration: version.vmGeneration, stateRevision: version.stateRevision, effects: effects });'
   ],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.executePure': ['this.host.effectsAllowed = false;', 'this.host.pendingEffects = [];'],
+  'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.executeWidgetView': ['this.host.pendingEffects = [];'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.fence': ['this.host.effectsAllowed = false;', 'this.host.pendingEffects = [];'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActor': ['private host: UiHostEnvironment | null = null;'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActorMemoryRuntime': ['host: UiHostEnvironment | null = null;'],
@@ -1812,7 +1813,7 @@ function hostSources() {
       const file = path.join(dir, item.name)
       if (item.isDirectory()) walk(file)
       else if (item.isFile() && hostGuardCoverage.extensions.includes(path.extname(file))) {
-        sources.set(path.relative(repo, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8'))
+        sources.set(path.relative(repo, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'))
       }
     }
   }
@@ -1966,7 +1967,7 @@ const hostBodyBaseline = {
       if (before !== null && effects.length === 0) {
         try { render = this.state.captureWorkingSnapshot() !== before } catch (_error) {}
       }
-      await this.publish(result, effects, owner, render)
+      await this.publish(result, effects, owner, render, hooks?.widgetView === true)
       return result
     } catch (error) {
       this.host.pendingEffects = []
@@ -1987,7 +1988,7 @@ const hostBodyBaseline = {
   }`,
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.publish': `{
     this.publications++
-    try { await this.publishOwned(result, effects, owner, render) }
+    try { await this.publishOwned(result, effects, owner, render, widgetView) }
     finally { this.publications-- }
   }`,
   'entry/src/main/ets/runtime/AppActor.ets:AppActorTurnCoordinator.publishOwned': `{
@@ -2036,7 +2037,7 @@ const hostBodyBaseline = {
       this.assertOwner(owner)
       this.assertAvailable()
       if (!reading) { throw new AppActorTurnError('STATE_TURN_PENDING', 'view') }
-      return this.executePure(call)
+      return widgetView && call.entry === 'view' ? this.executeWidgetView(call) : this.executePure(call)
     }
     try {
       await this.callbacks.render(version, pure)

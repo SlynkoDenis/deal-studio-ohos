@@ -3,6 +3,7 @@ import { systemDateTime } from '@kit.BasicServicesKit'
 
 export const WIDGET_ACTION_MAX_MS: number = 10000
 export const WIDGET_EFFECT_TIMEOUT_MS: number = 5000
+export const APP_REFRESH_MIN_INTERVAL_MS: number = 60_000
 
 export type BackgroundEvent = 'BG_BEGIN' | 'BG_GRANT' | 'BG_EXPIRED' | 'BG_CANCEL' | 'BG_TIMER_FAILED' | 'BG_SETTLED'
 export type BackgroundOutcome = 'NONE' | 'GRANTED' | 'REFUSED' | 'UNAVAILABLE' | 'INVALID' | 'CALLBACK' |
@@ -19,6 +20,29 @@ export interface WidgetBackgroundGrant {
   alive: () => boolean
   remainingMs: () => number
   release: () => void
+}
+
+export interface WidgetBackgroundAcquireSuccess {
+  status: 'ACQUIRED'
+  grant: WidgetBackgroundGrant
+}
+
+export interface WidgetBackgroundAcquireBusy {
+  status: 'BUSY'
+}
+
+export interface WidgetBackgroundAcquireDenied {
+  status: 'DENIED'
+}
+
+export type WidgetBackgroundAcquireResult =
+  | WidgetBackgroundAcquireSuccess
+  | WidgetBackgroundAcquireBusy
+  | WidgetBackgroundAcquireDenied
+
+export interface WidgetBackgroundWait {
+  promise: Promise<void>
+  cancel: () => void
 }
 
 function now(): number {
@@ -137,6 +161,7 @@ class WidgetBackground {
   private queuedCheckpoint: Promise<void> | null = null
   private runningCheckpoint: Promise<void> | null = null
   private checkpointWake: (() => void) | null = null
+  private availableWaiters: Set<() => void> = new Set<() => void>()
 
   private wakeCheckpoint(): void {
     if (this.action !== null || this.acquiringAction) { return }
@@ -145,25 +170,74 @@ class WidgetBackground {
     if (wake !== null) { wake() }
   }
 
+  private notifyAvailable(): void {
+    if (this.busy()) { return }
+    const waiters = Array.from(this.availableWaiters)
+    this.availableWaiters.clear()
+    waiters.forEach((wake: () => void): void => wake())
+  }
+
+  waitForAvailability(): WidgetBackgroundWait {
+    if (!this.busy()) {
+      const completedWait: WidgetBackgroundWait = {
+        promise: Promise.resolve(),
+        cancel: (): void => {}
+      }
+      return completedWait
+    }
+    let resolvePromise: () => void = (): void => {}
+    let settled = false
+    const promise = new Promise<void>((resolve: () => void): void => { resolvePromise = resolve })
+    const wake = (): void => {
+      if (settled) { return }
+      settled = true
+      this.availableWaiters.delete(wake)
+      resolvePromise()
+    }
+    this.availableWaiters.add(wake)
+    if (!this.busy()) { wake() }
+    return { promise: promise, cancel: wake } as WidgetBackgroundWait
+  }
+
   busy(): boolean {
     return this.action !== null || this.acquiringAction || this.queuedCheckpoint !== null || this.runningCheckpoint !== null
   }
 
-  acquireAction(onExpire: () => void): WidgetBackgroundGrant | null {
-    if (this.busy()) { return null }
+  tryAcquireAction(onExpire: () => void): WidgetBackgroundAcquireResult {
+    if (this.busy()) {
+      const result: WidgetBackgroundAcquireBusy = { status: 'BUSY' }
+      return result
+    }
     this.acquiringAction = true
     try {
-      const grant: WidgetBackgroundGrant | null = requestGrant('VERA widget action', WIDGET_ACTION_MAX_MS, onExpire, (): void => {
+      let grant: WidgetBackgroundGrant | null = null
+      grant = requestGrant('VERA widget action', WIDGET_ACTION_MAX_MS, onExpire, (): void => {
         if (this.action !== grant) { return }
         this.action = null
         this.wakeCheckpoint()
+        this.notifyAvailable()
       })
       this.action = grant
-      return grant
+
+      if (grant === null) {
+        const result: WidgetBackgroundAcquireDenied = { status: 'DENIED' }
+        return result
+      }
+
+      const result: WidgetBackgroundAcquireSuccess = {
+        status: 'ACQUIRED',
+        grant: grant
+      }
+      return result
     } finally {
       this.acquiringAction = false
       this.wakeCheckpoint()
     }
+  }
+
+  acquireAction(onExpire: () => void): WidgetBackgroundGrant | null {
+    const result = this.tryAcquireAction(onExpire)
+    return result.status === 'ACQUIRED' ? result.grant : null
   }
 
   checkpoint(work: (grant: WidgetBackgroundGrant | null) => Promise<void>, diagnostic?: BackgroundDiagnostic): Promise<void> {
@@ -196,6 +270,7 @@ class WidgetBackground {
         settled = true
         report(diagnostic, 'BG_SETTLED', resolved ? 'HOST_RESOLVED' : 'HOST_REJECTED', expired)
         this.runningCheckpoint = null
+        this.notifyAvailable()
       }
     })
     this.queuedCheckpoint = pending

@@ -3,11 +3,12 @@ import { store } from '../vera/ProjectStore'
 import { consent } from '../vera/VeraConsentStore'
 import { common } from '@kit.AbilityKit'
 import { app } from '../components/AppStyle'
-import { AppRouteParams } from '../vera/AppNavigation'
+import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 
 @Component
 export struct RunnerPage {
   params: AppRouteParams = new AppRouteParams()
+  navigationSession: AppNavigationSession | null = null
 
   @Consume('navPathStack') pathStack: NavPathStack
 
@@ -21,11 +22,12 @@ export struct RunnerPage {
   // See VeraPreview's backPressSignal/onBackHandlerChanged for the other half.
   @State hasBackHandler: boolean = false
   @State backPressSignal: number = 0
-  @State destinationHidden: boolean = false
+  @State destinationHidden: boolean = true
   @State shortcutMode: boolean = false
   /** The project's name, once known; a program run from nowhere in a project is just "App". */
   @State title: string = 'App'
   private closing: boolean = false
+  private actorAttached: boolean = false
 
   aboutToAppear(): void {
     let params = this.params
@@ -49,6 +51,31 @@ export struct RunnerPage {
       let project = store.getProject(projectId)
       if (project !== null) { this.title = project!.name }
     }
+  }
+
+  aboutToDisappear(): void {
+    this.hideDestination()
+    this.actorAttached = false
+  }
+
+  private showDestination(): void {
+    this.destinationHidden = false
+    this.registerOpenProject()
+  }
+
+  private hideDestination(): void {
+    this.destinationHidden = true
+    this.navigationSession?.projectHidden(this.params)
+  }
+
+  private onActorAttached(appId: string): void {
+    if (this.persistKey.length === 0 || this.persistKey !== appId) { return }
+    this.actorAttached = true
+    this.registerOpenProject()
+  }
+
+  private registerOpenProject(): void {
+    if (!this.destinationHidden && this.actorAttached) { this.navigationSession?.projectShown(this.params) }
   }
 
   private handleBack(): boolean {
@@ -87,6 +114,7 @@ export struct RunnerPage {
             backPressSignal: this.backPressSignal,
             destinationHidden: this.destinationHidden,
             onBackHandlerChanged: (active: boolean) => { this.hasBackHandler = active },
+            onActorAttached: (appId: string): void => { this.onActorAttached(appId) },
           })
         }
       }.width('100%').height('100%')
@@ -95,7 +123,7 @@ export struct RunnerPage {
     .hideTitleBar(false)
     .hideBackButton(this.shortcutMode)
     .onBackPressed((): boolean => this.handleBack())
-    .onShown(() => { this.destinationHidden = false })
-    .onHidden(() => { this.destinationHidden = true })
+    .onShown(() => { this.showDestination() })
+    .onHidden(() => { this.hideDestination() })
   }
 }

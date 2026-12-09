@@ -30,9 +30,9 @@ struct AppShell {
     if (name === 'library') {
       Index({ params: params })
     } else if (name === 'project') {
-      ProjectPage({ params: params })
+      ProjectPage({ params: params, navigationSession: UIUtils.getTarget(this.session) })
     } else if (name === 'runner' || name === 'isolatedRunner') {
-      RunnerPage({ params: params })
+      RunnerPage({ params: params, navigationSession: UIUtils.getTarget(this.session) })
     } else if (name === 'generate') {
       GeneratePage({ params: params })
     } else if (name === 'chatList') {

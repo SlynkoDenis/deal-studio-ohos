@@ -455,7 +455,7 @@ export class AppActorTurnCoordinator {
     if (result.status !== 'COMMITTED') {
       throw new AppActorTurnError('STATE_COMMIT_UNCERTAIN', 'widgetAction', result)
     }
-    if (effects === 0) {
+    if (source === 'INPUT' && effects === 0) {
       settlePending = discoverWidgetClockDrivers((): RuntimeValue =>
         this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0
     }
@@ -1475,15 +1475,17 @@ export class AppActor implements HostActor {
     })
   }
 
-  resume(): Promise<void> {
+  resume(refresh: boolean = true): Promise<void> {
     return this.enqueue(async (): Promise<void> => {
       if (!this.ready() || this.mode === 'PREVIEW') { return }
       let result = await this.coordinator!.resume()
       this.align()
       if (result.status === 'UNCHANGED') { await this.render(this.version()) }
-      await this.refreshWidget()
+      if (refresh) { await this.refreshWidget() }
     })
   }
+
+  hasWidgetRefresh(): boolean { return this.refreshes }
 
   snapshot(): Promise<string> {
     if (this.mode === 'PREVIEW') { return Promise.resolve('') }
@@ -1603,13 +1605,14 @@ export class AppActor implements HostActor {
   }
 
   private async turn(source: StateTurnSource, persist: boolean, calls: AppActorTurnCall[],
-      muted: boolean = false, reveal: boolean = false, skipIfSame: boolean = false): Promise<void> {
-    if (!this.ready() || this.mode === 'PREVIEW') { return }
+      muted: boolean = false, reveal: boolean = false, skipIfSame: boolean = false): Promise<boolean> {
+    if (!this.ready() || this.mode === 'PREVIEW') { return false }
     this.muteRender = muted
     this.reveal = reveal
     try {
-      await this.coordinator!.runTurn(source, persist, calls, skipIfSame)
+      let result = await this.coordinator!.runTurn(source, persist, calls, skipIfSame)
       this.align()
+      return result.status === 'COMMITTED' || result.status === 'IN_MEMORY'
     } finally {
       this.muteRender = false
       this.reveal = false
@@ -1659,13 +1662,13 @@ export class AppActor implements HostActor {
     })
   }
 
-  private async refreshWidget(): Promise<void> {
-    if (!this.refreshes || !this.ready() || this.mode === 'PREVIEW') { return }
+  private async refreshWidget(): Promise<boolean> {
+    if (!this.refreshes || !this.ready() || this.mode === 'PREVIEW') { return false }
     StageTrace.emit(this.traceOwner, 'EXECUTE', { entry: 'widgetRefresh', kind: 'WIDGET_REFRESH' })
-    await this.turn('INPUT', true, [{ entry: 'widgetRefresh', args: [], useState: true }])
+    return this.turn('INPUT', true, [{ entry: 'widgetRefresh', args: [], useState: true }])
   }
 
-  runWidgetRefresh(): Promise<void> {
+  runWidgetRefresh(): Promise<boolean> {
     return this.enqueue(() => this.refreshWidget())
   }
 
@@ -1680,7 +1683,9 @@ export class AppActor implements HostActor {
   }
 
   move(action: string, payload: RuntimeValue): Promise<void> {
-    return this.enqueue(() => this.turn('MOVE', false, [{ entry: action, args: [payload], useState: true }], true))
+    return this.enqueue(async (): Promise<void> => {
+      await this.turn('MOVE', false, [{ entry: action, args: [payload], useState: true }], true)
+    })
   }
 
   viewDue(now: number): boolean {

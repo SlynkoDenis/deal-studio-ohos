@@ -666,9 +666,17 @@ probe.destinationHidden=hidden;probe.onDestinationHidden();assert.equal(probe.pa
     })
     for(const page of ['Chat','Generate','Runner']) await test(`destination visibility: ${page} host onShown/onHidden and preview wiring`, async () => {
      const source=fs.readFileSync(path.join(sourceRoot,'pages/'+page+'Page.ets'),'utf8')
-     assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
-     assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*true\s*\}$/)
-     assert.match(declaration(source,'.onShown('),page==='Runner'?/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*false\s*\}$/:/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationShown\(\)\s*\}$/)
+     if(page==='Runner') {
+      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*true/)
+      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.hideDestination\(\)\s*\}$/)
+      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.showDestination\(\)\s*\}$/)
+      assert.match(declaration(source,'private hideDestination('),/\{\s*this\.destinationHidden\s*=\s*true\b/)
+      assert.match(declaration(source,'private showDestination('),/\{\s*this\.destinationHidden\s*=\s*false\b/)
+     } else {
+      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
+      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*true\s*\}$/)
+      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationShown\(\)\s*\}$/)
+     }
      if(page!=='Chat') {
       const calls=[...source.matchAll(/\bVeraPreview\(\{/g)].map(call=>declaration(source.slice(call.index),'VeraPreview(')).filter(call=>! /previewOnly:\s*true\b/.test(call))
       assert(calls.length>0,'runnable previews')

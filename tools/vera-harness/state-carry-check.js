@@ -505,7 +505,7 @@ function externalGraphChecks() {
   const expectedAccesses = ownership.D.accesses.flatMap(([file, owner, expression, use, count = 1]) =>
     Array.from({length: count}, () => [file, owner, tokens(expression)]))
   assert.equal(expectedAccesses.length, 49)
-  const inventory = (input, inspectStorage, inspectFile) => {
+  const inventory = (input, inspectStorage, inspectFile, propagate = true) => {
     assert(input.size <= 512, 'external inventory: file bound')
     const slash = value => value.split(path.sep).join('/')
     const virtual = name => slash(path.join(root, name.replace(/\.ets$/, '.ts')))
@@ -573,16 +573,18 @@ function externalGraphChecks() {
           augmented(tree) || (before && augmented(before))) { globalChange = true; break }
     }
     if (globalChange) for (const file of trees.keys()) changed.add(file)
-    for (let pass = 0; pass < trees.size; pass++) {
-      let added = false
-      for (const [file] of trees) {
-        if (changed.has(file)) continue
-        if (dependencies.get(file).some(name => candidates(name, file).some(candidate => changed.has(candidate)))) {
-          changed.add(file)
-          added = true
+    if (propagate) {
+      for (let pass = 0; pass < trees.size; pass++) {
+        let added = false
+        for (const [file] of trees) {
+          if (changed.has(file)) continue
+          if (dependencies.get(file).some(name => candidates(name, file).some(candidate => changed.has(candidate)))) {
+            changed.add(file)
+            added = true
+          }
         }
+        if (!added) break
       }
-      if (!added) break
     }
     if (inspectStorage) return inspectStorage({getChecker, trees, virtual, changed})
     getChecker()
@@ -1834,7 +1836,7 @@ function externalGraphChecks() {
       [storeFile + ':ProjectStateCleanup.removeStateFilesKeepingStableLocks', [canonical('cleanup.removeStateFilesKeepingStableLocks(cleanupScope)')]]
     ])
     assert.deepEqual([...observed], [...expected], 'sole writer: reviewed cleanup write sites changed')
-  })
+  }, undefined, false)
   soleWriterGuard(sources)
   let soleWriterRejections = 0
   const rejectStorage = (name, input) => {
@@ -1981,6 +1983,7 @@ function externalGraphChecks() {
     ['runtime/WidgetActionValidation.ets', "import { VeraNumberValue, VeraBooleanValue, RuntimeValue } from '../vera/VeraInterpreter'"],
     ['runtime/WidgetFrameBuilder.ets', "import { VirtualMachine, deserializeVbc2, decodeRuntimeValue, RuntimeValue, VeraNumberValue, RuntimeTrap, BytecodeModule } from '../vera/VeraInterpreter'"],
     ['runtime/WidgetSettle.ets', "import { RuntimeValue, VeraNumberValue } from '../vera/VeraInterpreter'"],
+    ['vera/FormUpdater.ets', "import { deserializeVbc2 } from './VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import { BytecodeModule, VirtualMachine, EmptyHostEnvironment, NULL_VALUE, decodeRuntimeValue } from './VeraInterpreter'"],
     ['vera/ProjectStore.ets', "import type { RuntimeValue } from './VeraInterpreter'"],
     ['vera/agent/AgentAppContract.ets', "import { BytecodeModule } from '../VeraInterpreter'"],
@@ -2029,7 +2032,7 @@ runtime/AppActor.ets
 ["this.runWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)",[]]
 @AppActorTurnCoordinator.runWidgetTurn
 ["result = await this.runTurn(source, true, calls, false, {\n    validate: (): boolean => {\n        if (this.state.status().phase !== 'READY') {\n            throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction');\n        }\n        validate();\n        return true;\n    },\n    precommit: (): void => {\n        let pending = this.host.pendingEffects;\n        if (pending.length > 1 || pending.some((effect: HostEffect): boolean => effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)) {\n            throw new AppActorTurnError('EFFECT_UNAVAILABLE', 'widgetAction');\n        }\n        effects = pending.length;\n        checkDeadline?.();\n    },\n    errorKind: 'widgetAction',\n    widgetView: true\n})",[]]
-["settlePending = discoverWidgetClockDrivers((): RuntimeValue => this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0",[["if","effects === 0","then"]]]
+["settlePending = discoverWidgetClockDrivers((): RuntimeValue => this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0",[["if","source === 'INPUT' && effects === 0","then"]]]
 @AppActorTurnCoordinator.runSettleTurn
 ["(entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args)",[]]
 ["this.vm.executePure('view', [state])",[["try","body"]]]
@@ -2103,7 +2106,7 @@ runtime/AppActor.ets
 @AppActor.buildScene
 ["decodeScene(this.pure(entry, 'BUILD'))",[]]
 @AppActor.turn
-["await this.coordinator!.runTurn(source, persist, calls, skipIfSame)",[["try","body"]]]
+["result = await this.coordinator!.runTurn(source, persist, calls, skipIfSame)",[["try","body"]]]
 @AppActor.dispatch
 ["signature","dispatch ( action: string payload: RuntimeValue persist: boolean = true kind: string = 'HANDLER' skipIfSame: boolean = false ) Promise<void>"]
 ["[payload]",[]]
@@ -2138,6 +2141,10 @@ runtime/InProcessHost.ets
 ["calls = validateWidgetDescriptor(action, frame, this.committedState(record.appId)!)",[["try","body"]]]
 ["calls.length === 0",[["if","calls.length === 0","condition"],["try","body"]]]
 ["result = await actor.runWidgetAction!(calls, validate, checkDeadline)",[["try","body"]]]
+@InProcessHost.runAppRefreshEntry
+["[new VeraStringValue(text)]",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetAction!([call], validate, validate)",[["if","entry.kind === 'WIDGET_EFFECT'","else"],["try","body"]]]
 @InProcessHost.runTurn
 ["actor.dispatch(entry.input!.action, this.payload(entry.input!.payload), entry.input!.persist, entry.input!.kind, entry.input!.skipIfSame || false)",[["case","'INPUT'"]]]
 ["actor.dispatch(entry.tick!.action, new VeraNumberValue(entry.tick!.elapsed), true, 'TICK')",[["case","'TICK'"]]]

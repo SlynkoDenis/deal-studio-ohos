@@ -1203,9 +1203,10 @@ async function updaterChecks(version, saved) {
     const entries = Object.fromEntries(Array.from({length: count}, (_, i) => [String(101 + i), {projectId: 'target', dimension: 2}]))
     const f = {entries, latest: {...version}, exists: true, projectIds: ['target'], registryChanged: () => {}, refreshing: async () => {},
       refreshes: 0, loads: 0, sent: [], cached: [], format: 'FORMAT2', revision: 1,
-      hashes: 0, preparations: 0, builds: 0, buildDimensions: [], snapshot: undefined, now: 10000,
+      hashes: 0, preparations: 0, builds: 0, buildDimensions: [], snapshot: undefined, loadKind: 'READY', now: 10000,
       clock: () => f.now, preparing: () => {}, building: () => {}, binding: () => {},
       loadState: async () => saved, send: async () => {}, built: () => {},
+      cacheReads: [], cacheRead: async () => null,
       cacheWrite: async () => 'WRITTEN', cachePurge: async () => {}, cacheSweep: async () => {},
       cacheContext: async () => ({cacheDir: '/fixture/el1-cache'})}
     const cached = {
@@ -1267,8 +1268,9 @@ async function updaterChecks(version, saved) {
       '../runtime/WidgetStateReader': {WidgetStateReader: class {
         async readCommitted(appId, stamp) {
           f.loads++
-          const encodedState = await f.loadState(appId, stamp)
-          if (encodedState === undefined) return {kind: 'ABSENT'}
+           const encodedState = await f.loadState(appId, stamp)
+           if (f.loadKind !== 'READY') return {kind: f.loadKind}
+           if (encodedState === undefined) return {kind: 'ABSENT'}
           const payload = statePayloadBytes(encodedState)
           return {kind: 'READY', format: f.format, source: 'MAIN', stamp, encodedState, matchingStamp: true,
             recovered: false, header: f.format === 'LEGACY' ? undefined :
@@ -1276,8 +1278,12 @@ async function updaterChecks(version, saved) {
                 payloadLength: payload.byteLength, payloadHash: statePayloadHash(stamp, payload)}}
         }
       }},
-      '../runtime/WidgetSnapshotStore': {WidgetSnapshotStore: class {
-        async writeAfterDelivery(appId, frame, successfulDeliveries) {
+       '../runtime/WidgetSnapshotStore': {WidgetSnapshotStore: class {
+         async read(appId, dimension) {
+           f.cacheReads.push({appId, dimension})
+           return f.cacheRead(appId, dimension)
+         }
+         async writeAfterDelivery(appId, frame, successfulDeliveries) {
           f.cached.push({appId, frame: structuredClone(frame), successfulDeliveries})
           return f.cacheWrite()
         }
@@ -1323,6 +1329,35 @@ async function updaterChecks(version, saved) {
     return Object.assign(f, {timers, fire(ms) {
       for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn() }
     }})
+  }
+  {
+    const f = fixture()
+    const resolve = (current = () => true) => f.updater.resolveAppRefreshTarget('target', current)
+    assert.equal(await resolve(), null, 'the latest program has no widgetRefresh')
+    const eligible = {...version, id: 'latest', vbc2: loadVera('VeraCompiler').compileVeraSource(version.source +
+      '\nfunction widgetRefresh(state: AppState): AppState { return state; }').vbc2}
+    f.latest = eligible
+    const target = await resolve()
+    const appId = 'target/' + eligible.id
+    assert.deepEqual(target.program, {vbc2: eligible.vbc2, stamp: loadVera('VeraStateStamp').veraStateStamp(eligible.vbc2)})
+    assert.deepEqual(target.options, {mode: 'LIVE_PERSISTENT', persistKey: appId, seedState: ''})
+    assert.equal(target.appId, appId)
+    assert.equal(target.current(), true)
+    f.latest = {...eligible, id: 'newer', vbc2: ''}
+    assert.equal(target.current(), false)
+    assert.equal(await resolve(), null, 'do not fall back when the newest version is uncompiled')
+    f.latest = eligible
+    f.entries['101'].projectId = 'other'
+    assert.equal(target.current(), false)
+    assert.equal(await resolve(), null, 'do not use cards bound to another project')
+    f.entries['101'].projectId = 'target'
+    let current = true, release
+    f.refreshing = () => new Promise(done => { release = done })
+    const pending = resolve(() => current)
+    current = false
+    release()
+    assert.equal(await pending, null, 'recheck the route after awaiting the registry')
+    assert.equal(f.loads, 0, 'target resolution does not read state or require an Actor')
   }
   for (const method of ['refreshForms', 'refreshProjectCards']) {
     const f = timedFixture(4)
@@ -1773,8 +1808,12 @@ async function updaterChecks(version, saved) {
     assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, undefined, action), 'failed')
     f.refreshing = async () => {}
     f.send = async () => { throw Error('delivery refused') }
-    assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, undefined, action), 'failed')
+    const hold = f.updater.holdSourceCard('101')
+    assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, hold, action), 'failed')
     assert.equal(f.cached.length, 0)
+    await f.updater.flushCardRefreshes()
+    assert.equal(f.sent.length, 1, 'catch-up cannot deliver while the host holds the source card')
+    hold.release()
     f.send = async () => {}
     assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
     f.fire(5000)
@@ -2049,8 +2088,96 @@ async function updaterChecks(version, saved) {
     assert.deepEqual(f.sent.map(item => item.id), Object.keys(f.entries))
     assert(f.sent.every(item => item.data.live && item.data.projectId === 'target'))
   }
-  {
-    const f = fixture(), data = await f.updater.prepareInitialLiveBinding('target')
+   {
+     const seed = fixture(2)
+     seed.entries['102'].dimension = 3
+     await seed.updater.refreshProjectCards('target', '', true)
+     await seed.updater.flushCardRefreshes()
+     const {createEntry} = load('../runtime/WidgetSnapshotIo')
+     const snapshots = seed.cached.map(({appId, frame}) => createEntry(appId, frame))
+     for (const mode of ['match', 'revision', 'stamp', 'digest', 'legacy', 'failed-read']) {
+       const f = fixture(3)
+       f.entries['103'].dimension = 3
+       if (mode === 'legacy') f.format = 'LEGACY'
+       f.cacheRead = async (appId, dimension) => {
+         if (mode === 'failed-read') throw Error('cache unavailable')
+         const entry = structuredClone(snapshots.find(item => item.appId === appId && item.dimension === dimension))
+         if (dimension === 3) {
+           if (mode === 'revision') entry.sourceVersion.revision++
+           if (mode === 'stamp') entry.sourceVersion.stamp += '-old'
+           if (mode === 'digest') entry.sourceVersion.stateDigest = 'sha256:' + '0'.repeat(64)
+         }
+         return entry
+       }
+       f.send = async id => { if (id === '101') throw Error('delivery refused') }
+       await f.updater.refreshForms()
+       await f.updater.flushCardRefreshes()
+       assert.equal(f.loads, 1)
+       assert.equal(f.cacheReads.length, mode === 'legacy' ? 0 : 2)
+       assert.equal(f.builds, mode === 'match' ? 0 : ['legacy', 'failed-read'].includes(mode) ? 2 : 1, mode)
+       assert.equal(f.sent.length, 3, 'reconciliation attempts every card even on cache hits')
+       assert.equal(f.cached.length, 2, 'one successful delivery per dimension advances cache')
+       f.send = async () => {}
+       await f.updater.refreshForms()
+       await f.updater.flushCardRefreshes()
+       assert.equal(f.sent.length, 6, 'later reconciliation retries even already delivered cards')
+     }
+   }
+   for (const fail of [false, true]) {
+      const f = timedFixture(3), waited = [], reads = []
+      f.projectIds.push('other')
+     f.entries['103'].projectId = 'other'
+     let release, reject
+     const held = new Promise((resolve, fail) => { release = resolve; reject = fail })
+     f.updater.configureCardRefreshAppBarrier(projectId => {
+       waited.push(projectId)
+       return projectId === 'target' ? held : undefined
+     })
+      f.loadState = async appId => { reads.push(appId); return saved }
+      let finishDelivery, finishCacheWrite
+      f.send = () => new Promise(resolve => { finishDelivery = resolve })
+      f.cacheWrite = () => new Promise(resolve => { finishCacheWrite = resolve })
+      const pending = f.updater.refreshForms()
+      await settle()
+      assert.deepEqual(waited.sort(), ['other', 'target'])
+      assert.deepEqual(f.sent.map(item => item.id), ['103'], 'an APP barrier only delays its own project')
+      assert.deepEqual(reads, ['other/' + version.id])
+      let flushed = false
+      const flush = f.updater.flushCardRefreshes(12).then(() => { flushed = true })
+      await settle()
+      assert.equal(flushed, false, 'flush waits for an in-flight delivery')
+      finishDelivery()
+      await settle()
+      assert.equal(flushed, false, 'flush waits for the resulting cache write')
+      finishCacheWrite('WRITTEN')
+      await settle()
+      assert.equal(flushed, true, 'flush finishes without APP settlement or budget expiry')
+      await flush
+      f.send = async () => {}
+      f.cacheWrite = async () => 'WRITTEN'
+      delete f.entries['101']
+     f.entries['104'] = {projectId: 'target', dimension: 4}
+     f.entries['102'].dimension = 3
+     f.latest = {...version, id: version.id + '-next'}
+     if (fail) reject(Error('APP refresh failed'))
+     else release()
+     await pending
+     await f.updater.flushCardRefreshes()
+     assert.deepEqual(f.sent.slice(1).map(item => [item.id, item.data.dimension, item.data.versionId]),
+       [['102', 3, f.latest.id], ['104', 4, f.latest.id]])
+     assert.deepEqual(reads, ['other/' + version.id, 'target/' + f.latest.id])
+     assert.equal(f.updater.inspectCaches().requests, 0)
+   }
+   for (const kind of ['ABSENT', 'LOST', 'UNAVAILABLE']) {
+     const f = fixture(2)
+     f.loadKind = kind
+     await f.updater.refreshForms()
+     await f.updater.flushCardRefreshes()
+     assert.equal(f.loads, 1)
+     assert.equal(f.sent.length + f.cached.length + f.cacheReads.length, 0, kind + ' preserves previous frames')
+   }
+   {
+     const f = fixture(), data = await f.updater.prepareInitialLiveBinding('target')
     assert.equal(f.refreshes, 0, 'initial publication preparation never refreshes the form registry')
     assert.equal(f.loads, 1)
     assert(data.live); assert.equal(data.formId, '')

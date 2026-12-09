@@ -2,9 +2,11 @@ import { UIAbility, Want, AbilityConstant, contextConstant } from '@kit.AbilityK
 import { window } from '@kit.ArkUI'
 import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 import { hilog } from '@kit.PerformanceAnalysisKit'
-import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes, BACKGROUND_FLUSH_MS, sweepWidgetSnapshots } from '../vera/FormUpdater'
+import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes,
+  BACKGROUND_FLUSH_MS, sweepWidgetSnapshots, resolveAppRefreshTarget, configureCardRefreshAppBarrier } from '../vera/FormUpdater'
+import type { WidgetActionTarget } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
-import { formBindings, refreshFormBindings } from '../vera/FormBindings'
+import { formBindings } from '../vera/FormBindings'
 import { settings } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
 import { resetLogprobsProbe } from '../vera/JevProxy'
@@ -56,6 +58,7 @@ export default class EntryAbility extends UIAbility {
   private navigationSession: AppNavigationSession | null = null
   private normalLayoutFullScreen: boolean = false
   private diagnosticForegroundCount: number = 0
+  private foreground: boolean = false
   private vmSafetyLaunchMode: string = 'normal'
   private vmSafetyBenchmarkActive: boolean = false
   private vmSafetyBenchmarkTimer: number = -1
@@ -100,6 +103,7 @@ export default class EntryAbility extends UIAbility {
     AbilityContext.value = this.context
     const host = InProcessHost.get()
     configureCardRefreshCommittedReader((appId: string) => host.committedState(appId))
+    configureCardRefreshAppBarrier((projectId: string): Promise<void> => host.whenAppRefreshSettled(projectId))
     this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context)
     store.setWidgetStateRemovedListener(removeWidgetState)
     sweepWidgetSnapshots()
@@ -108,9 +112,7 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'VERA', 'Live-version widget reconciliation failed: ' + e.message)
       })
     })
-    refreshFormBindings(this.context).catch((e: Error): void => {
-      hilog.error(DOMAIN, 'VERA', 'Initial widget bindings refresh failed: ' + e.message)
-    })
+    refreshForms()
   }
 
   private initializeUi(want?: Want): void {
@@ -709,7 +711,12 @@ export default class EntryAbility extends UIAbility {
       if (generation !== this.windowStageGeneration) { return }
       this.navigateToProject()
     }
+    session.onProjectRefresh = (projectId: string, isCurrent: () => boolean): void => {
+      InProcessHost.get().postAppRefresh(projectId,
+        (): Promise<WidgetActionTarget | null> => resolveAppRefreshTarget(projectId, isCurrent), isCurrent)
+    }
     this.navigationSession = session
+    session.setForeground(this.foreground)
     let storage = new LocalStorage()
     storage.setOrCreate('navigationSession', session)
     this.normalLayoutFullScreen = false
@@ -958,6 +965,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onForeground')
     AppStorage.setOrCreate('veraForeground', true)
     AppStorage.setOrCreate('veraResume', Date.now())
+    this.foreground = true
+    this.navigationSession?.setForeground(true)
     refreshForms()
   }
 
@@ -993,6 +1002,8 @@ export default class EntryAbility extends UIAbility {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onBackground')
     AppStorage.setOrCreate('veraForeground', false)
+    this.foreground = false
+    this.navigationSession?.setForeground(false)
     this.checkpointBackground()
   }
 }

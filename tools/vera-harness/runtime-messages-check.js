@@ -48,17 +48,25 @@ function test(name, fn) {
   catch (error) { console.error('FAIL ' + name + '\n' + error.stack); process.exitCode = 1 }
 }
 function compact(node) { return node.getText().replace(/\s|;/g, '') }
+const sourceCache = new Map()
+let oldProgram
 function typecheck(text) {
   const host = ts.createCompilerHost(options)
   const originalGet = host.getSourceFile.bind(host), originalExists = host.fileExists.bind(host)
   const files = new Map([[virtual, source], [consumer, text]])
   const ets = name => name.replace(/\.ts$/, '.ets')
-  host.fileExists = name => files.has(name) || originalExists(name) || originalExists(ets(name))
-  host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => files.has(name)
-    ? ts.createSourceFile(name, files.get(name), languageVersion, true)
-    : originalExists(ets(name)) ? ts.createSourceFile(name, fs.readFileSync(ets(name), 'utf8'), languageVersion, true)
+  host.fileExists = name => files.has(name) || originalExists(name) || originalExists(name) || originalExists(ets(name))
+  host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => {
+    if (files.has(name)) return ts.createSourceFile(name, files.get(name), languageVersion, true)
+    if (sourceCache.has(name)) return sourceCache.get(name)
+    const file = originalExists(ets(name))
+      ? ts.createSourceFile(name, fs.readFileSync(ets(name), 'utf8'), languageVersion, true)
       : originalGet(name, languageVersion, onError, shouldCreateNewSourceFile)
-  const program = ts.createProgram([virtual, consumer], options, host)
+    if (file) sourceCache.set(name, file)
+    return file
+  }
+  const program = ts.createProgram([virtual, consumer], options, host, oldProgram)
+  oldProgram = program
   return ts.getPreEmitDiagnostics(program).filter(d => d.category === ts.DiagnosticCategory.Error &&
     (!d.file || d.file.fileName === virtual || d.file.fileName === consumer))
 }

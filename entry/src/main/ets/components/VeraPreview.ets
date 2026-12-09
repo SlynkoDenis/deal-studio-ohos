@@ -505,6 +505,7 @@ export struct VeraPreview {
    * nothing here for ArkUI to watch.
    */
   onBackHandlerChanged: (active: boolean) => void = () => {}
+  onActorAttached: (appId: string) => void = () => {}
   private backHandlerAction: string = ''
   // The live tree is mutated in place, so it is not @State: its own @Trace
   // fields are what drive the re-render. See VeraLiveTree.
@@ -1024,6 +1025,7 @@ export struct VeraPreview {
     let binding = this.bridge().beginBinding(program.stamp)
     this.effectsBinding = binding
     this.syncEditGate()
+    let attachedAppId = ''
     try {
       let next: ActorHandle
       if (original === null) {
@@ -1087,6 +1089,7 @@ export struct VeraPreview {
       if (this.pendingWorldProgram !== null) { this.commitWorldProgram(this.pendingWorldProgram!) }
       this.handle = next
       binding.bind(next)
+      attachedAppId = next.appId
     } catch (e) {
       binding.failBinding()
       if (e instanceof HostOperationFailure && e.handleInvalidated) { originalInvalid = true }
@@ -1147,6 +1150,10 @@ export struct VeraPreview {
         this.resumeFieldActions()
         this.resumePosts()
       }
+    }
+    if (attachedAppId.length > 0 && this.activationCurrent(generation) && !this.disposed &&
+        loadGeneration === this.loadGeneration) {
+      this.onActorAttached(attachedAppId)
     }
   }
 

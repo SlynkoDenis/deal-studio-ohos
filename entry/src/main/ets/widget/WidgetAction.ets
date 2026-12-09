@@ -6,6 +6,8 @@ export const WIDGET_ACTION_ID_MODE: string = 'PER_FRAME'
 export const WIDGET_ACTION_MAX_BYTES: number = 4096
 export const WIDGET_ACTION_PARAMS_MAX_BYTES: number = 256
 
+export type WidgetSourceDeliveryResult = 'delivered' | 'superseded' | 'unbound' | 'failed'
+
 export interface WidgetActionParams {
   readonly value?: number
   readonly on?: boolean
