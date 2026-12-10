@@ -1,6 +1,6 @@
 import { LiveFrame, WidgetSourceVersion, compactFrame } from './CardModel'
 
-export const WIDGET_ACTION_DELIVERY_ENABLED: boolean = false
+export const WIDGET_ACTION_DELIVERY_ENABLED: boolean = true
 export const WIDGET_ACTION_METHOD: string = 'widgetEvent'
 export const WIDGET_ACTION_ID_MODE: string = 'PER_FRAME'
 export const WIDGET_ACTION_MAX_BYTES: number = 4096

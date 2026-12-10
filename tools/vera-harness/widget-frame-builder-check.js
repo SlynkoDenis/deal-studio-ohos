@@ -92,6 +92,26 @@ if (process.argv[2] === '--host-child') {
     assert.equal(JSON.stringify(previous), previousJson, 'failed build changed the previous frame')
   }
 
+  test('render diagnostics contain only metadata and typed results', () => {
+    const prepared = prepare(basic)
+    const records = [], info = console.info
+    console.info = message => records.push(JSON.parse(message))
+    try {
+      builder.buildWidgetFrame(prepared, 3, { now: () => 0 })
+      assert.throws(() => builder.buildWidgetFrame(prepared, 3, { now: () => 0, maxSteps: 1 }),
+        error => error.result === 'OVERRUN')
+      assert.throws(() => prepare({ ...basic, encodedState: '[' }), error => error.result === 'INVALID_STATE')
+    } finally { console.info = info }
+    assert.deepEqual(records.map(({durationMs, ...record}) => {
+      assert(Number.isFinite(durationMs) && durationMs >= 0)
+      return record
+    }), [
+      {event: 'WIDGET_SNAPSHOT_RENDER', result: 'OK', appId: 'frame/v1', subtype: 3, revision: 9, stage: 'build'},
+      {event: 'WIDGET_SNAPSHOT_RENDER', result: 'OVERRUN', appId: 'frame/v1', subtype: 3, revision: 9, stage: 'build'},
+      {event: 'WIDGET_SNAPSHOT_RENDER', result: 'INVALID_STATE', appId: 'frame/v1', revision: 9, stage: 'prepare'}
+    ])
+  })
+
   test('strict deterministic builder matches all 54 unmodified golden inputs', () => {
     const count = quiet(() => golden.compare(input => {
       const request = { program: { appId: input.projectId + '/' + input.versionId, projectId: input.projectId,

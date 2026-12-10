@@ -34,28 +34,35 @@ export function widgetRefinementPrompt(whole: boolean = true): string {
     'Leave out everything else: lists and history, settings, inputs, explanations, and the app\'s name or any title or ' +
     'heading -- the space is too small for them. When the request asks for more than fits, keep what matters most and drop ' +
     'the rest. If the program already has a widget, replace it with the one asked for.\n' +
-    'The card is redrawn about every 30 minutes without the app being opened, so a figure widget works out from the clock ' +
-    '(time left until something) stays current by itself. If the state itself goes out of date with the time -- the day\'s ' +
-    'figures start again after midnight, a countdown that is over should end, a streak breaks after a missed day -- also add ' +
-    'function widgetRefresh(state: the init return type): the init return type. The card runs it before redrawing, and the ' +
-    'app when it opens and when it comes back, and both save what it returns: bring the state up to date with the clock ' +
-    '(std/time) and return it, changing only ' +
-    'what the time has made out of date. Running it twice in a row must give the same state as running it once, so never ' +
-    'add to a figure in it. No phone effects, but one: if the program gets live figures with sdk.call("Vera.Source.fetch", ...), ' +
-    'widgetRefresh makes that same call, copied exactly with the same handler, and returns the state; the card makes the call ' +
-    'and passes the answer to that handler before it redraws, so the card shows the figures as they are now. A button may ' +
-    'make the same call (a Refresh), the same way. A program that reads its figures off a search (sdk.call("Vera.Live.fetch", ' +
-    '...)) is not refreshed on the card -- a search is too slow for it -- so neither widgetRefresh nor a widget button makes ' +
-    'that call: the widget shows the figures the app fetched last, with their time, and no Refresh button. ' +
-    'Leave widgetRefresh out when nothing in the state goes out of date.\n' +
+    'HOME-SCREEN EXECUTION (Stage 1C). Periodic Form redraw only renders committed AppState. It never runs init, ' +
+    'widgetRefresh, action or frame handlers, executes effects, changes state or wakes the Main Process for refresh. ' +
+    'Form reads committed state and cached frames read-only. Only Main writes state and cache; the card displays ' +
+    'the last committed figures, even when they are out of date. ' +
+    'Do not promise periodic background refresh: WIDGET refresh is deferred to Stage 6.\n' +
+    'If state goes out of date with time -- a new day, an expired countdown, a missed streak -- optionally add ' +
+    'function widgetRefresh(state: the init return type): the init return type. This is a Main-only APP refresh handler ' +
+    'for app open and return to foreground, subject to host scheduling and throttling. UI activation can also run this refresh ' +
+    'and count toward throttling; event-only activation does not run it. Read the clock there if needed (std/time) ' +
+    'and return the updated state, changing only what is out of date. For the same clock and data inputs, running it twice ' +
+    'must give the same state as running it once; never add to a figure just because refresh ran. ' +
+    'Leave widgetRefresh out when no state needs refreshing.\n' +
+    'Widget actions, when delivery is available, run in Main, never in the Form. The only permitted effect in a widget ' +
+    'action or APP refresh turn is at most one sdk.call("Vera.Source.fetch", ...) with a result handler. ' +
+    'If the app already uses this source, reuse its exact call and result handler for widgetRefresh or a requested Refresh ' +
+    'button. Main executes the effect after commit and handles the result in a separate state turn; the card only shows ' +
+    'committed data. Keep the last known figures and their saved time on failure. No other SDK or intent effects, including ' +
+    'Vera.Live.fetch: for search-based figures show the app\'s last saved result and time, with no Refresh button. ' +
+    'Do not assume that action delivery or a source request will succeed.\n' +
     (whole ? 'Preserve every existing class, init, view and handler unchanged, including their signatures and bodies. ' +
     'Add or replace only function widget(state: the init return type): ui.View, widgetRefresh, and new uniquely named ' +
     'helpers/number handlers. ' : WIDGET_ONLY) +
     'Share the existing state; do not add fields or reset data. ' +
-    'Keep the existing import lines; add import * as time from "std/time" only if widget or widgetRefresh reads the clock. ' +
-    'If an action needs SDK/intent effects, omit it. Do not add a button that opens the app: a tap on the card outside a ' +
-    'button already does. ' +
-    'widget must be synchronous and side-effect free, with no ticker, scrolling, inputs, images, or networking. ' +
+    'Keep the existing import lines; add import * as time from "std/time" only if a Main-side handler needs it. ' +
+    'If an action needs a prohibited SDK/intent effect, omit it. Do not add a button that opens the app: a background tap already does. ' +
+    'widget and all its helpers, including Surface draw functions, must be pure, synchronous and deterministic functions ' +
+    'of committed AppState and the supplied size. Do not mutate state, call handlers or init, read std/time (even through ' +
+    'a helper), use ambient randomness or invoke effects or capabilities. No ticker, scrolling, inputs, images or networking. ' +
+    'These home-screen rules take precedence over general app clock, ticker, SDK and catalogue guidance. ' +
     'Use ONLY the card-safe constructors below in widget and its helpers; the fullscreen view keeps its full catalogue. ' +
     'AppTheme is optional and root-only; light theme only. The whole ' + SMALL.label + ' card is the widget\'s; nothing is drawn above it. ' +
     'Prefer one Column with a summary and one Row of buttons; avoid long lists. ' +
@@ -67,13 +74,14 @@ export function widgetRefinementPrompt(whole: boolean = true): string {
     'are the picture\'s own units (100 by 100 is usual); draw is a function you write, (state: the init return type): ' +
     'gfx.Shape[], that returns its shapes back to front (gfx.circle, gfx.rect, gfx.roundRect, gfx.arc, gfx.sector, gfx.polygon, gfx.path ...: ' +
     'the faces of an animal are circles; give each part its own colour, "#rrggbb" or a role like "accent"); touch is a function ' +
-    '(state: the init return type, p: gfx.Pointer): the init return type that runs when the picture is touched (p.phase is ' +
-    '"down", then "up"), or "" for a picture that is only looked at. The third argument must be "": a card has no frames, the picture ' +
-    'is drawn once for each state. The card is about 150 vp tall: the picture takes what the rest leaves (it is shrunk to fit), so ' +
+    '(state: the init return type, p: gfx.Pointer): the init return type for an accepted tap in Main (p.phase is ' +
+    '"down", then "up", committing or rolling back together), or "" for a picture that is only looked at. Pass "" for frame: ' +
+    'a card has no frames driven by a VERA handler. ' +
+    'The card is about 150 vp tall: the picture takes what the rest leaves (it is shrunk to fit), so ' +
     'put at most one figure or one short line beside it, with no buttons. At most ' + LIVE_MAX_SHAPES.toString() + ' shapes and ' + LIVE_MAX_SURFACES.toString() +
     ' pictures (ui.Surface or ui.Sparkline) in all; many of the same (bubbles, bricks, stars in a grid) is one gfx.repeat(columns, rows, dx, dy, [the shapes of one]), ' +
-    'which counts its shapes once whatever the copies. A picture or shape that takes a touch counts as one of the ' + counted(SMALL.maxButtons) + ' buttons. A handler the card runs must not make phone calls ' +
-    '(no sdk.call): when the app\'s own handler vibrates, plays a sound or the like, write a new handler that only changes the ' +
+    'which counts its shapes once whatever the copies. A picture or shape that takes a touch counts as one of the ' + counted(SMALL.maxButtons) + ' buttons. Widget handlers in Main must not request effects other than Vera.Source.fetch. ' +
+    'When the app\'s own handler vibrates, plays a sound or the like, write a new handler that only changes the ' +
     'state -- or returns it as it is. ' +
     'MOVING PARTS. Only what moves in life moves: a pendulum\'s bob swings and its clock stays, a wheel spins under a pointer that stays, a ' +
     'punching bag swings from a hook that stays, a frog jumps and its pond stays, a rocket launches and the sky stays. In such a picture ' +
@@ -107,20 +115,22 @@ export function widgetRefinementPrompt(whole: boolean = true): string {
     '(the state cannot grow). The second argument is 0, or a number the state really changes with, which then also plays it. A movement ' +
     'lasts about a second and plays once: a ui.Motion or a gfx.moving cannot loop, spin forever or repeat (only a gfx.drift goes on, below), there is no sound or vibration, and a drawing is a ' +
     'picture of one moment, so draw the subject at its most recognisable, not a scene that needs motion to be understood. ' +
-    'After a tap the card runs the app\'s own frame handlers for up to ' + Math.round(SETTLE_MAX_STEPS * SETTLE_STEP_MS / 1000).toString() + ' s, so what the tap ' +
-    'set going comes to rest (a wheel stops on its prize, a die lands) and the card shows the result; what does not come to rest by then ' +
-    'stays as the tap left it, so a button that waits for it would stay off -- give such a button a handler of its own that finishes at once. ' +
+    'After an accepted action commits, Main may run a bounded WIDGET_SETTLE continuation if the action requested no effect ' +
+    'and the app has active ticker or frame handlers (up to ' + Math.round(SETTLE_MAX_STEPS * SETTLE_STEP_MS / 1000).toString() +
+    ' s of simulated time, not a guaranteed duration). ' +
+    'Only a successful settle commits its result; otherwise state remains as the action left it. Effects from settle steps are discarded. ' +
+    'Do not depend on settling or periodic ticks to finish an action or re-enable a button: give it a handler of its own that finishes at once. ' +
     'ALWAYS MOVING. What in life never stops -- clouds drifting, fish swimming, rain or snow falling, stars streaming past -- is ' +
     'gfx.drift(direction, speed, [shapes]) among the shapes the draw function returns: its shapes are a tile the size of the picture that slides ' +
     'on and on towards direction ("left", "right", "up", "down") at speed ("slow" for clouds and stars, "medium", "fast" for rain) and comes back ' +
-    'in from the other side, so spread them across the whole picture. It is the one thing on a card that moves without a touch, so keep it ' +
+    'in from the other side, so spread them across the whole picture. This is continuous renderer motion, so keep it ' +
     'gentle and to one or two in a widget, behind or in front of what stays (a sky, the moon, a tank, the fish that is touched). No gfx.blur ' +
     'inside a gfx.drift: the card draws a drift in slices, and a blur shows their seams. ' +
     'LAYERS. A subject made of parts that move differently -- something that hits and something that is hit, a sky with weather in front ' +
     'of it, a body with a part that swings -- is drawn as ui.Layers(style, width, height, [back, ..., front]): the children lie one over another, ' +
     'the first at the bottom, each in the middle, and each can be its own ui.Motion(style, 0, [ui.Surface(...)]) so the parts move ' +
     'separately. Give every ui.Surface in one ui.Layers the same width and height as the ui.Layers and draw each part where it belongs ' +
-    'in that box (its own function, only its part), so they line up; every ui.Surface above the first has the style "clear" (no background of its own: without it it hides the layers under it). A touch anywhere on the scene plays all its movements. A tap runs the pointer handler of the topmost layer that has one under the finger, and a layer whose pointer is \"\" lets the touch through, so a scene needs one layer with a handler, not one in each. ' +
+    'in that box (its own function, only its part), so they line up; every ui.Surface above the first has the style "clear" (no background of its own: without it it hides the layers under it). A touch anywhere on the scene plays all its movements. An accepted tap runs the pointer handler in Main for the topmost layer that has one under the finger. A layer whose pointer is \"\" lets the touch through, so a scene needs at most one layer with a handler, not one in each. ' +
     'Draw exactly the subject the person asked for: the example above shows how parts move, it is not a drawing to copy for another subject. ' +
     'MAKE IT LOOK GOOD. Give things depth and light, as a painter would: a ball, a face, a fruit, a planet is a circle filled with ' +
     'gfx.radial (a light colour first, centred a little up and left of the middle, the darkest last); a sky, the sea or a wall is gfx.linear; ' +
@@ -141,8 +151,10 @@ export function widgetRefinementPrompt(whole: boolean = true): string {
     'a small trend (a picture: it counts among the ' + counted(LIVE_MAX_SURFACES) + ' pictures, about 80 by 29 vp). Prefer these to drawing the same thing by hand, ' +
     'and mind the height: a ring and a row of buttons fit, a ring, a chart and a stat row do not.\n' +
     'TIME THAT MOVES. ui.Timer(style, millis, down) runs by itself on the card, with no refresh: counting up from the moment millis (a stopwatch, ' +
-    '"since" something began) or, with down true, down to it ("left until"); millis is milliseconds since 1970 (time.nowMillis() plus or minus a ' +
-    'length, kept in the state as a number). Prefer it to a figure computed from the clock, which stands still between redraws.\n' +
+    '"since" something began) or, with down true, down to it ("left until"); millis is a timestamp in milliseconds since 1970 ' +
+    'already kept in committed state, or derived deterministically from it. Compute new clock readings only in Main handlers. ' +
+    'Timer, Motion, moving and drift are renderer-side presentation only: they do not run VERA handlers, refresh data, ' +
+    'finish a countdown in AppState or cause effects. If state lacks the necessary time data, show the saved value instead.\n' +
     'CARD SIZES. The card is ' + SMALL.label + ' by default (about 150 vp square). Declare function widget(state, size: number): ui.View to draw differently on a ' +
     'wider card: size is 2 for 2x2, 3 for 2x4 (wide: about 324 x 148 vp, four columns, two rows) and 4 for 4x4 (about 324 x 340 vp). On a bigger card show ' +
     'more -- ' + CARD_DIMENSIONS.filter((d: number): boolean => d !== SMALL.dimension).map((d: number): string => 'a ' + cardSize(d).label +
@@ -218,7 +230,7 @@ function glanceError(frame: LiveFrame): string {
 
 function phoneCallMessage(handler: string): string {
   return 'The handler "' + handler + '" makes a phone call (sdk.call: a vibration, a sound, a notification...), and ' +
-    'the home-screen card is not allowed to: the tap is refused and nothing changes. Write a NEW handler with its own ' +
+    'widget actions in Main allow only Vera.Source.fetch with a result handler. A prohibited effect fails the turn before commit. Write a NEW handler with its own ' +
     'name (not one the app has) that does only the state change -- for a hit counter, add one to the count and leave ' +
     'out the vibration -- and give the widget that handler.'
 }
@@ -571,9 +583,9 @@ function stuckButton(vbc2: string, state: string, button: CardNode, dimension: n
   let same = collectNodes(after.nodes, (node: CardNode): boolean =>
     (node.kind === 'button' || node.kind === 'iconbutton') && node.action === button.action && node.value === button.value)
   if (same.length > 0 && same.every((node: CardNode): boolean => !node.enabled)) {
-    return 'After a tap on "' + (button.text.length > 0 ? button.text : button.action) + '" that button stays off on the card for good: the tap ' +
-      'starts something only the app\'s frames finish, and the card runs them for ' + Math.round(SETTLE_MAX_STEPS * SETTLE_STEP_MS / 1000).toString() +
-      ' s after a tap, which is not enough for it to come to rest. Give the widget its own handler (a new name) that finishes at once -- ' +
+    return 'After a tap on "' + (button.text.length > 0 ? button.text : button.action) + '" that button stays disabled in the settle check: the tap ' +
+      'starts something only the app\'s frames finish, and it does not come to rest within the simulated settle budget. Main can settle only ' +
+      'after action commit, within bounded limits; Form runs no frames. Give the widget its own handler (a new name) that finishes at once -- ' +
       'works out the result straight away (where the wheel stops, the die\'s face) and returns the state at rest -- and give the button that handler.'
   }
   return ''
@@ -624,8 +636,8 @@ function unseenTouch(vbc2: string, state: string, frame: LiveFrame, memo: TapMem
     }
     if (!shows) {
       return 'A touch on the picture changes nothing you can see on the card: nothing in it moves and it is drawn the same after the tap ' +
-        '(the card shows only where what the tap starts comes to rest, so a thing that flies off and comes back is drawn where it started; ' +
-        'and what the tap starts in the app may need its timers, which the card does not run for long). Make the touched thing move: wrap its ' +
+        '(a thing that flies off and comes back is drawn where it started if settle succeeds; otherwise the action state remains. ' +
+        'Form never runs the app\'s timers). Make the touched thing move: wrap its ' +
         'shapes in gfx.moving(style, 0, pivotX, pivotY, [shapes]) with the movement it makes (a rocket launches, a frog hops), or the whole ' +
         'picture in ui.Motion when it is only that thing; or give it a handler of its own that changes what is drawn at once.'
     }
@@ -657,8 +669,8 @@ function deadPicture(vbc2: string, state: string, nodes: CardNode[]): string {
   if (appHandler.length === 0) { return '' }
   return 'In the app a touch on the picture does something (its handler "' + appHandler + '"), but on the widget the picture has no handler, ' +
     'so a touch only plays a movement and nothing happens: give the widget\'s ui.Surface a pointer handler as its last argument that does ' +
-    'what a tap does in the app -- "' + appHandler + '" itself if it makes no phone call, else a new one that changes the state the same way ' +
-    'without it. A card gets a tap (down, then up), not a drag.'
+    'what a tap does in the app -- "' + appHandler + '" itself if it obeys the widget effect limits, else a new one that changes the state ' +
+    'without prohibited effects. An accepted Surface tap runs down then up in Main in one turn, not a drag.'
 }
 
 /**
@@ -691,9 +703,9 @@ function checkRefresh(vbc2: string, saved: string): string {
     states.push(session.encodedState())
   }
   if (!sameState(JSON.parse(states[0]) as Object, JSON.parse(states[1]) as Object)) {
-    return 'widgetRefresh changed the state again when run a second time. The card runs it about every 30 minutes, any ' +
-      'number of times: bring the state up to date with the clock (a new day starts the day\'s figures again, a countdown ' +
-      'that is over ends), so that running it twice gives the same state as running it once. Never add to a figure in it.'
+    return 'widgetRefresh changed the state again when run a second time. Main may run it on app open or foreground; ' +
+      'periodic Form redraw does not run it. Change only what is out of date (such as resetting figures for a new day), ' +
+      'so that running it twice with the same clock and data inputs gives the same state as running it once. Never add to a figure in it.'
   }
   return ''
 }

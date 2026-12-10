@@ -22,7 +22,7 @@ export interface WidgetActionEvent {
 export interface WidgetActionPortDependencies {
   authorize: (caller: WidgetActionCaller) => boolean
   boundProject: (formId: string) => Promise<string>
-  enqueue?: (event: WidgetActionEvent) => WidgetActionAdmission
+  enqueue: (event: WidgetActionEvent) => Promise<WidgetActionAdmission>
 }
 
 function record(value: Object): boolean {
@@ -115,7 +115,7 @@ export class WidgetActionPort {
     if (this.dependencies.enqueue === undefined) { return rejected('INACTIVE') }
     try {
       let event: WidgetActionEvent = { appId: action.appId, source: 'widget', action: action }
-      return this.dependencies.enqueue(event)
+      return await this.dependencies.enqueue(event)
     } catch { return rejected('ENQUEUE_FAILED') }
   }
 }

@@ -29,7 +29,7 @@ assert.equal(smokeRun(compiled),'')
   const wheelBase = withoutWidget(wheel)
   assert.equal(validateWidgetRefinement(wheelBase, wheel, compileVeraSource(wheel).vbc2), '', 'a wheel that lands within the card\'s frames passes')
   const slow = wheel.replace('let speed: number = state.speed - 900 * ms / 1000;', 'let speed: number = state.speed - 30 * ms / 1000;')
-  assert.match(validateWidgetRefinement(withoutWidget(slow), slow, compileVeraSource(slow).vbc2), /"Spin" that button stays off on the card for good[\s\S]*finishes at once/)
+  assert.match(validateWidgetRefinement(withoutWidget(slow), slow, compileVeraSource(slow).vbc2), /"Spin" that button stays disabled in the settle check[\s\S]*finishes at once/)
   const once = wheel.replace('ui.Button("primary", "Spin", "spin", 0, state.speed === 0)', 'ui.Button("primary", "Spin", "spin", 0, state.spins === 0)')
   assert.notEqual(once, wheel)
   assert.equal(validateWidgetRefinement(withoutWidget(once), once, compileVeraSource(once).vbc2), '',
@@ -38,7 +38,7 @@ assert.equal(smokeRun(compiled),'')
     'ui.Surface("default", 100, 100, "wheelCard", "", ""),\n      ui.Text("caption", result(state))')
   assert.notEqual(dead, wheel)
   assert.match(validateWidgetRefinement(withoutWidget(dead), dead, compileVeraSource(dead).vbc2), /In the app a touch on the picture does something \(its handler "onTouch"\)/)
-  assert.match(widgetRefinementPrompt(false), /After a tap the card runs the app's own frame handlers for up to 20 s/)
+  assert.match(widgetRefinementPrompt(false), /After an accepted action commits, Main may run a bounded WIDGET_SETTLE continuation[\s\S]*up to 20 s of simulated time/)
   assert.match(widgetRefinementPrompt(false), /for size 3, draws its picture wide/)
   assert.match(widgetRefinementPrompt(false), /ALWAYS MOVING[\s\S]*gfx\.drift\(direction, speed/)
 }
@@ -378,7 +378,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   const message = checkWidget(compileVeraSource(buzzing).vbc2)
   assert.match(message, /makes a phone call/)
   assert.match(message, /NEW handler/)
-  assert.match(widgetRefinementPrompt(), /must not make phone calls/)
+  assert.match(widgetRefinementPrompt(), /widget action or APP refresh turn is at most one sdk\.call\("Vera\.Source\.fetch", \.\.\.\) with a result handler/)
 }
 // A drum that jumps when it is hit: ui.Motion is a card kind with the presets a card can play, and the prompt says so.
 {
@@ -400,7 +400,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   assert.equal(checkWidget(compileVeraSource(panda).vbc2), '')
   assert.match(widgetRefinementPrompt(), /ui\.Surface\(style, width, height, "draw", "", "touch"\)/)
   assert.match(widgetRefinementPrompt(), /gfx\.Shape\[\]/)
-  assert.match(widgetRefinementPrompt(), /a card has no frames/)
+  assert.match(widgetRefinementPrompt(), /a card has no frames driven by a VERA handler/)
   assert(CARD_KINDS.includes('Surface'), 'Surface is a card kind')
   assert.match(widgetRefinementPrompt(), /std\/gfx \(always available as gfx/, 'the gfx functions come with it')
   const buzzing = panda.replace('if (p.phase === "down") { return { hops: state.hops + 1 }; }',

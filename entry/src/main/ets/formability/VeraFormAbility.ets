@@ -1,10 +1,10 @@
 import { FormExtensionAbility, formBindingData, formProvider, formInfo } from '@kit.FormKit'
 import { Want } from '@kit.AbilityKit'
 import { store } from '../vera/ProjectStore'
-import { buildFormBinding, refreshProjectCards } from '../vera/FormUpdater'
-import { formBindings, refreshLedger } from '../vera/FormBindings'
+import { buildFormBinding } from '../vera/FormUpdater'
+import { formBindings } from '../vera/FormBindings'
 import { liveBinding, liveFormTap, liveFormRefresh, LiveRefresh, initFormSnapshotReader,
-  formRenderNow, STRICT_FORM_RENDER_ENABLED, FORM_RENDER_BUDGET_MS } from '../vera/LiveFormService'
+  formRenderNow, STRICT_FORM_RENDER_ENABLED, withinFormRenderBudget } from '../vera/LiveFormService'
 import { StateLifecycleDiag } from '../runtime/trace/StageTrace'
 import { FormBindingReceiver } from '../vera/FormBindingReceiver'
 import { bindForm, unbindForm, setFormDimension } from '../vera/FormBindingWriter'
@@ -15,12 +15,11 @@ export default class VeraFormAbility extends FormExtensionAbility {
   private init(): void {
     store.init(this.context.filesDir)
     formBindings.initForm(this.context)
-    refreshLedger.init(this.context.filesDir)
     initFormSnapshotReader(this.context)
     this.bindingReceiver.start(this.context, async (formId: string): Promise<void> => {
       let started = formRenderNow()
       let refreshed = await liveFormRefresh(formId, started)
-      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && formRenderNow() - started >= FORM_RENDER_BUDGET_MS)) { return }
+      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && !withinFormRenderBudget(started))) { return }
       await formProvider.updateForm(formId, refreshed.binding)
     }).catch((): void => { console.warn('VERA-FORM binding subscriber unavailable') })
   }
@@ -63,9 +62,8 @@ export default class VeraFormAbility extends FormExtensionAbility {
         return
       }
       let refreshed: LiveRefresh = await liveFormRefresh(formId, started)
-      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && formRenderNow() - started >= FORM_RENDER_BUDGET_MS)) { return }
+      if (!refreshed.publish || (STRICT_FORM_RENDER_ENABLED && !withinFormRenderBudget(started))) { return }
       await formProvider.updateForm(formId, refreshed.binding)
-      if (refreshed.ran) { await refreshProjectCards(formBindings.projectFor(formId), formId) }
     } catch (e) { console.warn('VERA-FORM update: ' + (e as Error).message) }
   }
 
@@ -91,13 +89,18 @@ export default class VeraFormAbility extends FormExtensionAbility {
   }
 
   async onFormEvent(formId: string, message: string): Promise<void> {
+    let started = formRenderNow()
     StateLifecycleDiag.emit('FORM', 'FORM_EVENT')
-    this.init()
-    let projectId = formBindings.projectFor(formId)
-    if (projectId.length === 0) { return }
     try {
-      await formProvider.updateForm(formId, await liveFormTap(formId, message))
-      await refreshProjectCards(projectId, formId)
+      if (STRICT_FORM_RENDER_ENABLED) {
+        if (!validFormId(formId)) { return }
+        formBindings.initForm(this.context)
+        if (!withinFormRenderBudget(started)) { return }
+      } else { this.init() }
+      if (formBindings.projectFor(formId).length === 0) { return }
+      let refused = await liveFormTap(formId, message, started)
+      if (!refused.publish || (STRICT_FORM_RENDER_ENABLED && !withinFormRenderBudget(started))) { return }
+      await formProvider.updateForm(formId, refused.binding)
     } catch (e) { console.error('VERA-FORM event: ' + (e as Error).message) }
   }
 }

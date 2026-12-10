@@ -171,7 +171,7 @@ export class FormBindings {
 
   runningIds(): string[] { return viewFor(this.root()).owned.slice() }
 
-  liveIds(): string[] { return viewFor(this.root()).owned.slice() }
+  liveIds(): string[] { return viewFor(this.root()).running.slice() }
 
   projectFor(formId: string): string { return this.read()[formId] || '' }
 

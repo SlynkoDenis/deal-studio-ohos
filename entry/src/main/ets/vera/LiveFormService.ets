@@ -74,13 +74,17 @@ export function liveFrame(projectId: string, dimension: number = 2): LiveFrame {
   }
 }
 
-export const STRICT_FORM_RENDER_ENABLED: boolean = false
+export const STRICT_FORM_RENDER_ENABLED: boolean = true
 export const FORM_RENDER_BUDGET_MS: number = 2000
 let snapshotReader: WidgetSnapshotReader | null = null
 let snapshotContext: common.Context | null = null
 
 export function formRenderNow(): number {
   return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
+}
+
+export function withinFormRenderBudget(started: number, now: number = formRenderNow()): boolean {
+  return Number.isFinite(started) && Number.isFinite(now) && now >= started && now - started < FORM_RENDER_BUDGET_MS
 }
 
 export function initFormSnapshotReader(context: common.Context): void {
@@ -205,32 +209,49 @@ export function liveBinding(projectId: string, formId: string = '',
   return formBindingData.createFormBindingData(compactFrame(frame))
 }
 
-export async function liveFormTap(formId: string, message: string): Promise<formBindingData.FormBindingData> {
-  if (STRICT_FORM_RENDER_ENABLED) { return liveBinding(formBindings.projectFor(formId), formId) }
+const TAP_REFUSAL_STATUS: string = 'Open app to interact; widget actions unavailable'
+
+interface TapRefusalBinding {
+  status: string
+}
+
+export async function liveFormTap(formId: string, message: string,
+    started: number = formRenderNow()): Promise<LiveRefresh> {
+  if (STRICT_FORM_RENDER_ENABLED) {
+    if (!withinFormRenderBudget(started)) { return suppressedRefresh() }
+    let refusal: TapRefusalBinding = { status: TAP_REFUSAL_STATUS }
+    if (cardJsonBytes(JSON.stringify(refusal)) > LIVE_MAX_JSON) { return suppressedRefresh() }
+    let binding = formBindingData.createFormBindingData(refusal)
+    if (!withinFormRenderBudget(started)) { return suppressedRefresh() }
+    return new LiveRefresh(binding)
+  }
   let frame = liveFrame(formBindings.projectFor(formId), formBindings.dimensionFor(formId))
   frame.formId = formId
   try {
     let params = JSON.parse(message) as Record<string, Object>
     if (params !== null && typeof params['seq'] === 'string') { frame.seq = params['seq'] as string }
   } catch (_error) {}
-  frame.status = 'Open app to interact; widget actions unavailable'
-  return formBindingData.createFormBindingData(compactFrame(frame))
+  frame.status = TAP_REFUSAL_STATUS
+  return new LiveRefresh(formBindingData.createFormBindingData(compactFrame(frame)))
 }
 
 export class LiveRefresh {
   binding: formBindingData.FormBindingData
-  ran: boolean = false
   publish: boolean = true
   constructor(binding: formBindingData.FormBindingData) { this.binding = binding }
+}
+
+function suppressedRefresh(): LiveRefresh {
+  let result = new LiveRefresh(formBindingData.createFormBindingData('{}'))
+  result.publish = false
+  return result
 }
 
 export async function liveFormRefresh(formId: string, started: number = formRenderNow()): Promise<LiveRefresh> {
   let projectId = formBindings.projectFor(formId)
   if (STRICT_FORM_RENDER_ENABLED) {
     let binding = strictFormBinding(projectId, formId, true, started)
-    let result = new LiveRefresh(binding === null ? formBindingData.createFormBindingData({}) : binding)
-    result.publish = binding !== null
-    return result
+    return binding === null ? suppressedRefresh() : new LiveRefresh(binding)
   }
   return new LiveRefresh(liveBinding(projectId, formId))
 }

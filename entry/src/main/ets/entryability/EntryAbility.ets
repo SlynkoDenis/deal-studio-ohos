@@ -65,6 +65,8 @@ export default class EntryAbility extends UIAbility {
   private vmSafetyBenchmarkGeneration: number = 0
   private widgetActionCleanup: (() => void) | null = null
   private uiInitialized: boolean = false
+  private initialCallBackgroundPending: boolean = false
+  private runtimeMaintenanceInitialized: boolean = false
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onCreate')
@@ -75,14 +77,15 @@ export default class EntryAbility extends UIAbility {
       if (runId.length > 0) { this.scheduleVmSafetyBenchmark(runId) }
       return
     }
-    this.initializeRuntime()
+    this.initialCallBackgroundPending = callLaunch
+    this.initializeRuntime(!callLaunch)
     if (!callLaunch) {
       this.initializeUi(want)
       this.navigateToProject()
     }
   }
 
-  private initializeRuntime(): void {
+  private initializeRuntime(runMaintenance: boolean): void {
     StateLifecycleDiag.emit('MAIN', 'CREATE')
     try {
       this.context.setOnNewWantSkipScenarios(
@@ -104,20 +107,31 @@ export default class EntryAbility extends UIAbility {
     const host = InProcessHost.get()
     configureCardRefreshCommittedReader((appId: string) => host.committedState(appId))
     configureCardRefreshAppBarrier((projectId: string): Promise<void> => host.whenAppRefreshSettled(projectId))
-    this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context)
+    this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context, host)
     store.setWidgetStateRemovedListener(removeWidgetState)
-    sweepWidgetSnapshots()
     store.setLiveVersionChanged((projectId: string): void => {
       reconcileProject(projectId).catch((e: Error): void => {
         hilog.error(DOMAIN, 'VERA', 'Live-version widget reconciliation failed: ' + e.message)
       })
     })
+    if (runMaintenance) { this.initializeRuntimeMaintenance() }
+  }
+
+  /**
+   * Card-wide cache sweeping and reconciliation are not prerequisites for a
+   * CALL-launched widget action. Defer them until the process receives UI intent.
+   */
+  private initializeRuntimeMaintenance(): void {
+    if (this.runtimeMaintenanceInitialized) { return }
+    this.runtimeMaintenanceInitialized = true
+    sweepWidgetSnapshots()
     refreshForms()
   }
 
   private initializeUi(want?: Want): void {
     if (this.uiInitialized) { return }
     this.uiInitialized = true
+    this.initialCallBackgroundPending = false
     loadCatalogFile(this.context.filesDir)
     loadLocalModelConfig(this.context)
     initLocalModel(this.context.filesDir)
@@ -133,6 +147,7 @@ export default class EntryAbility extends UIAbility {
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onNewWant')
     if (launchParam.launchReason === AbilityConstant.LaunchReason.CALL) { return }
+    this.initializeRuntimeMaintenance()
     if (this.vmSafetyLaunchMode !== 'normal' || this.vmSafetyLaunchRequested(want)) {
       const runId = this.vmSafetyRunId(want)
       if (runId.length > 0) {
@@ -700,6 +715,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onWindowStageCreate')
+    this.initializeRuntimeMaintenance()
     this.initializeUi()
     this.contentReady = false
     let generation = ++this.windowStageGeneration
@@ -960,6 +976,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
+    this.initialCallBackgroundPending = false
     this.diagnosticForegroundCount++
     StateLifecycleDiag.emit('MAIN', 'FOREGROUND')
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onForeground')
@@ -1004,6 +1021,10 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('veraForeground', false)
     this.foreground = false
     this.navigationSession?.setForeground(false)
+    if (this.initialCallBackgroundPending) {
+      this.initialCallBackgroundPending = false
+      return
+    }
     this.checkpointBackground()
   }
 }

@@ -2662,6 +2662,31 @@ async function checkTaskPool() {
     cacheOnly()
   })
 
+  await asyncTest('cache / read and write diagnostics contain only metadata', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    const records = [], info = console.info
+    console.info = message => records.push(JSON.parse(message))
+    try {
+      assert.equal(await store.read(APP, 2), null)
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(6), 1), 'STALE')
+      assert(await store.read(APP, 2))
+      assert(formRead(reader))
+      poolAdapter.plans.push({ reply: reply => ({ ...reply, entryJson: '{}' }) })
+      assert.equal(await store.read(APP, 2), null)
+    } finally { console.info = info }
+    assert.deepEqual(records.map(({durationMs, snapshotAgeMs, ...record}) => {
+      assert(Number.isFinite(durationMs) && durationMs >= 0)
+      if (['READY', 'WRITTEN'].includes(record.result)) assert(Number.isFinite(snapshotAgeMs) && snapshotAgeMs >= 0)
+      else assert.equal(snapshotAgeMs, undefined)
+      return record
+    }), [
+      ['READ', 'MISSING'], ['WRITE', 'WRITTEN'], ['WRITE', 'STALE'],
+      ['READ', 'READY'], ['READ', 'READY'], ['READ', 'FAILED']
+    ].map(([kind, result]) => ({event: 'WIDGET_SNAPSHOT_' + kind, result, appId: APP, dimension: 2})))
+    cacheOnly()
+  })
+
   await asyncTest('cache / invalid read replies return misses', async () => {
     const store = cacheStore()
     assert.equal(await store.writeAfterDelivery(APP, cacheFrame(10), 1), 'WRITTEN')

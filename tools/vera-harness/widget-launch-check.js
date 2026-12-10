@@ -42,7 +42,7 @@ const snapshot = value => JSON.parse(JSON.stringify(value));
 
 function fixture(options = {}) {
   const errors = [], reads = [], events = [], stages = [], initialization = [];
-  let committedReader;
+  let committedReader, runtimeHost;
   const store = {
     init(dir) { reads.push(['init', dir]); initialization.push('store'); },
     setWidgetStateRemovedListener(listener) { assert.equal(typeof listener, 'function'); initialization.push('removeListener'); },
@@ -70,13 +70,14 @@ function fixture(options = {}) {
       assert.equal(dependencies['../vera/VeraPermissions'].AbilityContext.value, ability.context);
       assert(initialization.includes('store') && initialization.includes('bindings'));
       initialization.push('host');
-       return { committedState: appId => appId,
+        runtimeHost = { committedState: appId => appId,
          async whenAppRefreshSettled(id) { options.onAppBarrier?.(id); },
 
         postAppRefresh(id, resolveTarget, current) { options.onAppRefresh?.({ id, resolveTarget, current }); },
         async checkpointBackground() {
-          if (options.checkpointError) throw Error('checkpoint failed');
-        } };
+           if (options.checkpointError) throw Error('checkpoint failed');
+         } };
+        return runtimeHost;
     } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error(...args) { errors.push(args); } } },
     '../components/LaunchTrust': loadSource(path.join(sourceRoot, 'components/LaunchTrust.ets')),
@@ -101,9 +102,10 @@ function fixture(options = {}) {
       BACKGROUND_FLUSH_MS: 3000,
       async flushCardRefreshes(budget) { if (options.flush) options.flush(budget); }
     },
-    '../vera/WidgetActionCall': { registerWidgetActionCall(callee, context) {
+    '../vera/WidgetActionCall': { registerWidgetActionCall(callee, context, host) {
       assert.equal(callee, ability.callee);
       assert.equal(context, ability.context);
+      assert.equal(host, runtimeHost);
       initialization.push('callee');
       return () => initialization.push('calleeCleanup');
     } },
@@ -446,6 +448,44 @@ async function test(name, run) {
     assert.equal(requests[3].current(), true);
     f.ability.onWindowStageDestroy();
     assert.equal(requests[3].current(), false);
+  });
+  await test('initial headless CALL background preserves normal foreground departure checkpoints', async () => {
+    const events = [];
+    const f = fixture({ widgetBackground: { checkpoint(work) {
+      events.push('checkpoint');
+      return work(null);
+    } }, flush: budget => events.push(budget) });
+    f.ability.onCreate({}, callLaunch);
+    f.ability.onBackground();
+    await pause();
+    assert.deepEqual(events, []);
+    f.ability.onForeground();
+    f.ability.onBackground();
+    await pause();
+    assert.deepEqual(events, ['checkpoint', 3000]);
+
+    const normalBudgets = [];
+    const normal = fixture({ flush: budget => normalBudgets.push(budget) });
+    normal.ability.onCreate({}, uiLaunch);
+    normal.ability.onBackground();
+    await pause();
+    assert.deepEqual(normalBudgets, [3000]);
+
+    const promotedBudgets = [];
+    const promoted = fixture({ flush: budget => promotedBudgets.push(budget) });
+    promoted.ability.onCreate({}, callLaunch);
+    promoted.ability.onForeground();
+    promoted.ability.onBackground();
+    await pause();
+    assert.deepEqual(promotedBudgets, [3000]);
+
+    const uiWantBudgets = [];
+    const uiWant = fixture({ flush: budget => uiWantBudgets.push(budget) });
+    uiWant.ability.onCreate({}, callLaunch);
+    uiWant.ability.onNewWant({}, uiLaunch);
+    uiWant.ability.onBackground();
+    await pause();
+    assert.deepEqual(uiWantBudgets, [3000]);
   });
   await test('background widget flush uses remaining coordinated grant even when checkpoint fails', async () => {
     for (const remaining of [null, 0, 250, 5000]) {

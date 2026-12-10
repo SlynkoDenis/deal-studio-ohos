@@ -945,8 +945,33 @@ export function createWidgetFrameBudget(options: WidgetFrameBudgetOptions): Widg
   return budget
 }
 
+interface WidgetRenderDiagnostic {
+  event: string
+  result: string
+  appId: string
+  subtype?: number
+  revision?: number
+  durationMs: number
+  stage: string
+}
+
+function renderDiagnostic(result: string, started: number, stage: string, program?: WidgetFrameProgram,
+    metadata?: WidgetStatePreparationMetadata, dimension?: number): void {
+  try {
+    let appId = program?.appId
+    let revision = metadata?.revision
+    let diagnostic: WidgetRenderDiagnostic = { event: 'WIDGET_SNAPSHOT_RENDER', result: result,
+      appId: typeof appId === 'string' && appId.length <= 512 && /^[^\/\\\u0000-\u001f]+\/[^\/\\\u0000-\u001f]+$/.test(appId) ? appId : '',
+      subtype: dimension === 2 || dimension === 3 || dimension === 4 ? dimension : undefined,
+      revision: revision !== undefined && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined,
+      durationMs: Math.max(0, Date.now() - started), stage: stage }
+    console.info(JSON.stringify(diagnostic))
+  } catch (_error) {}
+}
+
 export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: string, metadata: WidgetStatePreparationMetadata,
     limits: WidgetFrameLimits = {}): PreparedWidgetFrame {
+  let started = Date.now()
   try {
     let clock = widgetFrameClock(limits)
     let check = (): void => { clock() }
@@ -996,12 +1021,16 @@ export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: st
     check()
     return prepared
   } catch (error) {
-    throw error instanceof WidgetFrameError ? error : new WidgetFrameError('RENDER_ERROR')
+    let failure = error instanceof WidgetFrameError ? error : new WidgetFrameError('RENDER_ERROR')
+    renderDiagnostic(failure.result, started, 'prepare', program, metadata)
+    throw failure
   }
 }
 
 export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: number,
     limits: WidgetFrameLimits = {}): LiveFrame {
+  let started = Date.now()
+  let saved: PreparedWidgetFrameData | undefined
   try {
     let maxSteps = limits.maxSteps === undefined ? LIVE_MAX_STEPS : limits.maxSteps
     let deadlineMs = limits.deadlineMs === undefined ? 100 : limits.deadlineMs
@@ -1009,7 +1038,7 @@ export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: numbe
     let clock = widgetFrameClock(limits)
     let check = (): void => { clock() }
     check()
-    let saved = preparedWidgetFrames.get(prepared)
+    saved = preparedWidgetFrames.get(prepared)
     if (saved === undefined) { throw new WidgetFrameError('INVALID_STATE') }
     let source = saved.program
     let encodedState = saved.encodedState
@@ -1054,7 +1083,7 @@ export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: numbe
     check()
     if (cardFrameBytes(frame) + CARD_DELIVERY_RESERVE_BYTES > LIVE_MAX_JSON) { cardLimit('widget binding exceeds size budget') }
     check()
-    console.info(JSON.stringify({ event: 'WIDGET_SNAPSHOT_RENDER', result: 'OK' }))
+    renderDiagnostic('OK', started, 'build', source, snapshot, frame.dimension)
     return frame
   } catch (error) {
     let result: WidgetFrameResult = 'RENDER_ERROR'
@@ -1064,7 +1093,7 @@ export function buildWidgetFrame(prepared: PreparedWidgetFrame, dimension: numbe
           (error.trapCode === 'R0021' && error.message === 'view tree too deep (max 8)')) { result = 'CARD_LIMIT' }
     }
     let failure = error instanceof WidgetFrameError ? error : new WidgetFrameError(result)
-    console.info(JSON.stringify({ event: 'WIDGET_SNAPSHOT_RENDER', result: failure.result }))
+    renderDiagnostic(failure.result, started, 'build', saved?.program, saved?.metadata, dimension)
     throw failure
   }
 }

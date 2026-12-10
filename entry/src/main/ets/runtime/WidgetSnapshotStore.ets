@@ -56,6 +56,27 @@ function counter(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0
 }
 
+interface SnapshotDiagnostic {
+  event: string
+  result: string
+  appId: string
+  dimension: number
+  durationMs: number
+  snapshotAgeMs?: number
+}
+
+function snapshotDiagnostic(event: string, result: string, appId: string, size: number, started: number,
+    entry?: WidgetSnapshotEntry): void {
+  try {
+    let now = Date.now()
+    let diagnostic: SnapshotDiagnostic = { event: event, result: result,
+      appId: typeof appId === 'string' && appId.length <= 512 && /^[^\/\\\u0000-\u001f]+\/[^\/\\\u0000-\u001f]+$/.test(appId) ? appId : '',
+      dimension: size === 2 || size === 3 || size === 4 ? size : 0, durationMs: Math.max(0, now - started),
+      snapshotAgeMs: entry === undefined ? undefined : Math.max(0, now - entry.at) }
+    console.info(JSON.stringify(diagnostic))
+  } catch (_error) {}
+}
+
 @Concurrent
 function snapshotTask(root: string, options: SnapshotOptions, request: SnapshotRequest): SnapshotReply {
   return runWidgetSnapshotIoTask(root, options, request)
@@ -75,12 +96,18 @@ export class WidgetSnapshotReader {
   }
 
   read(appId: string, size: number): WidgetSnapshotEntry | null {
+    let started = Date.now()
+    let result: string = 'FAILED'
+    let entry: WidgetSnapshotEntry | undefined
     try {
       let options: SnapshotOptions = { format: 1 }
       let request: SnapshotRequest = { operationId: '', kind: 'read', appId: appId, dimension: size }
       let reply = runWidgetSnapshotIoTask(this.root, options, request)
-      return reply.status === 'READY' ? parseEntry(reply.entryJson as string, appId, size) : null
+      if (reply.status === 'READY') { entry = parseEntry(reply.entryJson as string, appId, size) }
+      result = reply.status
+      return entry ?? null
     } catch (_error) { return null }
+    finally { snapshotDiagnostic('WIDGET_SNAPSHOT_READ', result, appId, size, started, entry) }
   }
 }
 
@@ -208,16 +235,29 @@ export class WidgetSnapshotStore {
   }
 
   async read(appId: string, size: number): Promise<WidgetSnapshotEntry | null> {
+    let started = Date.now()
+    let result: string = 'FAILED'
+    let entry: WidgetSnapshotEntry | undefined
     try {
       cachePath(this.root, appId, size)
       let request: SnapshotRequest = { operationId: util.generateRandomUUID(), kind: 'read', appId: appId, dimension: size }
       let reply = await this.execute(request)
-      return reply !== null && reply.status === 'READY' ? parseEntry(reply.entryJson as string, appId, size) : null
+      if (reply?.status === 'READY') { entry = parseEntry(reply.entryJson as string, appId, size) }
+      result = reply?.status ?? 'FAILED'
+      return entry ?? null
     } catch (_error) { return null }
+    finally { snapshotDiagnostic('WIDGET_SNAPSHOT_READ', result, appId, size, started, entry) }
   }
 
   async writeAfterDelivery(appId: string, frame: LiveFrame, successfulDeliveries: number): Promise<WidgetSnapshotWriteResult> {
-    if (!counter(successfulDeliveries) || successfulDeliveries === 0) { return 'INELIGIBLE' }
+    let started = Date.now()
+    let diagnosticEntry: WidgetSnapshotEntry | undefined
+    let finish = (result: WidgetSnapshotWriteResult): WidgetSnapshotWriteResult => {
+      snapshotDiagnostic('WIDGET_SNAPSHOT_WRITE', result, appId, diagnosticEntry?.dimension ?? 0, started,
+        result === 'WRITTEN' ? diagnosticEntry : undefined)
+      return result
+    }
+    if (!counter(successfulDeliveries) || successfulDeliveries === 0) { return finish('INELIGIBLE') }
     let entry: WidgetSnapshotEntry
     let json: string
     let lane: SnapshotLane
@@ -231,17 +271,18 @@ export class WidgetSnapshotStore {
     try {
       operationId = util.generateRandomUUID()
       entry = createEntry(appId, frame)
+      diagnosticEntry = entry
       size = entry.dimension
       revision = entry.sourceVersion.revision
       json = JSON.stringify(entry)
-      if (snapshotJsonBytes(json) > SNAPSHOT_MAX_BYTES) { return 'INVALID' }
+      if (snapshotJsonBytes(json) > SNAPSHOT_MAX_BYTES) { return finish('INVALID') }
       key = this.root + '\u0000' + appId
       let existing = lanes.get(key)
       lane = existing === undefined ? { tail: Promise.resolve(), pending: new Map<number, SnapshotPending[]>(), count: 0, blocked: false } : existing
       let current = roots.get(this.root)
-      if (lane.blocked && (current === undefined || current.cleanups === 0)) { return 'FAILED' }
+      if (lane.blocked && (current === undefined || current.cleanups === 0)) { return finish('FAILED') }
       let revisions = lane.pending.get(size) || []
-      if (revisions.some((value: SnapshotPending): boolean => !value.cancelled && value.revision > revision)) { return 'STALE' }
+      if (revisions.some((value: SnapshotPending): boolean => !value.cancelled && value.revision > revision)) { return finish('STALE') }
       admitted = { revision: revision, cancelled: false }
       revisions.push(admitted)
       lane.pending.set(size, revisions)
@@ -250,7 +291,7 @@ export class WidgetSnapshotStore {
       state = rootState(this.root)
       state.writes++
       barrier = state.barrier
-    } catch (_error) { return 'INVALID' }
+    } catch (_error) { return finish('INVALID') }
     let request: SnapshotRequest = {
       operationId: operationId, kind: 'write', appId: appId, dimension: size, entryJson: json, checkStored: true
     }
@@ -261,7 +302,7 @@ export class WidgetSnapshotStore {
       return reply !== null && (reply.status === 'WRITTEN' || reply.status === 'STALE') ? reply.status : 'FAILED'
     })
     lane.tail = pending.then((): void => {}, (): void => {})
-    try { return await pending } catch (_error) { return 'FAILED' }
+    try { return finish(await pending) } catch (_error) { return finish('FAILED') }
     finally {
       let revisions = lane.pending.get(size) as SnapshotPending[]
       revisions.splice(revisions.indexOf(admitted), 1)

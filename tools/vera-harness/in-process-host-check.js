@@ -4369,13 +4369,34 @@ test('dormant cold widget activation skips refresh and UI attach reuses the acto
   await finish(seed.dispose())
   const { actors, factory } = delayedActors()
   const h = host(factory), p = probe(), response = deferred()
-  f.dependencies.respond = async (_formId, kind, alive) => {
+  f.dependencies.respond = async (formId, kind, alive) => {
+    assert.equal(formId, f.action.formId)
     assert.equal(kind, 'committed')
     assert(alive())
+    const saved = disk.get('/host-fixture/vera/' + original.appId + '.state.json')
+    assert.equal(validateStateFile(saved, original.appId, 1).revision, revision + 1)
+    assert.equal(unpack(JSON.parse(saved).value).n, 4)
+    f.events.push(['respond', formId, kind])
     await response.promise
     return 'delivered'
   }
-  accepted(await finish(h.acquireWidgetAction(program, persistent(), f.action, f.dependencies)))
+  const { WidgetActionPort } = load(path.join(root, 'runtime/WidgetActionPort.ets'))
+  const { widgetActionParameters } = load(path.join(root, 'widget/WidgetAction.ets'))
+  const caller = { uid: 1, pid: 2, tokenId: 3 }
+  const port = new WidgetActionPort({
+    authorize: identity => identity.uid === caller.uid && identity.pid === caller.pid && identity.tokenId === caller.tokenId,
+    boundProject: async formId => formId === f.action.formId ? original.appId.split('/')[0] : '',
+    async enqueue(event) {
+      assert.deepEqual(event.action, f.action)
+      assert.equal(event.appId, original.appId)
+      accepted(await h.acquireWidgetAction(program, persistent(), event.action, f.dependencies))
+      return { outcome: 'enqueued', reason: '' }
+    }
+  })
+  const text = JSON.stringify(widgetActionParameters(original.appId.split('/')[0], f.action.versionId,
+    f.action.subtype, f.action.formId, f.action.widgetActionId, f.action.sourceVersion, f.action.actionId, f.action.params))
+  assert.deepEqual(await finish(port.receive(text, caller)), { outcome: 'enqueued', reason: '' })
+  port.dispose()
   await microtasks()
   assert.equal(actors.length, 1)
   assert.equal(actors[0].owner.subscriber, null)
@@ -4389,6 +4410,8 @@ test('dormant cold widget activation skips refresh and UI attach reuses the acto
   await finish(h.whenIdle())
   assert.equal((await snapshot(h, a)).refreshes, 1)
   assert.equal((await snapshot(h, a)).n, 4)
+  assert.deepEqual(f.events, [['hold', f.action.formId], ['respond', f.action.formId, 'committed'], ['release']])
+  assert.equal(f.diagnostics.at(-1).outcome, 'executed')
   assert.equal(f.released(), 1)
   assert.equal(h.leases.size, 1)
   const reopened = widgetFixture(h, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
