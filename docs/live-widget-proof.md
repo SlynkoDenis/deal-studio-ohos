@@ -11,7 +11,9 @@ This is the first slice of `docs/ISSUE-home-screen-widgets.md`, Part 2, **not th
    within five minutes takes it, once (`FormBindings.offer` / `takeOffer`). A card added later, or from the launcher's own
    picker, is unbound: tap it and choose one of the apps that have a widget in **Choose widget app** (the `widgetBind`
    destination).
-4. The card's buttons run the program's handlers in the form extension. A tap anywhere else on the card opens the full
+4. A tap on one of the card's buttons is posted to the app as a `widgetEvent` Call (`WidgetActionCall.ets`). The program's handler
+   runs there, in the app's own runtime and with no screen needed, and the card gets the next frame back; the form extension
+   runs no handler. A tap anywhere else on the card opens the full
    program. A live card has no title strip: the widget has the whole card. It is offered in 2x2 only, the size the widget,
    its preview and the prompt are made for.
 
@@ -23,7 +25,12 @@ widget would change the app too. The `widget-counter.vera` fixture, whose screen
 
 - `FormBindings.ets`: persistent form-to-project mapping; reloads for every access because app and extension are separate processes.
 - `VeraLiveWidget.ets`: platform-independent VM session, rendering projection and event validation.
-- `LiveFormService.ets`: load latest version/state, render, validate tap, run handler, render the candidate state, commit only on success.
+- `LiveFormService.ets`: load the latest version and committed state and show the cached (EL1 snapshot) or a strictly built frame.
+  It runs no handler and no `widgetRefresh` and writes nothing.
+- `WidgetActionCall.ets`, `WidgetActionPort.ets`: the Call from a card: caller check, exact parsing, binding check, admission to the host.
+- `InProcessHost.ets`, `AppActor.ets`, `WidgetBackground.ets`: the action turn in the app's Actor (re-validation, handler, durable
+  commit, settle, at most one `Vera.Source.fetch`), the card's answer, and the suspend-delay grant (10 s at most) that keeps the
+  process alive meanwhile.
 - `VeraStateStamp.ets`: unchanged state-stamp formula shared with VeraPreview.
 - `LiveCard.ets`: launcher-only binding renderer. Fixed depth; no compiler/VM/filesystem imports.
 - `FormUpdater.ets`: list/live form routing. A running app's saves redraw only that project's cards, and only when it has
@@ -37,8 +44,14 @@ Initial supported kinds are explicitly opted into `ComponentSpec.card`: AppTheme
 
 Limits: 100,000 VM steps per entry call; four layout levels (the theme wrapper does not consume a level); 40 nodes; 256 characters per text; 8,000 UTF-16 code units for the complete frame. This is a conservative application budget, **not a measured platform maximum**. Theme currently resolves light mode only.
 
-Events contain `handler`, numeric `value`, and a token: the version, the program's stamp and a 64-bit digest of the state
-(`stateDigest`). It is not the state itself, which would grow with the app's data past the card's budget. The OS overwrites a message field named `action` with the transport action (`message`), so that name must not be used for the program handler. Only an enabled button in the freshly rendered tree can dispatch. SDK effects are collected but never executed; an effectful handler does not commit state. The card asks the person to open the app; it does not try extension `startAbility`.
+A tap's Call carries `handler`, the numeric `value` (or `on`, or the point `x`, `y`), a `widgetActionId` that is new for every frame
+and the frame's `sourceVersion`: the program's version and stamp, the state's revision and VM generation, and a SHA-256 digest of
+the state (`stateDigest`). It is not the state itself, which would grow with the app's data past the card's budget. The host checks
+that the card is still bound, its size and the live version, and that the handler is a button, switch or picture of the frame it
+was drawn from; an action drawn from an older revision is dropped and the card is redrawn from the current one. Every action
+that runs commits durably. A handler may make one `Vera.Source.fetch` with a result handler (answered in a second turn, the card
+redrawn after it); any other phone effect fails the action before it commits. The card shows no refusal text: a tap that is
+rejected or cannot be delivered leaves the card as it was.
 
 The root ForEach key includes the frame token. Without this, nested card builders retain the old displayed number even though updateForm succeeds.
 
@@ -100,14 +113,14 @@ the box empty -- "What should the widget show?" -- and the **Widget** tab open. 
   stays on the page. There is no cross-process lock: state remains last-writer-wins.
 - Foreground restoration redraws the same runner instance. Background signals stop program timers.
 
-- **Kept current:** the live card is updated about every 30 minutes (`updateDuration` 1), so a figure `widget` works out
-  from the clock moves by itself. When the state itself goes out of date with the time (the day's figures, a countdown that
-  is over), Make widget may add `function widgetRefresh(state): AppState` (signature checked, `E2113`). On each periodic
-  update `LiveFormService.liveFormRefresh` runs it as a tap runs a handler -- phone effects refused, render, THEN commit --
-  and the project's other cards are redrawn. `RefreshLedger` (`widget-refresh.json`) lets it run once per project per
-  `REFRESH_EVERY_MS` (20 minutes), however many cards show it; a failing one waits for the next period. Validation runs it
-  twice and refuses one whose second run changes the state again (timestamps may differ by under a minute). The splice
-  treats it as the widget's own: replaced with the widget, dropped when a new widget has none.
+- **Kept current:** the system redraws the live card about every 30 minutes (`updateDuration` 1), so a figure `widget` works out
+  from the clock moves by itself; that update only shows the committed state again (from the cache) and runs no `widgetRefresh`.
+  When the state itself goes out of date with the time (the day's figures, a countdown that is over), Make widget may add
+  `function widgetRefresh(state): AppState` (signature checked, `E2113`). It runs in the app, as a handler does -- one
+  `Vera.Source.fetch` allowed, other phone effects refused, render, THEN commit -- when the project is opened or the app comes
+  back to the foreground (once per project per 60 s, shared with the screen's own start), and the project's cards are redrawn
+  from the commit. Validation runs it twice and refuses one whose second run changes the state again (timestamps may differ by
+  under a minute). The splice treats it as the widget's own: replaced with the widget, dropped when a new widget has none.
 
 Host replay (`deepseek-flash`, thinking off, the refine request DeepSeekEngine sends, up to three attempts with the error fed
 back): six requests on four apps (a generated water tracker and packing list, the expense and habit examples), including two
@@ -178,8 +191,9 @@ How: `ui.Surface` is a card kind in a static form. `WidgetSession.frame` runs th
 carries the shapes in the frame as a compact text (`encodeGfxOps`: only what each shape sets; the nine-shape panda is 464
 characters, the whole frame 1.8 KB of the 8 KB budget). The frame also carries the widget's theme (`preset`, `primary`). `LiveCard` and
 `WidgetPreview` draw it with `paintGfx` on a `Canvas` 80 vp wide (a card is about 150 vp square -- 524 px at 3.5 px per vp -- with 12 of padding; at 100 vp the figure
-under the picture was cut off on the phone. The Widget tab used to draw the card at 172 vp, which hid such overflow; it now draws 150). A tap on the picture sends the point (`x`, `y`, in the picture's own units) to
-`liveFormTap`, which calls the program's pointer handler with a finger "down" and then "up" there (`WidgetSession.tapSurface`); a
+under the picture was cut off on the phone. The Widget tab used to draw the card at 172 vp, which hid such overflow; it now draws 150). A tap on the picture sends the point (`x`, `y`, in the picture's own units) in the Call; the Actor
+calls the program's pointer handler with a finger "down" and then "up" there, as one turn that commits or rolls back whole
+(`WidgetSession.tapSurface` does the same in the Widget tab); a
 picture without a pointer handler lets the tap fall through to the card, which opens the app. The picture counts as one of the two
 buttons in Make widget when it takes a tap, and the tap is checked like a button's (twice, no phone calls). `ui.Motion` around it makes it
 jump (`examples/widget-panda.vera`).
@@ -199,8 +213,8 @@ read from the log: `VERA-WIDGET attempt N answer ...` in `AgentWidget`). The fir
   drawing of more than one colour is a Surface and never a Path (`WHAT TO DRAW WITH`), and the catalogue's Path text says the same for a card.
 - The program had no counter of touches and a widget may not add state fields (`E2022 unknown field taps`); the next answer used `state.score` as
   the Motion's trigger with a handler that returned the state unchanged, so nothing could ever move. A touch now plays a Motion **by itself**:
-  `LiveCard` and `WidgetPreview` count the touches on their pictures and shapes (`touches`, a plain field) and add them to the Motion's trigger, and a
-  tap's answer carries `seq` (`LiveFrame.seq`, set in `liveFormTap`) so the card draws another frame even when the state came out the same. The widget
+  `LiveCard` and `WidgetPreview` count the touches on their pictures and shapes (`touches`, a plain field) and add them to the Motion's trigger, and every
+  frame the card is sent carries a fresh `seq` (`LiveFrame.seq`) so the card draws another frame even when the state came out the same. The widget
   writes `ui.Motion("bounce", 0, [picture])` and a touch handler that may return the state as it is.
 - The picture was 80 vp whatever else was on the card, and "Best 0" fell off the bottom. The frame now sizes it to the room the rest leaves
   (`pictureRoom`, `nodeHeight`: a card is 126 vp inside its padding, rows 6 apart, 40 for a button, 1.25 x the size for text; 40 to 80 vp), and Make
@@ -276,7 +290,7 @@ time already gone, `startTime`, since TextTimer ignores `count` when it counts u
 
 On the phone (examples/widget-timer.vera, technical theme): a monospace stopwatch read 00:03, 00:07, 00:16 and a countdown 01:29:53, 01:29:49, 01:29:40 over a quarter of a minute with no
 update from the app, and Restart (a handler that sets both moments to now) started both over. The Make widget prompt says to prefer it to a figure computed from the clock, which stands
-still between redraws. Not done: what a countdown does at zero (it stops at 00:00; the program's `widgetRefresh`, about every 30 minutes, is what can change the state then).
+still between redraws. Not done: what a countdown does at zero (it stops at 00:00; the program's `widgetRefresh`, which runs when the app is opened, is what can change the state then).
 
 ## Card sizes: 2x2, 2x4, 4x4
 
@@ -296,9 +310,9 @@ Not measured on the phone: the cards placed at 2x4 and 4x4 with real content (se
 
 ## Switches: ui.Toggle and ui.Checkbox
 
-Both draw on the card (a pill with a knob; a rounded box with the check mark from `VeraIcons`) and are taps like a button: the card posts `{handler, on}`,
-`LiveFormService.liveFormTap` runs `WidgetSession.tapSwitch` (token-checked, handler must be a switch on the shown frame) and the answer is the next frame. The handler takes
-`(state, value: boolean)` as in the app. Measured on the phone (4x4 card, `examples/widget-switch.vera`): tap Focus then Done -> `VERA-FORM event action=setFocus on=true`,
+Both draw on the card (a pill with a knob; a rounded box with the check mark from `VeraIcons`) and are taps like a button: the Call carries `{handler, on}`,
+the Actor checks that the handler is a switch on the frame that was shown and runs it (`WidgetSession.tapSwitch` does the same in the Widget tab), and the answer is the next frame. The handler takes
+`(state, value: boolean)` as in the app. Measured on the phone on the earlier form-extension route (4x4 card, `examples/widget-switch.vera`): tap Focus then Done -> `VERA-FORM event action=setFocus on=true`,
 both drawn on, about 9 ms each. Make widget counts them as buttons, runs each handler on and off and re-checks the view; the prompt has a SWITCHES paragraph.
 Not done: multi-step motion presets and button press feedback (unmeasured on the card), and images (stage 7: `Image('memory://')` blanked the card).
 
@@ -437,9 +451,14 @@ encoding the state, twice a step. Encoded once a step: 365 ms. Taking a state wh
 Settling is bounded by work, not by the clock on the wall (`SETTLE_MAX_WORK`: the VM steps the handlers and views run plus the characters of
 the state encoded each step, about 2 s on the phone at worst: a frame handler heavy on VM steps did a million of it in 309 ms on the card,
 291 ms in the worker; a 5500-character state, mostly encoding, did a million in 22 ms). With a wall-clock limit the same tap could land in the check, which runs in a TaskPool
-worker, and be left spinning on a busy form extension, or the other way round; counted, it ends the same everywhere. Nothing that settles
-runs on the app's UI thread: Make widget's checks and Save's (when the state changed since Generate) run in a worker, and so do taps in the
-app's widget preview (`agent/WidgetCheckTask.ets`).
+worker, and be left spinning on a busy form extension, or the other way round; counted, it ends the same everywhere. Make widget's checks and Save's (when the state
+changed since Generate) run in a worker, and so do taps in the app's widget preview (`agent/WidgetCheckTask.ets`).
+
+On the card the Actor runs the same `WidgetSettle` (shared with `WidgetSession`) in the app's process, no longer in the form extension. It
+settles a copy of the state after the action has committed and commits the result only if the state comes to rest within the work limit and a
+wall-clock deadline (`settleDeadlineMs`, provisional 300 ms); past either, the card keeps the state the tap left, and a failed settle never
+undoes the action. The loop is synchronous, so while it runs it holds the app's JS thread: this is the one settle outside a worker, and the
+reason for the deadline. The card's answer waits for it.
 
 The 15 toy prompts at the end of the day, on the phone, against the morning's run: 13 of 15 widgets made (bubble wrap still over the 60-shape picture limit;
 the fish tank's third answer did not come). The frog hops off a lily pad that fills the card, the cat fills the card and is stroked, the die tumbles and shows
@@ -589,4 +608,7 @@ is not a turn).
 - Last-writer-wins state is intentional; binding-map updates currently use read/modify/replace from two processes (the app binds,
   the extension unbinds) with no lock, so truly concurrent bind/remove operations can overwrite each other.
 - Timer/game programs are not supported widget fits.
+- A card action needs the app process: the OS may refuse the background grant. A Call then runs best effort only for the one known
+  refusal (error 9900002, entering the background too long ago), otherwise the action is rejected; either way the card shows no message.
+- `widgetRefresh` on the system's schedule or from the home screen is not done (Stage 6); it runs only when the app is opened.
 - Independent QC gate remains required before treating the slice as ready to merge.

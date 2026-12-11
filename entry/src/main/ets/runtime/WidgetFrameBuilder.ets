@@ -11,7 +11,8 @@ import { driftSlices } from '../vera/GfxPaint'
 import { CardNode, LiveFrame, CardSize, cardSize, CARD_MAX_MOTIONS, CARD_MAX_PICTURES, CARD_MAX_SHAPES,
   CARD_MAX_TIMERS, pictureCovers, splitCover, OPEN_STRIP, CARD_PADDING, WidgetActionDescriptor, cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES } from '../widget/CardModel'
 import { cardTextSize, cardTextFamily, cardLetterSpacing, cardGap, CARD_PANEL_PAD, cardPanelFill } from '../vera/CardStyle'
-import { stateDigestOf } from './WidgetFrameDigest'
+
+export type WidgetStateDigest = (payload: string) => string
 
 export interface WidgetFrameProgram {
   appId: string
@@ -116,6 +117,7 @@ export interface WidgetFrameProjectionOptions {
   checkSize?: (frame: LiveFrame) => void
   stateStamp?: string
   tokenDigest?: string
+  digestOf?: WidgetStateDigest
 }
 
 export const LIVE_MAX_DEPTH: number = 4
@@ -833,7 +835,14 @@ export function projectWidgetFrame(program: WidgetFrameProgram, dimension: numbe
   frame.veil = veilShare(frame)
   // Rejects taps from an older frame or state. A digest, not the state itself: the token is in the card's data, which has
   // a size budget, and in every key of its layout, so it must not grow with the app's data.
-  frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigestOf(adapter.encodedState()) : options.tokenDigest)
+  let stamp = options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp
+  let tokenDigest = options.tokenDigest
+  if (tokenDigest === undefined) {
+    let digestOf = options.digestOf
+    if (digestOf === undefined) { throw new WidgetFrameError('RENDER_ERROR', 'widget token digest required') }
+    tokenDigest = digestOf(adapter.encodedState())
+  }
+  frame.token = program.versionId + ':' + stamp + ':' + tokenDigest
   frame.live = true
   check()
   options.checkSize?.(frame)
@@ -860,7 +869,8 @@ function frameActions(nodes: CardNode[]): WidgetActionDescriptor[] {
         if ((node.kind === 'toggle' || node.kind === 'checkbox') && node.action.length > 0) {
           add({ kind: 'switch', handler: node.action })
         }
-        if (node.kind === 'surface' && node.pointer.length > 0) {
+        if (node.kind === 'surface' && node.pointer.length > 0 &&
+            Number.isFinite(node.w) && node.w > 0 && Number.isFinite(node.h) && node.h > 0) {
           add({ kind: 'surface', handler: node.pointer, width: node.w, height: node.h })
         }
         if ((node.kind === 'layers' && node.links !== undefined && node.links.length > 0) ||
@@ -970,7 +980,7 @@ function renderDiagnostic(result: string, started: number, stage: string, progra
 }
 
 export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: string, metadata: WidgetStatePreparationMetadata,
-    limits: WidgetFrameLimits = {}): PreparedWidgetFrame {
+    digestOf: WidgetStateDigest, limits: WidgetFrameLimits = {}): PreparedWidgetFrame {
   let started = Date.now()
   try {
     let clock = widgetFrameClock(limits)
@@ -1003,7 +1013,7 @@ export function prepareWidgetFrame(program: WidgetFrameProgram, encodedState: st
       throw new WidgetFrameError('INVALID_STATE')
     }
     check()
-    let digest = snapshot.stateDigest === '' ? '' : stateDigestOf(encodedState)
+    let digest = snapshot.stateDigest === '' ? '' : digestOf(encodedState)
     if (snapshot.stateDigest !== undefined && snapshot.stateDigest !== digest) {
       throw new WidgetFrameError('INVALID_STATE')
     }

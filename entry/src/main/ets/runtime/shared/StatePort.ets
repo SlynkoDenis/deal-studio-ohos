@@ -46,8 +46,8 @@ export interface StateStoragePort {
   load(appId: string, expectedStamp: string): Promise<LoadResult>
   recoverLost?(appId: string, expectedStamp: string): Promise<LoadResult>
   readHeader(appId: string): Promise<StateHeader | null>
-  commit(request: CommitTaskRequest): Promise<CommitTaskResult>
-  publishGeneration(request: PublishGenerationRequest): Promise<CommitTaskResult>
+  commit(request: CommitTaskRequest, beforeSubmit?: () => void): Promise<CommitTaskResult>
+  publishGeneration(request: PublishGenerationRequest, beforeSubmit?: () => void): Promise<CommitTaskResult>
   whenIdle(): Promise<void>
   close(): Promise<void>
 }
@@ -147,7 +147,7 @@ export interface StatePort {
   setWorkingState(tx: StateTransaction, value: RuntimeValue): void
   markEffects(tx: StateTransaction): void
   proveNoMutation(tx: StateTransaction): void
-  commitTurn(tx: StateTransaction): Promise<StateAcceptanceResult>
+  commitTurn(tx: StateTransaction, beforeSubmit?: () => void): Promise<StateAcceptanceResult>
   rollbackTurn(tx: StateTransaction): void
   checkpointIfDue(now: number): Promise<CommitResult | null>
   checkpoint(reason?: StateCheckpointReason): Promise<CommitResult | null>
@@ -156,7 +156,7 @@ export interface StatePort {
   finalSave(): Promise<StateAcceptanceResult>
   committedSnapshot(): StateSnapshot | null
   captureWorkingSnapshot(): string
-  publishGeneration(next?: number): Promise<StateAcceptanceResult>
+  publishGeneration(next?: number, beforeSubmit?: () => void): Promise<StateAcceptanceResult>
   preparePromotion(): Promise<StateLoadResult>
   awaitReadyForImmediate(): Promise<void>
   whenIdle(): Promise<void>

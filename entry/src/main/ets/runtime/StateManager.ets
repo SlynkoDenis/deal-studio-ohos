@@ -545,20 +545,20 @@ export class StateManager implements StatePort {
     return copy
   }
 
-  publishGeneration(next?: number): Promise<StateAcceptanceResult> {
+  publishGeneration(next?: number, beforeSubmit?: () => void): Promise<StateAcceptanceResult> {
     this.assertLive()
     if (this.active !== null || this.pending !== 0 || this.needsReload) {
       throw new StateManagerError('STATE_TURN_PENDING', 'publication')
     }
     if (this.loaded?.kind === 'LOST') { throw new StateManagerError('STATE_NOT_READY', 'publication') }
-    return this.enqueue<StateAcceptanceResult>('PUBLICATION', () => this.publish(next))
+    return this.enqueue<StateAcceptanceResult>('PUBLICATION', () => this.publish(next, beforeSubmit))
   }
 
   private unchanged(reason: 'CLEAN' | 'INIT_EQUAL' | 'ABSENT'): UnchangedStateResult {
     return { status: 'UNCHANGED', vmGeneration: this.generation, revision: this.revision, reason: reason }
   }
 
-  private async publish(next?: number): Promise<StateAcceptanceResult> {
+  private async publish(next?: number, beforeSubmit?: () => void): Promise<StateAcceptanceResult> {
     if (this.isTerminal()) { return failed('STATE_UNAVAILABLE', 'publication-invalidated') }
     if (this.mode !== 'LIVE_PERSISTENT') { return this.unchanged('CLEAN') }
     if (!this.loaded || (this.loaded.kind !== 'ABSENT' && this.loaded.kind !== 'READY')) {
@@ -592,7 +592,8 @@ export class StateManager implements StatePort {
         expectedSource: this.loaded.format === 'LEGACY' ? 'LEGACY' : this.loaded.source as 'MAIN' | 'BAK',
         expectedRevision: this.revision, expectedStamp: this.loaded.stamp as string
       }
-      let result = await this.submitPublication(request)
+      let result = await this.submitPublication(request, beforeSubmit)
+      if (result.status === 'FAILED' && result.stage === 'submission-guard') { return result }
       this.emitLockWait('publication', result.lockWaitMs, result.status)
       if (result.status === 'COMMITTED' || result.status === 'COMMIT_UNCERTAIN') { this.markDurable() }
       if (this.isTerminal()) { return failed('STATE_UNAVAILABLE', 'publication-invalidated') }
@@ -634,8 +635,8 @@ export class StateManager implements StatePort {
     }
   }
 
-  private async submitPublication(request: PublishGenerationRequest): Promise<CommitResult> {
-    try { return this.correlate(await this.io().publishGeneration(request), request.operationId, this.revision) }
+  private async submitPublication(request: PublishGenerationRequest, beforeSubmit?: () => void): Promise<CommitResult> {
+    try { return this.correlate(await this.io().publishGeneration(request, beforeSubmit), request.operationId, this.revision) }
     catch (_error) { return { status: 'COMMIT_UNCERTAIN', code: 'STATE_COMMIT_UNCERTAIN', stage: 'publication-result' } }
   }
 
@@ -752,7 +753,7 @@ export class StateManager implements StatePort {
     this.emit('STATE_DIRTY', 'commit')
   }
 
-  async commitTurn(tx: StateTransaction): Promise<StateAcceptanceResult> {
+  async commitTurn(tx: StateTransaction, beforeSubmit?: () => void): Promise<StateAcceptanceResult> {
     let turn = this.transaction(tx)
     if (this.isFaulted() || this.needsReload) {
       if (this.isFaulted()) { this.abandonTurn(turn) }
@@ -818,7 +819,7 @@ export class StateManager implements StatePort {
           return this.unchanged('INIT_EQUAL')
         }
       }
-      let result = await this.save('IMMEDIATE', turn)
+      let result = await this.save('IMMEDIATE', turn, beforeSubmit)
       return result === null ? this.unchanged('CLEAN') : result
     })
   }
@@ -834,8 +835,9 @@ export class StateManager implements StatePort {
     return reply.result
   }
 
-  private async save(reason: StateSaveReason, turn: ManagedStateTransaction | null): Promise<CommitResult | null> {
-    if (turn !== null || reason === 'THROTTLED') { return this.saveMeasured(reason, turn) }
+  private async save(reason: StateSaveReason, turn: ManagedStateTransaction | null,
+      beforeSubmit?: () => void): Promise<CommitResult | null> {
+    if (turn !== null || reason === 'THROTTLED') { return this.saveMeasured(reason, turn, beforeSubmit) }
     let started = this.clock()
     this.emit('STATE_CHECKPOINT', reason, { outcome: 'ENTER' })
     try {
@@ -849,7 +851,8 @@ export class StateManager implements StatePort {
     }
   }
 
-  private async saveMeasured(reason: StateSaveReason, turn: ManagedStateTransaction | null): Promise<CommitResult | null> {
+  private async saveMeasured(reason: StateSaveReason, turn: ManagedStateTransaction | null,
+      beforeSubmit?: () => void): Promise<CommitResult | null> {
     if (turn === null && this.active !== null) {
       throw new StateManagerError('STATE_TURN_PENDING', 'save-capture')
     }
@@ -901,7 +904,7 @@ export class StateManager implements StatePort {
     }
     let result: CommitResult
     this.captureInFlight = turn === null
-    try { result = this.correlate(await this.io().commit(request), request.operationId, this.revision + 1) }
+    try { result = this.correlate(await this.io().commit(request, beforeSubmit), request.operationId, this.revision + 1) }
     catch (_error) { result = { status: 'COMMIT_UNCERTAIN', code: 'STATE_COMMIT_UNCERTAIN', stage: 'commit-result' } }
     this.emitLockWait('commit', result.lockWaitMs, result.status)
     if (result.status === 'COMMITTED') {

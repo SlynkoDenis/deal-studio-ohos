@@ -15,7 +15,7 @@ import { veraStateStamp } from './VeraStateStamp'
 import { SOURCE_TARGET, sourceFetch } from './VeraSource'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 
-const PROVISIONAL_WIDGET_SETTLE_DEADLINE_MS: number = 100
+const PROVISIONAL_WIDGET_SETTLE_DEADLINE_MS: number = 300
 
 function authorizeWidgetCaller(caller: WidgetActionCaller, context: common.Context): boolean {
   try {
@@ -151,7 +151,7 @@ async function enqueueWidgetAction(host: InProcessHost, event: WidgetActionEvent
   const program: ProgramRef = { vbc2: version.vbc2, stamp: veraStateStamp(version.vbc2) }
   const options: AcquireOptions = { mode: 'LIVE_PERSISTENT', persistKey: action.appId, seedState: '' }
   const dependencies = new CallWidgetActionDependencies(action, active, current, diagnostic)
-  const result = await host.acquireWidgetAction(program, options, action, dependencies)
+  const result = await host.acquireWidgetAction(program, options, action, dependencies, 'CALL_BEST_EFFORT')
   if (result.status === 'ACCEPTED') { return { outcome: 'enqueued', reason: '' } }
   return reject(result.status === 'REJECTED' ? result.reason : result.status)
 }

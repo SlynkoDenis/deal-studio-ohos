@@ -41,6 +41,7 @@ interface AppActorTurnHooks {
   validate?: () => boolean
   execute?: (tx: StateTransaction) => boolean
   precommit?: () => void
+  beforeSubmit?: () => void
   quiet?: boolean
   errorKind?: string
   widgetView?: boolean
@@ -335,7 +336,7 @@ export class AppActorTurnCoordinator {
         submitted = true
         this.recovering++
         try {
-          result = await this.state.commitTurn(tx)
+          result = await this.state.commitTurn(tx, hooks?.beforeSubmit)
           if (this.mode === 'LIVE_PERSISTENT' && result.status === 'COMMITTED') { this.callbacks.durable?.() }
         } finally { this.recovering-- }
       } catch (error) {
@@ -449,6 +450,7 @@ export class AppActorTurnCoordinator {
         effects = pending.length
         checkDeadline?.()
       },
+      beforeSubmit: checkDeadline,
       errorKind: 'widgetAction',
       widgetView: true
     })
@@ -494,6 +496,7 @@ export class AppActorTurnCoordinator {
         return true
       },
       precommit: validate,
+      beforeSubmit: validate,
       quiet: true,
       widgetView: true
     })
@@ -1284,7 +1287,7 @@ export class AppActor implements HostActor {
         if (loaded.kind !== 'IN_MEMORY' && loaded.kind !== 'READY' && loaded.kind !== 'ABSENT') {
           throw new AppActorTurnError(loaded.kind === 'UNAVAILABLE' ? loaded.code || 'STATE_UNAVAILABLE' : 'STATE_LOST', 'state')
         }
-        let publication = await this.manager!.publishGeneration()
+        let publication = await this.manager!.publishGeneration(undefined, validate)
         if (persistent && (publication.status === 'COMMITTED' || publication.status === 'COMMIT_UNCERTAIN')) {
           this.markDurable()
         }
@@ -1342,7 +1345,9 @@ export class AppActor implements HostActor {
         }
         StageTrace.emit(this.traceOwner, 'EXECUTE', { entry: restored ? 'restore' : 'init', kind: source })
         await this.coordinator!.runTurn(source, true, [call], false, validate === undefined ? undefined : {
-          validate: (): boolean => { validate(); return true }
+          validate: (): boolean => { validate(); return true },
+          precommit: validate,
+          beforeSubmit: validate
         })
         if (this.mode === 'PREVIEW') { await this.render(this.version()) }
       }

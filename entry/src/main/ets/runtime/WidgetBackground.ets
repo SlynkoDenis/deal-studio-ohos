@@ -1,5 +1,6 @@
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
-import { systemDateTime } from '@kit.BasicServicesKit'
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit'
+import { hilog } from '@kit.PerformanceAnalysisKit'
 
 export const WIDGET_ACTION_MAX_MS: number = 10000
 export const WIDGET_EFFECT_TIMEOUT_MS: number = 5000
@@ -16,6 +17,7 @@ function report(diagnostic: BackgroundDiagnostic | undefined, event: BackgroundE
 }
 
 export interface WidgetBackgroundGrant {
+  readonly protection: 'SYSTEM' | 'BEST_EFFORT'
   readonly durationMs: number
   alive: () => boolean
   remainingMs: () => number
@@ -51,8 +53,27 @@ function now(): number {
   return value
 }
 
+function logGrantFailure(reason: string, operation: string, error: BusinessError): void {
+  try {
+    hilog.warn(0, 'VERA', 'WIDGET_BACKGROUND_FAILURE reason=%{public}s operation=%{public}s code=%{public}d message=%{public}s',
+      reason, operation, Number.isSafeInteger(error?.code) ? error.code : -1,
+      typeof error?.message === 'string' ? error.message.slice(0, 256) : '')
+  } catch {}
+}
+
+function isBackgroundWindowRefusal(error: BusinessError): boolean {
+  const message = error?.message
+  if (typeof message !== 'string') { return false }
+  const reason = 'Request is not allow after the preset time of entering background.'
+  const full = 'Transient task verification failed. ' + reason
+  const native = message === 'BussinessError 9900002: ' + full || message === 'BusinessError 9900002: ' + full
+  const code = error.code as number | string | undefined
+  return (code === 9900002 && (message === reason || message === full || native)) ||
+    (native && (code === '9900002' || code === undefined))
+}
+
 function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
-    onRelease: () => void, diagnostic?: BackgroundDiagnostic): WidgetBackgroundGrant | null {
+    onRelease: () => void, diagnostic?: BackgroundDiagnostic, allowBestEffort: boolean = false): WidgetBackgroundGrant | null {
   let requestId = -1
   let timer: number | null = null
   let expired = false
@@ -72,7 +93,8 @@ function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
       try {
         backgroundTaskManager.cancelSuspendDelay(id)
         report(diagnostic, 'BG_CANCEL', 'CANCELLED', expired)
-      } catch {
+      } catch (error) {
+        logGrantFailure(reason, 'cancel', error as BusinessError)
         report(diagnostic, 'BG_CANCEL', 'FAILED', expired)
       }
     }
@@ -91,19 +113,30 @@ function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
   try {
     const started = now()
     unavailable = typeof backgroundTaskManager.requestSuspendDelay !== 'function'
-    const resource = backgroundTaskManager.requestSuspendDelay(reason, (): void => expire('CALLBACK'))
-    if (resource !== null && resource !== undefined &&
-        Number.isSafeInteger(resource.requestId) && resource.requestId >= 0) {
-      requestId = resource.requestId
+    let protection: 'SYSTEM' | 'BEST_EFFORT' = 'SYSTEM'
+    try {
+      const resource = backgroundTaskManager.requestSuspendDelay(reason, (): void => expire('CALLBACK'))
+      if (resource !== null && resource !== undefined &&
+          Number.isSafeInteger(resource.requestId) && resource.requestId >= 0) {
+        requestId = resource.requestId
+      }
+      const valid = requestId >= 0 && Number.isFinite(resource.actualDelayTime) && resource.actualDelayTime > 0
+      grantReported = true
+      report(diagnostic, 'BG_GRANT', valid ? 'GRANTED' : 'INVALID', requestId >= 0 || expired ? expired : undefined)
+      if (!valid || expired) {
+        cancel()
+        return null
+      }
+      durationMs = Math.min(resource.actualDelayTime, maximumMs)
+    } catch (error) {
+      if (!allowBestEffort || unavailable || grantReported || expired || requestId >= 0 ||
+          !isBackgroundWindowRefusal(error as BusinessError)) { throw error as Error }
+      grantReported = true
+      logGrantFailure(reason, 'request', error as BusinessError)
+      report(diagnostic, 'BG_GRANT', 'REFUSED')
+      protection = 'BEST_EFFORT'
+      durationMs = maximumMs
     }
-    const valid = requestId >= 0 && Number.isFinite(resource.actualDelayTime) && resource.actualDelayTime > 0
-    grantReported = true
-    report(diagnostic, 'BG_GRANT', valid ? 'GRANTED' : 'INVALID', requestId >= 0 || expired ? expired : undefined)
-    if (!valid || expired) {
-      cancel()
-      return null
-    }
-    durationMs = Math.min(resource.actualDelayTime, maximumMs)
     deadline = started + durationMs
     const remaining = deadline - now()
     if (remaining <= 0) {
@@ -127,6 +160,9 @@ function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
       return null
     }
     admitted = true
+    if (protection === 'BEST_EFFORT') {
+      try { hilog.warn(0, 'VERA', 'WIDGET_BACKGROUND_BEST_EFFORT reason=%{public}s durationMs=%{public}d', reason, durationMs) } catch {}
+    }
     const remainingMs = (): number => {
       if (expired || released) { return 0 }
       try {
@@ -137,6 +173,7 @@ function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
       return 0
     }
     const grant: WidgetBackgroundGrant = {
+      protection: protection,
       durationMs: durationMs,
       alive: (): boolean => remainingMs() > 0,
       remainingMs: remainingMs,
@@ -148,8 +185,11 @@ function requestGrant(reason: string, maximumMs: number, onExpire: () => void,
       }
     }
     return grant
-  } catch {
-    if (!grantReported) { report(diagnostic, 'BG_GRANT', unavailable ? 'UNAVAILABLE' : 'REFUSED') }
+  } catch (error) {
+    if (!grantReported) {
+      logGrantFailure(reason, 'request', error as BusinessError)
+      report(diagnostic, 'BG_GRANT', unavailable ? 'UNAVAILABLE' : 'REFUSED')
+    }
     cancel()
     return null
   }
@@ -160,15 +200,7 @@ class WidgetBackground {
   private acquiringAction: boolean = false
   private queuedCheckpoint: Promise<void> | null = null
   private runningCheckpoint: Promise<void> | null = null
-  private checkpointWake: (() => void) | null = null
   private availableWaiters: Set<() => void> = new Set<() => void>()
-
-  private wakeCheckpoint(): void {
-    if (this.action !== null || this.acquiringAction) { return }
-    const wake = this.checkpointWake
-    this.checkpointWake = null
-    if (wake !== null) { wake() }
-  }
 
   private notifyAvailable(): void {
     if (this.busy()) { return }
@@ -203,7 +235,7 @@ class WidgetBackground {
     return this.action !== null || this.acquiringAction || this.queuedCheckpoint !== null || this.runningCheckpoint !== null
   }
 
-  tryAcquireAction(onExpire: () => void): WidgetBackgroundAcquireResult {
+  tryAcquireAction(onExpire: () => void, allowBestEffort: boolean = false): WidgetBackgroundAcquireResult {
     if (this.busy()) {
       const result: WidgetBackgroundAcquireBusy = { status: 'BUSY' }
       return result
@@ -214,9 +246,8 @@ class WidgetBackground {
       grant = requestGrant('VERA widget action', WIDGET_ACTION_MAX_MS, onExpire, (): void => {
         if (this.action !== grant) { return }
         this.action = null
-        this.wakeCheckpoint()
         this.notifyAvailable()
-      })
+      }, undefined, allowBestEffort)
       this.action = grant
 
       if (grant === null) {
@@ -231,24 +262,27 @@ class WidgetBackground {
       return result
     } finally {
       this.acquiringAction = false
-      this.wakeCheckpoint()
     }
   }
 
-  acquireAction(onExpire: () => void): WidgetBackgroundGrant | null {
-    const result = this.tryAcquireAction(onExpire)
+  acquireAction(onExpire: () => void, allowBestEffort: boolean = false): WidgetBackgroundGrant | null {
+    const result = this.tryAcquireAction(onExpire, allowBestEffort)
     return result.status === 'ACQUIRED' ? result.grant : null
   }
 
+  /**
+   * The checkpoint never waits for a widget action. Its grant is requested at once, because the window after entering the
+   * background is short and a late request is refused, and the work is ordered behind the action's own turn by the actors'
+   * mailboxes (an action commits durably, so there is nothing of it to wait for). Waiting for the action's grant to be released
+   * let one stalled action chain block the final save and the card flush for good. While a checkpoint is queued or running,
+   * new actions are still answered BUSY.
+   */
   checkpoint(work: (grant: WidgetBackgroundGrant | null) => Promise<void>, diagnostic?: BackgroundDiagnostic): Promise<void> {
     if (this.queuedCheckpoint !== null) { return this.queuedCheckpoint }
     const previous = this.runningCheckpoint
     const pending: Promise<void> = Promise.resolve().then(async (): Promise<void> => {
       if (previous !== null) {
         try { await previous } catch {}
-      }
-      if (this.action !== null || this.acquiringAction) {
-        await new Promise<void>((resolve: () => void): void => { this.checkpointWake = resolve })
       }
       this.runningCheckpoint = pending
       this.queuedCheckpoint = null

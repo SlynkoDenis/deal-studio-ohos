@@ -1,11 +1,12 @@
 import { formBindingData } from '@kit.FormKit'
-import { common, contextConstant } from '@kit.AbilityKit'
+import { common, contextConstant, application } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { WidgetSnapshotReader } from '../runtime/WidgetSnapshotStore'
 import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame,
   WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
+import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { cardJsonBytes } from '../widget/CardModel'
 import { compactWidgetDelivery } from '../widget/WidgetAction'
 import { store, STATE_MAX_BYTES } from './ProjectStore'
@@ -13,7 +14,7 @@ import { formBindings } from './FormBindings'
 import { FormProjectStateReader, ProjectCommittedReadOnlyPort } from './ProjectStateMigration'
 import { StateIo, LoadResult } from '../runtime/StateIo'
 import { statePayloadBytes } from '../runtime/StateFileFormat'
-import { LiveFrame, WidgetSession, compactFrame } from './VeraLiveWidget'
+import type { LiveFrame } from './VeraLiveWidget'
 import { veraStateStamp } from './VeraStateStamp'
 import { StateLifecycleDiag } from '../runtime/trace/StageTrace'
 
@@ -40,41 +41,6 @@ class FormCommittedStateIo implements ProjectCommittedReadOnlyPort {
   }
 }
 
-export function liveFrame(projectId: string, dimension: number = 2): LiveFrame {
-  let fallback = new LiveFrame()
-  fallback.projectId = projectId
-  fallback.dimension = dimension
-  if (projectId.length === 0) { fallback.status = 'Tap to choose an app'; return fallback }
-  let project = store.getProject(projectId)
-  if (project === null) {
-    fallback.title = 'App removed'
-    fallback.projectId = ''
-    return fallback
-  }
-  fallback.title = project.name
-  fallback.icon = project.icon
-  let version = store.getLatestVersion(projectId)
-  if (version === null || version.vbc2.length === 0) { fallback.status = 'Open project'; return fallback }
-  try {
-    let reader = new FormProjectStateReader(new FormCommittedStateIo(store.stateRoot()))
-    let stamp = veraStateStamp(version.vbc2)
-    let result = reader.loadStateResult(projectId, version.id, stamp)
-    if (result.kind !== 'READY' || result.stamp !== stamp || !result.encodedState) {
-      fallback.status = result.kind === 'UNAVAILABLE' || result.kind === 'LOST' ?
-        result.code || 'Committed state unavailable; open app' : 'Open app to initialize state'
-      return fallback
-    }
-    if (statePayloadBytes(result.encodedState).byteLength > STATE_MAX_BYTES) { throw new Error('PROJECT_READ_LIMIT') }
-    let session = new WidgetSession(version.vbc2, version.id, result.encodedState, store.runtimeFlags())
-    return session.frame(projectId, project.name, project.icon, dimension)
-  } catch (e) {
-    fallback.status = (e as Error).message
-    console.error('VERA-FORM render: ' + fallback.status)
-    return fallback
-  }
-}
-
-export const STRICT_FORM_RENDER_ENABLED: boolean = true
 export const FORM_RENDER_BUDGET_MS: number = 2000
 let snapshotReader: WidgetSnapshotReader | null = null
 let snapshotContext: common.Context | null = null
@@ -88,15 +54,20 @@ export function withinFormRenderBudget(started: number, now: number = formRender
 }
 
 export function initFormSnapshotReader(context: common.Context): void {
-  if (!STRICT_FORM_RENDER_ENABLED || snapshotReader !== null) { return }
+  if (snapshotReader !== null) { return }
   let stage = 'context'
   try {
-    let dedicated = context.createModuleContext('entry')
-    if (dedicated === context) { throw new Error('EL1 cache requires a dedicated context') }
-    dedicated.area = contextConstant.AreaMode.EL1
-    snapshotContext = dedicated
-    stage = 'reader'
-    snapshotReader = new WidgetSnapshotReader(snapshotContext.cacheDir)
+    application.createModuleContext(context, 'entry').then((dedicated: common.Context) => {
+      if (dedicated === context) { throw new Error('EL1 cache requires a dedicated context') }
+      dedicated.area = contextConstant.AreaMode.EL1
+      snapshotContext = dedicated
+      stage = 'reader'
+      snapshotReader = new WidgetSnapshotReader(snapshotContext.cacheDir)
+    }).catch((error: BusinessError) => {
+      let code: number = (error as BusinessError).code;
+      let message: string = (error as BusinessError).message;
+      console.error(`createModuleContext failed, error.code: ${code}, error.message: ${message}`);
+    });
   } catch (_error) {
     snapshotReader = null
     try {
@@ -174,7 +145,7 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
                 vmGeneration: result.format === 'FORMAT2' ? result.header!.vmGeneration : 0,
                 revision: result.format === 'FORMAT2' ? result.header!.revision : 0,
                 stamp: stamp, stateDigest: result.format === 'FORMAT2' ? undefined : ''
-              }, { budget: budget })
+              }, stateDigestOf, { budget: budget })
               frame = buildWidgetFrame(prepared, dimension, { budget: budget })
             }
           }
@@ -203,36 +174,7 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
 
 export function liveBinding(projectId: string, formId: string = '',
     started: number = formRenderNow()): formBindingData.FormBindingData {
-  if (STRICT_FORM_RENDER_ENABLED) { return strictFormBinding(projectId, formId, false, started)! }
-  let frame = liveFrame(projectId, formId.length > 0 ? formBindings.dimensionFor(formId) : 2)
-  frame.formId = formId
-  return formBindingData.createFormBindingData(compactFrame(frame))
-}
-
-const TAP_REFUSAL_STATUS: string = 'Open app to interact; widget actions unavailable'
-
-interface TapRefusalBinding {
-  status: string
-}
-
-export async function liveFormTap(formId: string, message: string,
-    started: number = formRenderNow()): Promise<LiveRefresh> {
-  if (STRICT_FORM_RENDER_ENABLED) {
-    if (!withinFormRenderBudget(started)) { return suppressedRefresh() }
-    let refusal: TapRefusalBinding = { status: TAP_REFUSAL_STATUS }
-    if (cardJsonBytes(JSON.stringify(refusal)) > LIVE_MAX_JSON) { return suppressedRefresh() }
-    let binding = formBindingData.createFormBindingData(refusal)
-    if (!withinFormRenderBudget(started)) { return suppressedRefresh() }
-    return new LiveRefresh(binding)
-  }
-  let frame = liveFrame(formBindings.projectFor(formId), formBindings.dimensionFor(formId))
-  frame.formId = formId
-  try {
-    let params = JSON.parse(message) as Record<string, Object>
-    if (params !== null && typeof params['seq'] === 'string') { frame.seq = params['seq'] as string }
-  } catch (_error) {}
-  frame.status = TAP_REFUSAL_STATUS
-  return new LiveRefresh(formBindingData.createFormBindingData(compactFrame(frame)))
+  return strictFormBinding(projectId, formId, false, started)!
 }
 
 export class LiveRefresh {
@@ -247,11 +189,7 @@ function suppressedRefresh(): LiveRefresh {
   return result
 }
 
-export async function liveFormRefresh(formId: string, started: number = formRenderNow()): Promise<LiveRefresh> {
-  let projectId = formBindings.projectFor(formId)
-  if (STRICT_FORM_RENDER_ENABLED) {
-    let binding = strictFormBinding(projectId, formId, true, started)
-    return binding === null ? suppressedRefresh() : new LiveRefresh(binding)
-  }
-  return new LiveRefresh(liveBinding(projectId, formId))
+export async function strictFormRefresh(formId: string, started: number = formRenderNow()): Promise<LiveRefresh> {
+  let binding = strictFormBinding(formBindings.projectFor(formId), formId, true, started)
+  return binding === null ? suppressedRefresh() : new LiveRefresh(binding)
 }

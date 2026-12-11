@@ -90,13 +90,13 @@ check and the request (DNS rebinding) is not covered.
 
 ## On the card
 
-`widgetRefresh` may make this one call (and no other phone effect), and so may a widget's button (a Refresh): the card
-(`LiveFormService`) makes it, hands the answer to the handler, then draws and saves. One call per refresh or tap, with 3 s to
-connect and 4 s to read: the card's update has about ten seconds. The answer is handed to the state saved by the time it
-arrives: when the app saved during the fetch, its state is kept and the answer applied to it. The once-per-period mark is set
-before the fetch, so cards of one project updated together fetch once. Make widget tells the model so; its check
-answers the call with a failure, which the handler must take and still draw. The card's update runs `widgetRefresh` when the card
-is added and then about every 30 minutes (once per project per 20 minutes, `RefreshLedger`).
+The card itself fetches nothing: the form extension only shows the committed state. `widgetRefresh` may make this one call (and no
+other phone effect), and so may a widget's button (a Refresh); both run in the app's runtime. `widgetRefresh` runs when the project is
+opened or the app comes to the foreground (once per project per 60 s, shared with the screen's own start); a Refresh tap arrives as a
+card action. Either way the handler asks for the fetch, the host makes it (3 s to connect, 4 s to read, 5 s at most and within the
+action's 10 s), and the answer goes to the program's result handler in a second turn. That turn is applied to the state saved by the
+time the answer arrives, committed, and drawn on every card of the project: cards of one project updated together fetch once. One call per
+turn. Make widget tells the model so; its check answers the call with a failure, which the handler must take and still draw.
 
 ## Measured
 
@@ -152,5 +152,6 @@ a mocked fetch), `widget-refine-check.js` (what a widget may call), example `too
 - At most three figures per source. A code (an Open-Meteo weather code) has to be turned into words by the program; when the
   three figures chosen did not include one, the weather widget described the wind instead.
 - A free API can change or go away: the program then shows "error: ..." and keeps its last figures.
-- The periodic update of a card already on the home screen follows the system's 30-minute schedule. Seen once on the phone: the
-  weather card added at 14:44 was updated by the system at 15:16:49 and fetched Open-Meteo itself (374 ms), 0.9 °C to 0.6 °C.
+- The system's periodic update of a card (about every 30 minutes) only redraws the committed state; it neither fetches nor runs
+  `widgetRefresh`. A card's figures move when the app is opened or a Refresh is tapped. (Before this, the form extension fetched on that
+  schedule: the weather card added at 14:44 was updated at 15:16:49 and fetched Open-Meteo itself, 374 ms, 0.9 °C to 0.6 °C.)

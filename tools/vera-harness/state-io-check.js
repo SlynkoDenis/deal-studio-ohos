@@ -2016,6 +2016,47 @@ async function checkTaskPool() {
     await lane.close()
   })
 
+  await asyncTest('pool / queued commit submission guard refuses without execution and leaves lane healthy', async () => {
+    const original = seed()
+    const backup = fileText()
+    active.put(BAK, backup)
+    const lane = pool()
+    poolAdapter.plans.push({ hold: true })
+    const waiting = lane.readHeader(APP)
+    await tick()
+    const prior = poolAdapter.executions[0]
+    const input = request({ payload: buffer(payload('refused')), backupPolicy: backupPolicy({ eligible: true }) })
+    let expired = false, guardCalls = 0, priorFinished = false, settled = false
+    const refused = lane.commit(input, () => {
+      guardCalls++
+      priorFinished = prior.finished
+      if (expired) throw Error('expired before submission')
+    }).then(reply => { settled = true; return reply })
+    const queued = lane.readHeader(APP)
+    await tick()
+    assert.equal(guardCalls, 0)
+    assert.equal(settled, false)
+    assert.equal(poolAdapter.executions.length, 1)
+    expired = true
+    poolAdapter.finish(prior)
+    assert.equal((await waiting).revision, 7)
+    assert.deepEqual(await refused, { operationId: input.operationId,
+      result: { status: 'FAILED', code: 'STATE_UNAVAILABLE', stage: 'submission-guard' } })
+    assert.equal(guardCalls, 1)
+    assert(priorFinished, 'guard runs only after the held task finishes')
+    assert.equal((await queued).revision, 7)
+    assert.deepEqual(poolAdapter.executions.map(entry => entry.args[2].kind), ['readHeader', 'readHeader'])
+    assert.equal(active.text(MAIN), original)
+    assert.equal(active.text(BAK), backup)
+    noWrites()
+    noTemps()
+    await lane.whenIdle()
+    const retry = await lane.commit(request({ operationId: input.operationId }))
+    assertMeasured(retry.result, { status: 'COMMITTED', revision: 8, backup: 'SKIPPED' })
+    assert.equal(decode().encodedState, SMALL)
+    await lane.close()
+  })
+
   for (const mode of ['createError', 'transferError', 'submitError']) {
     for (const kind of ['commit', 'publishGeneration', 'load', 'readHeader']) await asyncTest('pool / synchronous ' + mode + ' ' + kind + ' safe refusal queue continues', async () => {
       seed()

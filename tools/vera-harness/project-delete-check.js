@@ -612,15 +612,6 @@ const atomicTargets = [
       const form = new FormBindings(); form.initForm({filesDir: '/fixture/files', applicationInfo: {name: 'fixture.vera'}})
       return {save: () => bindings.offer('new', 200), read: () => form.takeOffer(201), expected: 'new'}
     }
-  },
-  {
-    name: 'refresh ledger', path: root + '/widget-refresh.json',
-    before: {existing: 100, target: 200}, after: {existing: 100, target: 300},
-    setup(memory) {
-      const {RefreshLedger} = load('FormBindings', {'@kit.CoreFileKit': {fileIo: memory.disk}}, console)
-      const ledger = new RefreshLedger(); ledger.init('/fixture/files')
-      return {save: () => ledger.markRun('target', 300), read: () => ledger.lastRun('target'), expected: 300}
-    }
   }
 ]
 

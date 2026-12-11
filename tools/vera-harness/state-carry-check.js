@@ -1331,16 +1331,16 @@ function externalGraphChecks() {
       ['StateIoTaskPool.load', [`this.enqueue({ operationId: '', kind: 'load', appId: identity, expectedStamp: expectedStamp })`]],
       ['StateIoTaskPool.recoverLost', [`this.enqueue({ operationId: '', kind: 'recoverLost', appId: identity, expectedStamp: expectedStamp })`]],
       ['StateIoTaskPool.readHeader', [`this.enqueue({ operationId: '', kind: 'readHeader', appId: identity })`]],
-      ['StateIoTaskPool.commit', [`this.enqueue({ operationId: id, kind: 'commit', commit: owned })`]],
-      ['StateIoTaskPool.publishGeneration', [`this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned })`]],
-      ['StateIoTaskPool.enqueue', ['this.execute(envelope)']]
+      ['StateIoTaskPool.commit', [`this.enqueue({ operationId: id, kind: 'commit', commit: owned }, beforeSubmit)`]],
+      ['StateIoTaskPool.publishGeneration', [`this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned }, beforeSubmit)`]],
+      ['StateIoTaskPool.enqueue', ['this.execute(envelope, beforeSubmit)']]
     ].map(([owner, calls]) => [owner, calls.map(canonical)]))
-    pinMember(poolFile, 'StateIoTaskPool', 'enqueue', `private enqueue(request: StateIoTaskRequest): Promise<StateIoTaskReply> {
+    pinMember(poolFile, 'StateIoTaskPool', 'enqueue', `private enqueue(request: StateIoTaskRequest, beforeSubmit?: () => void): Promise<StateIoTaskReply> {
       let envelope: StateIoTaskRequest = {
         operationId: this.envelopeId(), kind: request.kind, appId: request.appId,
         expectedStamp: request.expectedStamp, commit: request.commit, publication: request.publication
       }
-      let pending = this.tail.then(() => this.execute(envelope))
+      let pending = this.tail.then(() => this.execute(envelope, beforeSubmit))
       this.tail = pending.then(() => {}, () => {})
       return pending
     }`)
@@ -1370,13 +1370,20 @@ function externalGraphChecks() {
         this.options = ownedOptions
         this.stateMaxBytes = stateMaxBytes
       }
+
       whenIdle(): Promise<void> {
         return this.tail.then(() => {
           if (this.uncertain) { throw new StateIoError('STATE_COMMIT_UNCERTAIN', 'task-drain-uncertain') }
         })
       }
-      close(): Promise<void> { this.accepting = false; return this.whenIdle() }
+
+      close(): Promise<void> {
+        this.accepting = false;
+        return this.whenIdle()
+      }
+
       fence(): Promise<void> { return this.close() }
+
       private admit(): void {
         if (!this.accepting || this.fenced) { throw new StateIoError('STATE_UNAVAILABLE', 'task-fenced') }
       }
@@ -1389,23 +1396,29 @@ function externalGraphChecks() {
         check(counter(this.sequence + 1), 'operation-id-capacity')
         return '@state-io:' + (++this.sequence)
       }
-      private enqueue(request: StateIoTaskRequest): Promise<StateIoTaskReply> {
+
+      private enqueue(request: StateIoTaskRequest, beforeSubmit?: () => void): Promise<StateIoTaskReply> {
         let envelope: StateIoTaskRequest = {
           operationId: this.envelopeId(), kind: request.kind, appId: request.appId,
           expectedStamp: request.expectedStamp, commit: request.commit, publication: request.publication
         }
-        let pending = this.tail.then(() => this.execute(envelope))
+        let pending = this.tail.then(() => this.execute(envelope, beforeSubmit))
         this.tail = pending.then(() => {}, () => {})
         return pending
       }
-      private async execute(request: StateIoTaskRequest): Promise<StateIoTaskReply> {
+
+      private async execute(request: StateIoTaskRequest, beforeSubmit?: () => void): Promise<StateIoTaskReply> {
         if (this.fenced) { throw new StateIoError('STATE_UNAVAILABLE', 'task-fenced') }
-        let execution: Promise<Object>
+        let task: taskpool.Task
         try {
-          let task = new taskpool.Task(stateIoTask, this.root, this.options, request)
+          task = new taskpool.Task(stateIoTask, this.root, this.options, request)
           task.setTransferList(request.commit ? [request.commit.payload] : [])
-          execution = taskpool.execute(task, taskpool.Priority.MEDIUM)
         } catch (_error) { throw new StateIoError('STATE_TASK_SUBMIT_FAILED', 'task-submit') }
+        try { beforeSubmit?.() }
+        catch (_error) { throw new StateIoError('STATE_UNAVAILABLE', 'submission-guard') }
+        let execution: Promise<Object>
+        try { execution = taskpool.execute(task, taskpool.Priority.MEDIUM) }
+        catch (_error) { throw new StateIoError('STATE_TASK_SUBMIT_FAILED', 'task-submit') }
         let reply: StateIoTaskReply
         try { reply = await execution as StateIoTaskReply }
         catch (_error) { return this.unknown(request, 'task-execute') }
@@ -1445,6 +1458,7 @@ function externalGraphChecks() {
         } catch (_error) { return this.unknown(request, 'task-result') }
         return reply
       }
+
       private unknown(request: StateIoTaskRequest, stage: string): StateIoTaskReply {
         this.uncertain = true
         this.fenced = true
@@ -1456,6 +1470,7 @@ function externalGraphChecks() {
         return { operationId: request.operationId, kind: request.kind,
           result: { status: 'COMMIT_UNCERTAIN', code: 'STATE_COMMIT_UNCERTAIN', stage: stage } }
       }
+
       async load(identity: string, expectedStamp: string): Promise<LoadResult> {
         try {
           this.admit()
@@ -1467,6 +1482,7 @@ function externalGraphChecks() {
           return { kind: 'UNAVAILABLE', code: issue.code, stage: issue.stage }
         }
       }
+
       async recoverLost(identity: string, expectedStamp: string): Promise<LoadResult> {
         try {
           this.admit()
@@ -1478,6 +1494,7 @@ function externalGraphChecks() {
           return { kind: 'UNAVAILABLE', code: issue.code, stage: issue.stage }
         }
       }
+
       async readHeader(identity: string): Promise<StateHeader | null> {
         this.admit()
         check(appId(identity), 'header-request')
@@ -1485,7 +1502,8 @@ function externalGraphChecks() {
         if (reply.error) { throw new StateIoError(reply.error.code, reply.error.stage) }
         return reply.header as StateHeader | null
       }
-      async commit(request: CommitTaskRequest): Promise<CommitTaskResult> {
+
+      async commit(request: CommitTaskRequest, beforeSubmit?: () => void): Promise<CommitTaskResult> {
         let id = ''
         let reserved = false
         try {
@@ -1513,12 +1531,13 @@ function externalGraphChecks() {
               minIntervalMs: request.backupPolicy.minIntervalMs, retry: request.backupPolicy.retry
             }
           }
-          let reply = await this.enqueue({ operationId: id, kind: 'commit', commit: owned })
+          let reply = await this.enqueue({ operationId: id, kind: 'commit', commit: owned }, beforeSubmit)
           return { operationId: id, result: reply.result as CommitResult }
         } catch (error) { return this.refused(id, error) }
         finally { if (reserved) { this.pendingIds.delete(id) } }
       }
-      async publishGeneration(request: PublishGenerationRequest): Promise<CommitTaskResult> {
+
+      async publishGeneration(request: PublishGenerationRequest, beforeSubmit?: () => void): Promise<CommitTaskResult> {
         let id = ''
         let reserved = false
         try {
@@ -1533,16 +1552,18 @@ function externalGraphChecks() {
             operationId: id, appId: request.appId, nextVmGeneration: request.nextVmGeneration,
             expectedSource: request.expectedSource, expectedRevision: request.expectedRevision, expectedStamp: request.expectedStamp
           }
-          let reply = await this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned })
+          let reply = await this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned }, beforeSubmit)
           return { operationId: id, result: reply.result as CommitResult }
         } catch (error) { return this.refused(id, error) }
         finally { if (reserved) { this.pendingIds.delete(id) } }
       }
+
       private refused(id: string, error: Object): CommitTaskResult {
         let issue = error instanceof StateIoError ? error : new StateIoError('STATE_SERIALIZATION_FAILED', 'task-snapshot')
         return { operationId: id, result: { status: 'FAILED', code: issue.code, stage: issue.stage } }
       }
     }`)
+
     pin(cleanupFile, 'StateCleanupTaskPool', String.raw`export class StateCleanupTaskPool {
       private root: string
       private options: StateIoOptions
@@ -1914,7 +1935,7 @@ function externalGraphChecks() {
     ['StateIoError constructor load', 'runtime/StateIo.ets', "super(code + ' at ' + stage)", `super(code + ' at ' + stage); new StateIo('/fixture/files/vera', { directoryFsync: 'REQUIRED' }).load('real/app', 'p1')`],
     ['read-only boundary writer', 'runtime/StateIo.ets', 'readCommittedReadOnly(appId: string, expectedStamp: string): LoadResult {', 'readCommittedReadOnly(appId: string, expectedStamp: string): LoadResult { this.load(appId, expectedStamp);'],
     ['extra erased factory pool', 'vera/ProjectStore.ets', 'createStateStorage(): StateStoragePort {', 'createStateStorage(): StateStoragePort { (new StateIoTaskPool(this.stateRoot(), { directoryFsync: "REQUIRED" }, STATE_MAX_BYTES) as Object as { commit: Function }).commit(request);'],
-    ['fake platform Task', 'runtime/StateIoTaskPool.ets', 'let task = new taskpool.Task(stateIoTask, this.root, this.options, request)', 'let taskpool = { Task: class { constructor(target: Function, root: string, options: Object, request: Object) { target(root, options, request) } } }; let task = new taskpool.Task(stateIoTask, this.root, this.options, request)'],
+    ['fake platform Task', 'runtime/StateIoTaskPool.ets', 'task = new taskpool.Task(stateIoTask, this.root, this.options, request)', 'taskpool = { Task: class { constructor(target: Function, root: string, options: Object, request: Object) { target(root, options, request) } } }; task = new taskpool.Task(stateIoTask, this.root, this.options, request)'],
     ['load dispatch writer', 'runtime/StateIoTaskPool.ets', "check(appId(identity) && stamp(expectedStamp), 'load-request')", "check(appId(identity) && stamp(expectedStamp), 'load-request'); this.enqueue({ operationId: '', kind: 'commit', commit: request })"],
     ['load execute writer', 'runtime/StateIoTaskPool.ets', "check(appId(identity) && stamp(expectedStamp), 'load-request')", "check(appId(identity) && stamp(expectedStamp), 'load-request'); this.execute({ operationId: '', kind: 'commit', commit: request })"],
     ['load dispatch extraction', 'runtime/StateIoTaskPool.ets', "check(appId(identity) && stamp(expectedStamp), 'load-request')", "check(appId(identity) && stamp(expectedStamp), 'load-request'); let send = this.enqueue;"],
@@ -1976,6 +1997,8 @@ function externalGraphChecks() {
   console.log('sole-writer acceptance: ' + soleWriterRejections + ' independent in-memory rejection probes; bounded AST review, not whole-program proof')
   const reviewedImports = [
     ['runtime/AppActor.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, VeraNumberValue, NULL_VALUE, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
+    ['runtime/HostRecords.ets', "import type { RuntimeValue } from '../vera/VeraInterpreter'"],
+    ['runtime/HostWidgetEvents.ets', "import { VeraStringValue } from '../vera/VeraInterpreter'"],
     ['runtime/InProcessHost.ets', "import { RuntimeValue, VeraNumberValue, VeraStringValue, VeraBooleanValue } from '../vera/VeraInterpreter'"],
     ['runtime/shared/StatePort.ets', "import type { RuntimeValue } from '../../vera/VeraInterpreter'"],
     ['runtime/StateFormat.ets', "import { RuntimeValue, encodeRuntimeValue, decodeRuntimeValue } from '../vera/VeraInterpreter'"],
@@ -2031,7 +2054,7 @@ runtime/AppActor.ets
 @AppActorTurnCoordinator.runWidgetEffectResult
 ["this.runWidgetTurn('EFFECT_RESULT', calls, validate, checkDeadline)",[]]
 @AppActorTurnCoordinator.runWidgetTurn
-["result = await this.runTurn(source, true, calls, false, {\n    validate: (): boolean => {\n        if (this.state.status().phase !== 'READY') {\n            throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction');\n        }\n        validate();\n        return true;\n    },\n    precommit: (): void => {\n        let pending = this.host.pendingEffects;\n        if (pending.length > 1 || pending.some((effect: HostEffect): boolean => effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)) {\n            throw new AppActorTurnError('EFFECT_UNAVAILABLE', 'widgetAction');\n        }\n        effects = pending.length;\n        checkDeadline?.();\n    },\n    errorKind: 'widgetAction',\n    widgetView: true\n})",[]]
+["result = await this.runTurn(source, true, calls, false, {\n    validate: (): boolean => {\n        if (this.state.status().phase !== 'READY') {\n            throw new AppActorTurnError('ACTOR_UNAVAILABLE', 'widgetAction');\n        }\n        validate();\n        return true;\n    },\n    precommit: (): void => {\n        let pending = this.host.pendingEffects;\n        if (pending.length > 1 || pending.some((effect: HostEffect): boolean => effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0)) {\n            throw new AppActorTurnError('EFFECT_UNAVAILABLE', 'widgetAction');\n        }\n        effects = pending.length;\n        checkDeadline?.();\n    },\n    beforeSubmit: checkDeadline,\n    errorKind: 'widgetAction',\n    widgetView: true\n})",[]]
 ["settlePending = discoverWidgetClockDrivers((): RuntimeValue => this.executeWidgetView({ entry: 'view', args: [], useState: true }), true).length > 0",[["if","source === 'INPUT' && effects === 0","then"]]]
 @AppActorTurnCoordinator.runSettleTurn
 ["(entry: string, args: RuntimeValue[]): RuntimeValue => this.vm.execute(entry, args)",[]]
@@ -2090,7 +2113,7 @@ runtime/AppActor.ets
 ["call = { entry: '', args: [], useState: false, value: this.manager!.getWorkingState() }",[["if","restored","then"],["try","body"]]]
 ["seed = decodeRuntimeValue(JSON.parse(payload) as Object)",[["if","options.seedState.length > 0 && this.mode !== 'PREVIEW'","then"],["if","restored","else"],["try","body"]]]
 ["call = { entry: 'init', args: [], useState: false,\n    prepare: (fresh: RuntimeValue): RuntimeValue => {\n        let carried = carryState(fresh, seed, this.vm!.classShapes());\n        let allowed = this.host!.effectsAllowed;\n        this.host!.effectsAllowed = false;\n        try {\n            this.vm!.executePure('view', [carried]);\n        }\n        finally {\n            this.host!.effectsAllowed = allowed;\n        }\n        return carried;\n    }\n}",[["if","options.seedState.length > 0 && this.mode !== 'PREVIEW'","then"],["if","restored","else"],["try","body"]]]
-["await this.coordinator!.runTurn(source, true, [call], false, validate === undefined ? undefined : {\n    validate: (): boolean => { validate(); return true; }\n})",[["try","body"]]]
+["await this.coordinator!.runTurn(source, true, [call], false, validate === undefined ? undefined : {\n    validate: (): boolean => { validate(); return true; },\n    precommit: validate,\n    beforeSubmit: validate\n})",[["try","body"]]]
 ["loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent",[["if","loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent","condition"],["try","body"]]]
 @AppActor.promote
 ["working = this.manager!.getWorkingState()",[]]
@@ -2123,10 +2146,22 @@ runtime/AppActor.ets
 @AppActor.move
 ["signature","move ( action: string payload: RuntimeValue ) Promise<void>"]
 ["[payload]",[]]
-runtime/InProcessHost.ets
+runtime/HostRecords.ets
 @HostActor
 ["signature","dispatch ( action: string payload: RuntimeValue persist?: boolean kind?: string skipIfSame?: boolean ) void | Promise<void>"]
 ["signature","move ( action: string payload: RuntimeValue ) void | Promise<void>"]
+runtime/HostWidgetEvents.ets
+@HostWidgetEvents.runWidgetEntry
+["[new VeraStringValue(text)]",[["if","kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["calls = validateWidgetDescriptor(action, frame, context.committedState()!)",[["try","body"]]]
+["calls.length === 0",[["if","calls.length === 0","condition"],["try","body"]]]
+["result = await actor.runWidgetAction!(calls, validate, checkDeadline)",[["try","body"]]]
+@HostWidgetEvents.runAppRefreshEntry
+["[new VeraStringValue(text)]",[["if","kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
+["result = await actor.runWidgetAction!([call], validate, validate)",[["if","kind === 'WIDGET_EFFECT'","else"],["try","body"]]]
+runtime/InProcessHost.ets
 @InProcessHost.payload
 ["signature","private payload ( payload: InputPayload ) RuntimeValue"]
 ["new VeraNumberValue(payload.num)",[["case","'NUMBER'"]]]
@@ -2135,21 +2170,11 @@ runtime/InProcessHost.ets
 ["pointerValue(payload.phase, payload.id, payload.x, payload.y)",[["case","'POINTER'"]]]
 ["sceneEventValue(scene.kind, scene.body, scene.other, scene.x, scene.y, scene.z, scene.speed, scene.bodies, scene.values, scene.dir === undefined ? [0, 0, 0] : scene.dir)",[["case","'SCENE'"]]]
 ["new VeraNumberValue(0)",[]]
-@InProcessHost.runWidgetEntry
-["[new VeraStringValue(text)]",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
-["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
-["calls = validateWidgetDescriptor(action, frame, this.committedState(record.appId)!)",[["try","body"]]]
-["calls.length === 0",[["if","calls.length === 0","condition"],["try","body"]]]
-["result = await actor.runWidgetAction!(calls, validate, checkDeadline)",[["try","body"]]]
-@InProcessHost.runAppRefreshEntry
-["[new VeraStringValue(text)]",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
-["result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)",[["if","entry.kind === 'WIDGET_EFFECT'","then"],["try","body"]]]
-["result = await actor.runWidgetAction!([call], validate, validate)",[["if","entry.kind === 'WIDGET_EFFECT'","else"],["try","body"]]]
 @InProcessHost.runTurn
 ["actor.dispatch(entry.input!.action, this.payload(entry.input!.payload), entry.input!.persist, entry.input!.kind, entry.input!.skipIfSame || false)",[["case","'INPUT'"]]]
 ["actor.dispatch(entry.tick!.action, new VeraNumberValue(entry.tick!.elapsed), true, 'TICK')",[["case","'TICK'"]]]
 ["actor.dispatch(effect.handler, new VeraStringValue(entry.text), true, 'EFFECT_RESULT')",[["case","'EFFECT_RESULT'"]]]
-["attempt<void>(() => chain(actor.move(entry.input!.action, this.payload(entry.input!.payload)), () => {\n    if (entry.inputSeq !== undefined) {\n        record.appliedSeq = Math.max(record.appliedSeq, entry.inputSeq!);\n    }\n    if (this.disposed || entry.input!.draws.length === 0) {\n        return;\n    }\n    return this.surfaceRender(record, entry.input!.draws, actor.viewDue(this.now()), this.now() - started);\n}), (error: Error): void => {\n    actor.clearEffects();\n    this.report(record, 'move', error.message);\n})",[["case","'MOVE'"]]]
+["attempt<void>(() => chain(actor.move(entry.input!.action, this.payload(entry.input!.payload)), () => {\n    if (entry.inputSeq !== undefined) {\n        record.appliedSeq = Math.max(record.appliedSeq, entry.inputSeq!);\n    }\n    if (this.disposed || entry.input!.draws.length === 0) {\n        return;\n    }\n    return this.publication.surfaceRender(record, entry.input!.draws, actor.viewDue(this.now()), this.now() - started);\n}), (error: Error): void => {\n    actor.clearEffects();\n    this.report(record, 'move', error.message);\n})",[["case","'MOVE'"]]]
 runtime/shared/StatePort.ets
 @StateRollbackGuard
 ["signature","beginTurn ( tx: StateTransaction root: RuntimeValue ) StateRollbackScope"]
@@ -2238,7 +2263,7 @@ runtime/WidgetFrameBuilder.ets
 ["!adapter.hasWidget",[["if","!adapter.hasWidget","condition"]]]
 ["roots = decodeVeraUi(adapter.execute('widget', adapter.hasSize ? [adapter.state, new VeraNumberValue(size.dimension)] : [adapter.state]))",[]]
 ["ops = decodeGfx(adapter.execute(node.label, [adapter.state]))",[]]
-["frame.token = program.versionId + ':' + (options.stateStamp === undefined ? veraStateStamp(program.vbc2) : options.stateStamp) + ':' + (options.tokenDigest === undefined ? stateDigestOf(adapter.encodedState()) : options.tokenDigest)",[]]
+["tokenDigest = digestOf(adapter.encodedState())",[["if","tokenDigest === undefined","then"]]]
 @buildWidgetFrame
 ["state = decodeRuntimeValue(raw)",[["try","body"],["try","body"]]]
 ["scope = vm.beginTurn(new Object(), state)",[["try","body"]]]
@@ -2270,7 +2295,7 @@ runtime/WidgetSettle.ets
 ["current = state",[]]
 ["drivers = this.drivers(current)",[["try","body"]]]
 ["initialTree = this.callbacks.encode(current)",[["if","drivers.length === 0","else"],["try","body"]]]
-["drivers = this.drivers(current)",[["if","step > 0 && step % SETTLE_REASK_STEPS === 0","then"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
+["drivers = this.drivers(current)",[["if","last === driversState","else"],["if","step > 0 && step % SETTLE_REASK_STEPS === 0","then"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
 ["current = this.callbacks.execute(driver.handler, [current, new VeraNumberValue(SETTLE_STEP_MS)])",[["if","driver.interval === 0","then"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
 ["current = this.callbacks.execute(driver.handler, [current, new VeraNumberValue(driver.interval)])",[["loop","due >= driver.interval"],["loop","let driver","drivers"],["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
 ["tree = this.callbacks.encode(current)",[["for","step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK"],["if","drivers.length === 0","else"],["try","body"]]]
@@ -3432,7 +3457,7 @@ runtime/AppActor.ets
 ["AppActor.retire","this.manager = null",[["try","finally"]]]
 ["AppActor.activate","this.manager = new StateManager(managerOptions)",[["try","body"]]]
 ["AppActor.activate","loaded = await this.manager!.load(working !== null)",[["try","body"]]]
-["AppActor.activate","publication = await this.manager!.publishGeneration()",[["try","body"]]]
+["AppActor.activate","publication = await this.manager!.publishGeneration(undefined, validate)",[["try","body"]]]
 ["AppActor.activate","this.coordinator = new AppActorTurnCoordinator(this.manager!, this.vm!, this.host!, this.mode, policy, {\n    snapshot: (snapshot): void => this.publishSnapshot(snapshot.encoded, snapshot),\n    effects: (delivery): void => {\n        if (this.cancelled || this.disposed) {\n            return;\n        }\n        this.align(delivery);\n        this.callback(() => this.callbacks.effects(delivery.effects, delivery));\n    },\n    render: (version, pure): Promise<void> => this.render(version, pure),\n    durable: (): void => this.markDurable(),\n    saved: (version): void => {\n        if (this.cancelled || this.disposed) {\n            return;\n        }\n        this.align(version);\n        this.callback(() => this.callbacks.saved(this.persistKey.split('/')[0]));\n    },\n    resumed: (changed: boolean): void => {\n        if (!this.cancelled && !this.disposed) {\n            StageTrace.emit(this.traceOwner, 'RESUME_STATE_RELOAD', { changed: changed });\n        }\n    },\n    error: (error): void => {\n        reportedFailure = error;\n        StageTrace.emit(this.traceOwner, 'ERROR', { kind: error.kind });\n        if (!this.cancelled && !this.disposed) {\n            this.callback(() => this.callbacks.error(error.kind, error.code));\n        }\n    }\n}, this.safety)",[["try","body"]]]
 ["AppActor.activate","this.manager!.getWorkingState()",[["if","restored","then"],["try","body"]]]
 ["AppActor.activate","loaded = await this.manager!.recoverLost()",[["if","loaded.kind === 'LOST' && recoveryOwner !== null && working === null && persistent","then"],["try","body"]]]
@@ -3507,9 +3532,9 @@ runtime/StateManager.ets
 ["StateManager.commitTurn","this.refuseTurn(turn, false)",[["if","this.phase === 'DEGRADED'","then"]]]
 ["StateManager.commitTurn","(turn.source === 'INIT' || turn.source === 'CARRY') && !turn.hasEffects &&\n    !turn.originalDirty && this.snapshot !== null",[["if","(turn.source === 'INIT' || turn.source === 'CARRY') && !turn.hasEffects &&\n    !turn.originalDirty && this.snapshot !== null","condition"]]]
 ["StateManager.commitTurn","this.finishTurn(turn)",[["if","equal","then"],["if","(turn.source === 'INIT' || turn.source === 'CARRY') && !turn.hasEffects &&\n    !turn.originalDirty && this.snapshot !== null","then"]]]
-["StateManager.commitTurn","result = await this.save('IMMEDIATE', turn)",[]]
+["StateManager.commitTurn","result = await this.save('IMMEDIATE', turn, beforeSubmit)",[]]
 ["StateManager.save","turn !== null || reason === 'THROTTLED'",[["if","turn !== null || reason === 'THROTTLED'","condition"]]]
-["StateManager.save","this.saveMeasured(reason, turn)",[["if","turn !== null || reason === 'THROTTLED'","then"]]]
+["StateManager.save","this.saveMeasured(reason, turn, beforeSubmit)",[["if","turn !== null || reason === 'THROTTLED'","then"]]]
 ["StateManager.saveMeasured","turn === null && this.active !== null",[["if","turn === null && this.active !== null","condition"]]]
 ["StateManager.saveMeasured","turn === null && (!this.dirty || this.blockedPayloadSeq === this.dirtySeq)",[["if","turn === null && (!this.dirty || this.blockedPayloadSeq === this.dirtySeq)","condition"]]]
 ["StateManager.saveMeasured","turn?.source",[]]
@@ -3547,9 +3572,6 @@ runtime/StateManager.ets
 ["StateManager.checkOnResume","this.active !== null",[["if","this.active !== null","condition"]]]
 ["StateManager.preparePromotion","this.mode === 'LIVE_PERSISTENT' || this.active !== null || this.pending !== 0",[["if","this.mode === 'LIVE_PERSISTENT' || this.active !== null || this.pending !== 0","condition"]]]
 ["StateManager.close","this.active !== null",[["if","this.active !== null","condition"]]]
-vera/LiveFormService.ets
-["liveFrame","session = new WidgetSession(version.vbc2, version.id, result.encodedState, store.runtimeFlags())",[["try","body"]]]
-["liveFrame","session.frame(projectId, project.name, project.icon, dimension)",[["try","body"]]]
 vera/ProjectStore.ets
 ["ProjectStore.acceptInitialState","manager = new StateManager(options)",[]]
 ["ProjectStore.acceptInitialState","loaded = await manager.load()",[["try","body"]]]

@@ -103,31 +103,23 @@ struct LiveCard {
   }
 
   private post(handler: string, params: WidgetActionParams): void {
-    if (WIDGET_ACTION_DELIVERY_ENABLED) {
-      let source = this.sourceVersion
-      if (typeof this.widgetActionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(this.widgetActionId) ||
-          typeof this.versionId !== 'string' || this.versionId.length === 0 ||
-          source === null || typeof source !== 'object' || Array.isArray(source) ||
-          Object.keys(source).length !== 5 ||
-          !['vmGeneration', 'revision', 'versionId', 'stamp', 'stateDigest'].every((key: string): boolean =>
-            Object.keys(source).indexOf(key) >= 0) ||
-          !Number.isSafeInteger(source.vmGeneration) || source.vmGeneration < 0 ||
-          !Number.isSafeInteger(source.revision) || source.revision < 0 ||
-          source.versionId !== this.versionId || typeof source.stamp !== 'string' ||
-          source.stamp.length === 0 || source.stamp.length > 1024 || /[\u0000-\u001f\u007f]/.test(source.stamp) ||
-          typeof source.stateDigest !== 'string' ||
-          !((source.stateDigest === '' && source.revision === 0) || /^sha256:[0-9a-f]{64}$/.test(source.stateDigest))) { return }
-      postCardAction(this, { action: 'call', abilityName: 'EntryAbility', moduleName: 'entry',
-        params: widgetActionParameters(this.projectId, this.versionId, this.dimension, this.formId,
-          this.widgetActionId, source, handler, params) })
-      return
-    }
-    let legacy: Record<string, Object> = {}
-    legacy['token'] = this.token
-    legacy['seq'] = this.seq
-    legacy['handler'] = handler
-    for (let key of Object.keys(params)) { legacy[key] = (params as Record<string, Object>)[key] }
-    postCardAction(this, { action: 'message', params: legacy })
+    if (!WIDGET_ACTION_DELIVERY_ENABLED) { return }
+    let source = this.sourceVersion
+    if (typeof this.widgetActionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(this.widgetActionId) ||
+        typeof this.versionId !== 'string' || this.versionId.length === 0 ||
+        source === null || typeof source !== 'object' || Array.isArray(source) ||
+        Object.keys(source).length !== 5 ||
+        !['vmGeneration', 'revision', 'versionId', 'stamp', 'stateDigest'].every((key: string): boolean =>
+          Object.keys(source).indexOf(key) >= 0) ||
+        !Number.isSafeInteger(source.vmGeneration) || source.vmGeneration < 0 ||
+        !Number.isSafeInteger(source.revision) || source.revision < 0 ||
+        source.versionId !== this.versionId || typeof source.stamp !== 'string' ||
+        source.stamp.length === 0 || source.stamp.length > 1024 || /[\u0000-\u001f\u007f]/.test(source.stamp) ||
+        typeof source.stateDigest !== 'string' ||
+        !((source.stateDigest === '' && source.revision === 0) || /^sha256:[0-9a-f]{64}$/.test(source.stateDigest))) { return }
+    postCardAction(this, { action: 'call', abilityName: 'EntryAbility', moduleName: 'entry',
+      params: widgetActionParameters(this.projectId, this.versionId, this.dimension, this.formId,
+        this.widgetActionId, source, handler, params) })
   }
 
   private openApp(): void {

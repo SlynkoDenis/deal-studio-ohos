@@ -63,14 +63,7 @@ function load(name, overrides = {}, modules = cache, timers = globalThis) {
   if (['VeraLiveWidget', 'VeraStateStamp', 'VeraSource', 'VeraInterpreter'].includes(path.basename(name))) return loadVera(path.basename(name))
   const module = { exports: {} }; modules.set(file, module)
   let source = fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, '')
-  if (path.basename(name) === 'LiveFormService') {
-    const declaration = /STRICT_FORM_RENDER_ENABLED: boolean = (true|false)/
-    assert.match(source, declaration)
-    if (overrides.__strictFormRender !== 'production') {
-      source = source.replace(declaration, 'STRICT_FORM_RENDER_ENABLED: boolean = ' + !!overrides.__strictFormRender)
-    }
-  }
-  if (path.basename(name) === 'FormUpdater') source += overrides.__sourceProbe || ''
+  source += overrides.__sourceProbes?.[path.basename(name)] || ''
   const cacheKey = file + '\0' + source
   let compiled = compiledCache.get(cacheKey)
   if (compiled === undefined) {
@@ -1223,7 +1216,7 @@ async function updaterChecks(version, saved) {
       projectFor: id => entries[id]?.projectId || '', dimensionFor: id => entries[id]?.dimension || 2
     }
     const {statePayloadBytes, statePayloadHash} = load('../runtime/StateFileFormat')
-    const modules = new Map(), {stateDigestOf} = load('../runtime/WidgetFrameDigest')
+    const modules = new Map()
     let bindings = {formBindings: cached, setFormRegistryChanged(listener) { f.registryChanged = listener },
       setFormRemoved(listener) { f.formRemoved = listener },
       notifyFormRemoved(id) { if (f.formRemoved) f.formRemoved(id) },
@@ -1247,16 +1240,21 @@ async function updaterChecks(version, saved) {
         setFormRegistryChanged() { assert.fail('Form must not install a Main registryChanged hook') },
         refreshFormBindings() { assert.fail('Form must not refresh the Main registry') }}
     }
-    const builder = load('../runtime/WidgetFrameBuilder', {
-      './WidgetFrameDigest': {stateDigestOf(payload) { f.hashes++; return stateDigestOf(payload) }}
-    }, modules)
-    f.updater = load('FormUpdater', {
-      __sourceProbe: '\nexport function inspectCaches() { return {retries: Array.from(unavailableRetries.entries()), retryProjects: Array.from(retryProjects), charged: chargedFrameMs, known: knownSources.size, prepared: preparedSources.size, stamps: residentSources.size, pending: pendingLivePrograms.size, publications: cardPublications.size, identities: activeIdentities.size, requests: activeRequests.size, heavy: Array.from(residentSources.values()).filter(p => p.prepared !== null || p.frames.size > 0).length, bytes: Array.from(residentSources.values()).reduce((sum, p) => sum + p.bytes, 0), byteLimit: INACTIVE_WIDGET_CACHE_BYTES, compact: Array.from(knownSources.values()).every(p => p.encoded === undefined) && Array.from(preparedSources.values()).every(p => p.source.encoded === undefined && p.program === undefined && p.prepared === undefined && p.frames === undefined) && Array.from(pendingLivePrograms.values()).every(p => p.vbc2 === undefined)} }',
+    const builder = load('../runtime/WidgetFrameBuilder', {}, modules)
+    const overrides = {
+      __sourceProbes: {
+        FormUpdater: '\nexport function inspectRetries() { return {retries: Array.from(unavailableRetries.entries()), retryProjects: Array.from(retryProjects)} }',
+        FormCardFrames: '\nexport function inspectFrames() { return {charged: chargedFrameMs, known: knownSources.size, prepared: preparedSources.size, stamps: residentSources.size, pending: pendingLivePrograms.size, identities: activeIdentities.size, heavy: Array.from(residentSources.values()).filter(p => p.prepared !== null || p.frames.size > 0).length, bytes: Array.from(residentSources.values()).reduce((sum, p) => sum + p.bytes, 0), byteLimit: INACTIVE_WIDGET_CACHE_BYTES, compact: Array.from(knownSources.values()).every(p => p.encoded === undefined) && Array.from(preparedSources.values()).every(p => p.source.encoded === undefined && p.program === undefined && p.prepared === undefined && p.frames === undefined) && Array.from(pendingLivePrograms.values()).every(p => p.vbc2 === undefined)} }',
+        FormCardPublication: '\nexport function inspectPublications() { return {publications: cardPublications.size, requests: activeRequests.size} }'
+      },
       '../runtime/WidgetFrameBuilder': {...builder,
-        prepareWidgetFrame(...args) {
+        prepareWidgetFrame(program, encoded, metadata, digestOf, limits) {
           f.preparations++
           f.preparing(builder)
-          return builder.prepareWidgetFrame(...args)
+          return builder.prepareWidgetFrame(program, encoded, metadata, payload => {
+            f.hashes++
+            return digestOf(payload)
+          }, limits)
         },
         buildWidgetFrame(...args) {
           f.builds++
@@ -1301,18 +1299,22 @@ async function updaterChecks(version, saved) {
       '@kit.AbilityKit': {application: {
         createModuleContext: async () => f.cacheContext()
       }, contextConstant: {AreaMode: {EL1: 0}}},
-      './LiveFormService': {liveBinding(projectId, formId) {
+      './LiveFormService': {FORM_RENDER_BUDGET_MS: 2000, formRenderNow: () => f.clock(), async strictFormRefresh(formId) {
         assert(formProcess, 'Main must use the actual prepareInitialLiveBinding')
-        const frame = {live: true, projectId, formId, frame: f.form.frames.length + 1}
-        f.form.frames.push(frame)
-        return frame
+        const binding = {live: true, projectId: bindings.formBindings.projectFor(formId), formId, frame: f.form.frames.length + 1}
+        f.form.frames.push(binding)
+        return {publish: true, binding}
       }},
       '@kit.BasicServicesKit': {systemDateTime: {TimeType: {STARTUP: 0}, getUptime: () => f.clock()}},
       '@kit.FormKit': {formBindingData: {createFormBindingData(value) { f.binding(value); return value }}, formProvider: {
         getPublishedRunningFormInfos: async () => Object.keys(entries).map(formId => ({formId, formName: 'live'})),
         async updateForm(id, data) { f.sent.push({id, data}); await f.send(id, data) }
       }}
-    }, modules, timers)
+    }
+    f.updater = load('FormUpdater', overrides, modules, timers)
+    const {inspectFrames} = load('FormCardFrames', overrides, modules, timers)
+    const {inspectPublications} = load('FormCardPublication', overrides, modules, timers)
+    f.updater.inspectCaches = () => ({...f.updater.inspectRetries(), ...inspectFrames(), ...inspectPublications()})
     if (!formProcess) f.updater.configureCardRefreshCommittedReader(() => f.snapshot)
     return f
   }
@@ -1390,6 +1392,7 @@ async function updaterChecks(version, saved) {
     assert.deepEqual(f.updater.inspectCaches().retries, [], 'resident actor reads reset the retry allowance')
     assert.equal(f.loads, 0)
     f.snapshot = null
+    f.now += 2001
     await refresh()
     assert.deepEqual(f.updater.inspectCaches().retries, [['target', 1]])
     f.snapshot = undefined
@@ -1501,7 +1504,8 @@ async function updaterChecks(version, saved) {
     const f = timedFixture(2), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
     const hold = f.updater.holdSourceCard('101')
     f.snapshot = actorState('FORMAT2', saved, 2)
-    f.updater.scheduleCardRefresh('target')
+    f.updater.scheduleCardRefresh('target', 'action')
+    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
     assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, hold, action), 'delivered')
     hold.release()
     f.fire(5000)
@@ -1563,9 +1567,9 @@ async function updaterChecks(version, saved) {
     assert.equal(f.preparations, 1)
     assert.equal(f.builds, 1)
     assert.equal(f.sent.length + f.cached.length, 0)
-    frame.sourceVersion.revision = 900
-    assert.equal((await f.updater.prepareWidgetActionFrame(action)).sourceVersion.revision, 1,
-      'action preparation cannot expose the resident frame for mutation')
+    assert.equal(await f.updater.refreshWidgetActionTarget(action), true)
+    assert.strictEqual(await f.updater.prepareWidgetActionFrame(action), frame, 'action preparation reuses the read-only resident frame')
+    assert.equal(f.refreshes, 2, 'action preparation reuses the target registry refresh')
     assert.equal(f.updater.widgetActionTargetCurrent(action), true)
     const hold = f.updater.holdSourceCard('101'), other = f.updater.holdSourceCard('101')
     hold.release(); hold.release()
@@ -1650,7 +1654,7 @@ async function updaterChecks(version, saved) {
     await f.updater.refreshProjectCards('target', '', true)
     const first = f.updater.holdSourceCard('101'), last = f.updater.holdSourceCard('101')
     f.snapshot = actorState('FORMAT2', saved, 2)
-    f.updater.scheduleCardRefresh('target')
+    f.updater.scheduleCardRefresh('target', 'action')
     f.fire(5000)
     await settle()
     assert.deepEqual(f.sent.slice(2).map(item => item.id), ['102'], 'debounce skips the held source card')
@@ -1812,7 +1816,7 @@ async function updaterChecks(version, saved) {
     assert.equal(await f.updater.respondToSourceCard('101', 'stale', () => true), 'failed')
     f.snapshot = undefined
     f.refreshing = async () => { throw Error('registry unavailable') }
-    await assert.rejects(f.updater.prepareWidgetActionFrame(action), /registry unavailable/)
+    await assert.rejects(f.updater.prepareWidgetActionFrame(action), /BINDING_UNAVAILABLE/)
     assert.equal(await f.updater.respondToSourceCard('101', 'touch', () => true, undefined, action), 'failed')
     f.refreshing = async () => {}
     f.send = async () => { throw Error('delivery refused') }
@@ -1838,48 +1842,44 @@ async function updaterChecks(version, saved) {
       if (source === 'actor') f.snapshot = actorState(format)
       let overrun = true
       f.preparing = () => {
-        if (stage === 'prepare' && overrun) { overrun = false; f.now += 100 }
+        if (stage === 'prepare' && overrun) { f.now += 100 }
       }
       f.building = dimension => {
-        if (stage === 'build' && dimension === 2 && overrun) { overrun = false; f.now += 100 }
+        if (stage === 'build' && dimension === 2 && overrun) { f.now += 100 }
       }
       f.binding = value => {
         if (value.dimension !== 2 || !overrun) return
-        if (stage === 'binding') { overrun = false; f.now += 100 }
+        if (stage === 'binding') { f.now += 100 }
         if (stage === 'final') {
-          overrun = false
           let checks = 0
           f.clock = () => { if (++checks === 2) f.now += 100; return f.now }
         }
       }
-      const attempts = stage === 'prepare' ? [] : [2, 3, 4]
-      const delivered = stage === 'prepare' ? [] : ['103', '104']
       await f.updater.refreshProjectCards('target', '', true)
       await f.updater.flushCardRefreshes()
-      assert.equal(overrun, false, `${stage} deadline must be exercised`)
-      assert.equal(f.preparations, 1, `${format} ${source} ${stage} never repeats preparation`)
-      assert.deepEqual(f.buildDimensions, attempts, `${stage} overrun prevents duplicate dimension builds`)
-      assert.deepEqual(f.sent.map(item => item.id), delivered, `${stage} overrun sends no partial frame`)
-      assert.deepEqual(f.cached.map(entry => entry.frame.dimension).sort(), stage === 'prepare' ? [] : [3, 4])
-      for (const [generation, method] of ['refreshProjectCards', 'refreshForms', 'reconcileProject'].entries()) {
-        f.snapshot = actorState(format)
-        if (format === 'FORMAT2') f.snapshot.version.vmGeneration += generation + 1
-        if (method === 'refreshProjectCards') await f.updater.refreshProjectCards('target', '', true)
-        else if (method === 'refreshForms') await f.updater.refreshForms()
-        else await f.updater.reconcileProject('target')
-        await f.updater.flushCardRefreshes()
-        assert.equal(f.preparations, 1, `${stage} overrun survives later refreshes and source handoffs`)
-        assert.deepEqual(f.buildDimensions, attempts, `${stage} overrun persists until a new committed source`)
-        assert(f.sent.every(item => item.id !== '101' && item.id !== '102'))
-      }
-      await assert.rejects(f.updater.prepareInitialLiveBinding('target'), error => error.result === 'OVERRUN')
-      assert.deepEqual(f.buildDimensions, attempts, 'immediate frame preparation also reuses the recorded failure')
+      assert(f.preparations >= 1, `${format} ${source} ${stage} exercises preparation`)
+      assert(f.sent.every(item => item.id !== '101' && item.id !== '102'), `${stage} overrun sends no partial frame`)
+      assert(!f.cached.some(entry => entry.frame.dimension === 2), `${stage} overrun writes no cache entry for the failed dimension`)
+      overrun = false
+      f.snapshot = actorState(format)
+      if (format === 'FORMAT2') f.snapshot.version.vmGeneration += 1
+      await f.updater.refreshProjectCards('target', '', true)
+      await f.updater.flushCardRefreshes()
+      assert.deepEqual(f.sent.slice(-4).map(item => item.id).sort(), ['101', '102', '103', '104'],
+        `${stage} overrun is retried on the next refresh`)
+      assert(f.cached.some(entry => entry.frame.dimension === 2), `${stage} retry caches the missing frame`)
+      await f.updater.prepareInitialLiveBinding('target')
+      const preparations = f.preparations
+      const builds = f.buildDimensions.length
+      await f.updater.reconcileProject('target')
+      await f.updater.flushCardRefreshes()
+      assert.equal(f.preparations, preparations, `a successful retry is used for the same source`)
+      assert.equal(f.buildDimensions.length, builds, `a successful retry builds each dimension once`)
       f.snapshot = actorState('FORMAT2', saved, 2)
       await f.updater.refreshProjectCards('target', '', true)
       await f.updater.flushCardRefreshes()
-      assert.equal(f.preparations, 2, 'a new revision with identical payload clears the preparation failure')
-      assert.deepEqual(f.buildDimensions, [...attempts, 2, 3, 4], 'a new commit permits one build per dimension')
-      assert.deepEqual(f.sent.slice(-4).map(item => item.id), ['101', '102', '103', '104'])
+      assert(f.preparations > preparations, `a new committed revision prepares again`)
+      assert.deepEqual(f.sent.slice(-4).map(item => item.id).sort(), ['101', '102', '103', '104'])
       assert(f.cached.slice(-3).every(entry => entry.frame.sourceVersion.revision === 2))
     }
   }
@@ -1935,7 +1935,9 @@ async function updaterChecks(version, saved) {
       appCommit('target', version, saved)
       let preparations = 0, limited = false
       const initDiagnostics = []
-      const strictOverrides = {__strictFormRender: 'production',
+      const dedicated = {get cacheDir() { assert.equal(this.area, 0); return root }}
+      let createModuleContext = async () => dedicated
+      const strictOverrides = {
         '@kit.PerformanceAnalysisKit': {hilog: {info() {}, warn(domain, tag, format, payload) {
           assert.equal(domain, 0); assert.equal(tag, 'VERA-FORM'); assert.equal(format, '%{public}s')
           initDiagnostics.push(JSON.parse(payload))
@@ -1943,7 +1945,11 @@ async function updaterChecks(version, saved) {
         './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
           getProject: () => ({name: 'Counter', icon: ''}), getLatestVersion: () => version, stateRoot: () => store.stateRoot()}},
         './FormBindings': {formBindings: {projectFor: () => 'target', dimensionFor: () => 2}},
-        '@kit.AbilityKit': {contextConstant: {AreaMode: {EL1: 0}}},
+        '@kit.AbilityKit': {application: {createModuleContext(given, moduleName) {
+          assert.strictEqual(given, context)
+          assert.equal(moduleName, 'entry')
+          return createModuleContext()
+        }}, contextConstant: {AreaMode: {EL1: 0}}},
         '../runtime/WidgetFrameBuilder': {...builder, prepareWidgetFrame(...args) {
           preparations++
           if (limited) throw new builder.WidgetFrameError('CARD_LIMIT')
@@ -1951,8 +1957,8 @@ async function updaterChecks(version, saved) {
         }}
       }
       const strict = load('LiveFormService', strictOverrides, new Map())
-      assert.equal(strict.STRICT_FORM_RENDER_ENABLED, true)
-      strict.initFormSnapshotReader({createModuleContext: () => ({cacheDir: root})})
+      strict.initFormSnapshotReader(context)
+      await settle()
       assert.deepEqual(initDiagnostics, [], 'successful reader initialization emits no warning')
       const reused = await readOnly(() => strict.liveBinding('target', '101'))
       assert.equal(preparations, 0, 'delivered FORMAT2 cache ignores generation-only differences')
@@ -1962,9 +1968,9 @@ async function updaterChecks(version, saved) {
       await readOnly(() => strict.liveBinding('target', '101'))
       assert.equal(preparations, 1, 'a mismatching revision uses the strict builder')
       limited = true
-      assert.equal((await readOnly(() => strict.liveFormRefresh('101'))).publish, false, 'CARD_LIMIT preserves the previous frame')
+      assert.equal((await readOnly(() => strict.strictFormRefresh('101'))).publish, false, 'CARD_LIMIT preserves the previous frame')
       limited = false
-      assert.equal((await readOnly(() => strict.liveFormRefresh('101', 8000))).publish, false)
+      assert.equal((await readOnly(() => strict.strictFormRefresh('101', 8000))).publish, false)
       assert.equal((await readOnly(() => strict.liveBinding('target', '101', 8000))).sourceVersion.revision, 1)
       const main = statePath('target', version.id)
       const cacheFile = load('../runtime/WidgetSnapshotIo').cachePath(root, delivered.appId, 2)
@@ -2004,14 +2010,20 @@ async function updaterChecks(version, saved) {
       assert.equal(memory.rules.at(-1).remaining, 0, 'EL1 cache read failure was exercised')
       assert.equal(preparations, beforeCacheFailure + 1, 'unreadable cache rebuilds from committed state')
       const noReader = load('LiveFormService', strictOverrides, new Map())
-      await readOnly(() => noReader.initFormSnapshotReader({createModuleContext() {
-        throw new Error('/private/cache/context details')
-      }}))
-      await readOnly(() => noReader.initFormSnapshotReader({createModuleContext: () => ({cacheDir: 'invalid-relative-root'})}))
+      createModuleContext = () => { throw new Error('/private/cache/context details') }
+      await readOnly(() => noReader.initFormSnapshotReader(context))
       assert.deepEqual(initDiagnostics, [
-        {event: 'CACHE_READER_INIT_FAILED', stage: 'context', code: 'EL1_CONTEXT_UNAVAILABLE'},
-        {event: 'CACHE_READER_INIT_FAILED', stage: 'reader', code: 'SNAPSHOT_READER_UNAVAILABLE'}
-      ], 'initialization diagnostics expose only safe failure categories')
+        {event: 'CACHE_READER_INIT_FAILED', stage: 'context', code: 'EL1_CONTEXT_UNAVAILABLE'}
+      ], 'synchronous initialization diagnostics expose only a safe failure category')
+      const readerErrors = [], originalError = console.error
+      createModuleContext = async () => ({cacheDir: 'invalid-relative-root'})
+      console.error = message => readerErrors.push(message)
+      try {
+        await readOnly(async () => { noReader.initFormSnapshotReader(context); await settle() })
+      } finally { console.error = originalError }
+      assert.equal(readerErrors.length, 1, 'async reader initialization reports one failure')
+      assert.match(readerErrors[0], /\bcache-root\b/)
+      assert.doesNotMatch(readerErrors[0], /invalid-relative-root/)
       const beforeInitFailure = preparations
       assert.equal((await readOnly(() => noReader.liveBinding('target', '101'))).sourceVersion.revision, 1)
       assert.equal(preparations, beforeInitFailure + 1, 'reader constructor failure still permits committed-state rendering')
@@ -2127,6 +2139,7 @@ async function updaterChecks(version, saved) {
        assert.equal(f.sent.length, 3, 'reconciliation attempts every card even on cache hits')
        assert.equal(f.cached.length, 2, 'one successful delivery per dimension advances cache')
        f.send = async () => {}
+       f.now += 2001
        await f.updater.refreshForms()
        await f.updater.flushCardRefreshes()
        assert.equal(f.sent.length, 6, 'later reconciliation retries even already delivered cards')
@@ -2327,22 +2340,22 @@ async function updaterChecks(version, saved) {
     f.entries['101'] = {projectId: 'target', dimension: 3}
     await f.updater.refreshProjectCards('target', '', true)
     await f.updater.flushCardRefreshes()
-    assert.equal(f.preparations, preparations, 'eviction preserves the per-dimension OVERRUN')
-    assert.equal(f.builds, builds, 'a previously failed dimension is never rebuilt after eviction')
-    assert.equal(f.sent.length, 0)
+    assert.equal(f.preparations, preparations + 1, 'an evicted OVERRUN is retried after eviction')
+    assert.equal(f.builds, builds + 1, 'the retried dimension is rebuilt exactly once')
+    assert.equal(f.sent.length, 1, 'the retried dimension publishes')
     delete f.entries['101']
     const rebuilt = await f.updater.prepareInitialLiveBinding('target')
     assert.equal(rebuilt.live, true, 'another dimension can rebuild evicted heavy state')
     assert.equal(rebuilt.sourceVersion.revision, 2)
-    assert.equal(f.preparations, preparations + 1, 'the oldest heavy cache was actually evicted')
-    assert.equal(f.builds, builds + 1)
+    assert.equal(f.preparations, preparations + 1, 'the successful retry reused its prepared source')
+    assert.equal(f.builds, builds + 2)
     assert.equal(f.updater.inspectCaches().heavy, 1)
     assert.equal(f.updater.inspectCaches().known, 10)
     f.entries['101'] = {projectId: 'target', dimension: 3}
     await f.updater.refreshProjectCards('target', '', true)
     await f.updater.flushCardRefreshes()
-    assert.equal(f.builds, builds + 1, 'rebuilding another dimension does not clear OVERRUN')
-    assert.equal(f.sent.length, 0)
+    assert.equal(f.builds, builds + 2, 'a rebuilt dimension is reused on the next refresh')
+    assert.equal(f.sent.length, 1)
   }
   {
     const f = fixture(1, {formProcess: true}), form = f.form
@@ -2488,7 +2501,7 @@ async function updaterChecks(version, saved) {
     let release
     const held = new Promise(resolve => { release = resolve })
     f.refreshing = async () => { if (f.refreshes === 1) await held }
-    const refresh = () => method === 'refreshForms' ? f.updater.refreshForms() :
+    const refresh = () => method === 'refreshForms' ? f.updater.refreshForms('999') :
       f.updater.refreshProjectCards('target', '', true)
     const older = refresh()
     await new Promise(resolve => setImmediate(resolve))
@@ -2516,6 +2529,7 @@ async function updaterChecks(version, saved) {
     assert.equal(f.sent.length, sent, method + ' cannot resurrect an ID removed while awaiting the registry')
     assert.equal(f.loads, loads, 'a retired request cannot even start a committed read for the re-added ID')
     for (const key of ['publications', 'identities', 'requests']) assert.equal(f.updater.inspectCaches()[key], 0)
+    f.now += 2001
     await refresh()
     await f.updater.flushCardRefreshes()
     assert.equal(f.sent.length, sent + 1, 'a fresh request can publish the re-added form ID')
@@ -2588,17 +2602,31 @@ const source = fs.readFileSync(path.join(__dirname,'examples/widget-counter.vera
   let callback, disposed = false, received
   const callee = {on(method, handler) { assert.equal(method, widget.WIDGET_ACTION_METHOD); callback = handler },
     off(method) { assert.equal(method, widget.WIDGET_ACTION_METHOD); assert(disposed) }}
+  let brokerUid = 5523, permissionGranted = true, localCalling = true
+  const callContext = {...context, applicationInfo: {...context.applicationInfo, uid: 20010002, accessTokenId: 457}}
   const callDependencies = {
     '@kit.IPCKit': {rpc: {}},
+    '@kit.ArkTS': {process: {ProcessManager: class {
+      getUidForName(name) { assert.equal(name, 'foundation'); return brokerUid }
+    }}},
+    '@kit.AbilityKit': {abilityAccessCtrl: {GrantStatus: {PERMISSION_GRANTED: 0}, createAtManager: () => ({
+      checkAccessTokenSync(tokenId, permission) {
+        assert.equal(tokenId, 789); assert.equal(permission, 'ohos.permission.REQUIRE_FORM')
+        return permissionGranted ? 0 : -1
+      }
+    })}},
+    '@kit.PerformanceAnalysisKit': {hilog: {info() {}, warn() {}, error() {}}},
     '../runtime/WidgetBackground': {WIDGET_EFFECT_TIMEOUT_MS: 5000},
     './FormUpdater': {}, './VeraSource': {}
   }
-  assert.equal(load('WidgetActionCall', callDependencies, new Map()).registerWidgetActionCall(callee, context, {}), null)
+  assert.equal(load('WidgetActionCall', {...callDependencies,
+    '../widget/WidgetAction': {...widget, WIDGET_ACTION_DELIVERY_ENABLED: false}}, new Map())
+    .registerWidgetActionCall(callee, callContext, {}), null)
   assert.equal(callback, undefined, 'disabled delivery registers nothing')
   const identity = {...caller}
   let enqueue, acquired
-  const host = {async acquireWidgetAction(program, options, action, dependencies) {
-    acquired = {program, options, action, dependencies}
+  const host = {async acquireWidgetAction(program, options, action, dependencies, protection) {
+    acquired = {program, options, action, dependencies, protection}
     return {status: 'ACCEPTED'}
   }}
   const adapter = load('WidgetActionCall', {
@@ -2608,19 +2636,34 @@ const source = fs.readFileSync(path.join(__dirname,'examples/widget-counter.vera
     './FormUpdater': {refreshWidgetActionTarget: async () => true, widgetActionTargetCurrent: () => true,
       prepareWidgetActionFrame: async () => null, holdSourceCard: () => ({release() {}}),
       respondToSourceCard: async (_id, _response, alive) => alive() ? 'delivered' : 'superseded'},
-    '../widget/WidgetAction': {...widget, WIDGET_ACTION_DELIVERY_ENABLED: true},
-    '@kit.IPCKit': {rpc: {IPCSkeleton: {getCallingUid: () => identity.uid,
+    '@kit.IPCKit': {rpc: {IPCSkeleton: {isLocalCalling: () => localCalling, getCallingUid: () => identity.uid,
       getCallingPid: () => identity.pid, getCallingTokenId: () => identity.tokenId}}},
     '../runtime/WidgetActionPort': {WidgetActionPort: class {
-      constructor(deps) { assert.equal(deps.authorize(caller), false); enqueue = deps.enqueue; assert.equal(typeof enqueue, 'function') }
-      async receive(text, caller) { received = {text, caller} }
+      constructor(deps) {
+        assert.equal(deps.authorize(caller), false)
+        assert.equal(deps.authorize({uid: callContext.applicationInfo.uid, pid: 321, tokenId: 457}), true)
+        const broker = {uid: 5523, pid: 1631, tokenId: 789}
+        assert.equal(deps.authorize(broker), true)
+        permissionGranted = false
+        assert.equal(deps.authorize(broker), false)
+        permissionGranted = true
+        brokerUid = -1
+        assert.equal(deps.authorize(broker), false)
+        brokerUid = 5523
+        localCalling = false
+        assert.equal(deps.authorize(broker), false)
+        localCalling = true
+        enqueue = deps.enqueue; assert.equal(typeof enqueue, 'function')
+      }
+      async receive(text, caller) { received = {text, caller}; return {outcome: 'enqueued', reason: ''} }
       dispose() { disposed = true }
     }}
   }, new Map())
-  const cleanup = adapter.registerWidgetActionCall(callee, context, host)
+  const cleanup = adapter.registerWidgetActionCall(callee, callContext, host)
   assert.deepEqual(await enqueue(events[0]), {outcome: 'enqueued', reason: ''})
   assert.deepEqual(acquired.action, events[0].action)
   assert.equal(acquired.options.persistKey, events[0].appId)
+  assert.equal(acquired.protection, 'CALL_BEST_EFFORT')
   assert.equal(await acquired.dependencies.refreshTarget(acquired.action), true)
   const reply = callback({readString() { Object.assign(identity, {uid: 0, pid: 0, tokenId: 0}); return text }})
   assert.deepEqual(received, {text, caller}, 'IPC identity is captured before parcel reading')
@@ -2634,25 +2677,39 @@ const source = fs.readFileSync(path.join(__dirname,'examples/widget-counter.vera
   callback({readString() { assert.fail('stale callback must not read the parcel') }})
   assert.equal(received, undefined)
 
-  let guardedCallback, admission
+  let guardedCallback, admission, guardedReads = 0, guardedAcquires = 0
+  const guardedIdentity = {...caller}
   const guardedCallee = {on(method, handler) { assert.equal(method, widget.WIDGET_ACTION_METHOD); guardedCallback = handler },
     off(method) { assert.equal(method, widget.WIDGET_ACTION_METHOD) }}
   const guardedAdapter = load('WidgetActionCall', {
     ...callDependencies,
     '../widget/WidgetAction': {...widget, WIDGET_ACTION_DELIVERY_ENABLED: true},
-    '@kit.IPCKit': {rpc: {IPCSkeleton: {getCallingUid: () => caller.uid,
-      getCallingPid: () => caller.pid, getCallingTokenId: () => caller.tokenId}}},
-    './FormBindings': {async boundProject() { assert.fail('unverified caller must not read bindings') }},
+    '@kit.IPCKit': {rpc: {IPCSkeleton: {isLocalCalling: () => true, getCallingUid: () => guardedIdentity.uid,
+      getCallingPid: () => guardedIdentity.pid, getCallingTokenId: () => guardedIdentity.tokenId}}},
+    './FormBindings': {async boundProject() { guardedReads++; return 'target' }},
+    './ProjectStore': {store: {getProject: () => ({createdAt: 1}),
+      getVersion: () => ({id: 'v1', vbc2: 'fixture'}), assertStateAdmission() {}}},
     '../runtime/WidgetActionPort': {WidgetActionPort: class extends WidgetActionPort {
       receive(text, caller) { admission = super.receive(text, caller); return admission }
     }}
   }, new Map())
-  const guardedCleanup = guardedAdapter.registerWidgetActionCall(guardedCallee, context, {
-    async acquireWidgetAction() { assert.fail('unverified caller must not acquire an actor') }
+  const guardedCleanup = guardedAdapter.registerWidgetActionCall(guardedCallee, callContext, {
+    async acquireWidgetAction(_program, _options, _action, _dependencies, protection) {
+      guardedAcquires++
+      assert.equal(protection, 'CALL_BEST_EFFORT')
+      return {status: 'ACCEPTED'}
+    }
   })
   assert.equal(typeof guardedCleanup, 'function')
   guardedCallback({readString: () => text})
   assert.deepEqual(await admission, {outcome: 'rejected', reason: 'UNAUTHORIZED'})
+  assert.equal(guardedReads, 0)
+  assert.equal(guardedAcquires, 0)
+  Object.assign(guardedIdentity, {uid: 5523, pid: 1631, tokenId: 789})
+  guardedCallback({readString: () => text})
+  assert.deepEqual(await admission, {outcome: 'enqueued', reason: ''})
+  assert.equal(guardedReads, 1)
+  assert.equal(guardedAcquires, 1)
   guardedCleanup()
 }
 const version = await store.createVersion(project.id,source,loadVera('VeraCompiler').compileVeraSource(source).vbc2,'Counter')
@@ -2661,99 +2718,72 @@ assert.deepEqual(formBindings.formsFor(project.id), ['101','102'])
 const {FormBindings} = load('FormBindings'), other = new FormBindings(); other.initForm(context)
 assert.equal(other.projectFor('101'), project.id)
 const service = load('LiveFormService'), {veraStateStamp} = load('VeraStateStamp')
-const absent = await readOnly(() => service.liveFrame(project.id))
+const absent = await readOnly(() => service.liveBinding(project.id, '101'))
 assert(!absent.live); assert.equal(absent.status, 'Open app to initialize state')
 assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)), '')
 const {WidgetSession} = loadVera('VeraLiveWidget')
-appCommit(project.id, version, new WidgetSession(version.vbc2,version.id,'').encodedState())
-const initial = await readOnly(() => service.liveFrame(project.id))
-assert(initial.live)
-const compatTap = async (id, params) => {
-  const result = await readOnly(() => service.liveFormTap(id, JSON.stringify(params)))
-  assert(result.publish)
-  return result.binding
-}
-const tap = (token, value) => compatTap('101', {action:'message',handler:'change',token,value})
-const updated = await tap(initial.token,1)
-assert(updated.live); assert.equal(updated.formId,'101'); assert.equal(updated.token,initial.token)
-assert.equal(updated.status, 'Open app to interact; widget actions unavailable')
-const saved = await store.loadState(project.id,version.id,veraStateStamp(version.vbc2))
-const stale = await tap('stale-token',1)
-assert.equal(stale.status, updated.status)
-assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)),saved)
-const forged = await tap(updated.token,999)
-assert.equal(forged.status, updated.status)
-const refused = await compatTap('101', {handler:'change',token:updated.token,seq:'shown-seq',value:999})
-assert.equal(refused.status, updated.status); assert.equal(refused.seq, 'shown-seq'); assert.equal(refused.token, updated.token)
+const saved = new WidgetSession(version.vbc2,version.id,'').encodedState()
+appCommit(project.id, version, saved)
+const initial = await readOnly(() => service.liveBinding(project.id, '101'))
+assert(initial.live); assert.equal(initial.formId, '101')
+const second = await readOnly(() => service.liveBinding(project.id, '102'))
+assert.equal(second.formId, '102'); assert.equal(second.token, initial.token)
+assert(initial.seq && second.seq && initial.seq !== second.seq)
+assert(initial.widgetActionId && second.widgetActionId && initial.widgetActionId !== second.widgetActionId)
 assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)),saved)
 assert.equal(store.listVersions(project.id).length,1)
 assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
-assert.equal((await readOnly(() => service.liveBinding(project.id,'102'))).token, updated.token)
-const second = await compatTap('102', {handler:'change',token:updated.token,value:-1})
-assert.equal(second.token,updated.token)
-assert.equal(second.status, updated.status)
-assert.equal((await tap(updated.token,1)).status, updated.status)
-assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)),saved)
 {
-  const status = 'Open app to interact; widget actions unavailable'
   const sent = []
-  let now = 10000, charged = '', sideEffects = 0, serializations = 0
+  let now = 10000, charged = '', serializations = 0
+  const formRegistry = {dimensionFor: id => formBindings.dimensionFor(id),
+    initForm() { if (charged === 'setup') now += 2000 },
+    projectFor(id) {
+      if (charged === 'registry') now += 2000
+      return formBindings.projectFor(id)
+    }}
   const overrides = {
-    __strictFormRender: true,
     '@kit.BasicServicesKit': {systemDateTime: {TimeType: {STARTUP: 0}, getUptime: () => now}},
-    '@kit.FormKit': {FormExtensionAbility: class {}, formProvider: {async updateForm(id, binding) { sent.push({id, binding}) }},
-      formBindingData: {createFormBindingData(binding) {
-        if (binding === '{}') return {}
-        serializations++
-        if (charged === 'serialization') now += 2000
-        if (charged === 'publication') queueMicrotask(() => { now += 2000 })
-        return binding
-      }}},
-    '../vera/ProjectStore': {store: {init() { sideEffects++ }}},
-    '../vera/FormUpdater': {refreshProjectCards() { sideEffects++ }},
-    '../vera/FormBindings': {formBindings: {initForm() { if (charged === 'setup') now += 2000 },
-      projectFor(id) {
-        if (charged === 'registry') now += 2000
-        return ['101', '102'].includes(id) ? project.id : ''
-      }}},
-    '../vera/FormBindingReceiver': {FormBindingReceiver: class {start() { sideEffects++; return Promise.resolve() }}},
-    '../runtime/trace/StageTrace': {StateLifecycleDiag: {emit() {}}},
-    './FormBindings': {formBindings: {projectFor() { assert.fail('strict refusal must not reread the registry') }}},
-    './ProjectStore': {store: {getProject() { assert.fail('strict refusal must not rebuild a frame') }}}
+    '@kit.AbilityKit': {application: {createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})},
+      contextConstant: {AreaMode: {EL1: 0}}},
+    '@kit.FormKit': {FormExtensionAbility: class {}, formProvider: {
+      async getPublishedRunningFormInfoById() { return {formName: 'live'} },
+      async updateForm(id, binding) { sent.push({id, binding}) }
+    }, formBindingData: {createFormBindingData(binding) {
+      if (binding === '{}') return {}
+      serializations++
+      if (charged === 'serialization') now += 2000
+      if (charged === 'publication') queueMicrotask(() => { now += 2000 })
+      return binding
+    }}},
+    '../vera/ProjectStore': {store: {init() {}}},
+    './ProjectStore': load('ProjectStore'),
+    '../vera/FormUpdater': {},
+    '../vera/FormBindings': {formBindings: formRegistry},
+    './FormBindings': {formBindings: formRegistry},
+    '../vera/FormBindingReceiver': {FormBindingReceiver: class {async start() {}}}
   }
   const modules = new Map(), strict = load('LiveFormService', overrides, modules)
   const Ability = load('../formability/VeraFormAbility', overrides, modules).default
   const ability = new Ability(); ability.context = context
-  const current = {...updated, seq: 'current-delivery', status: ''}
-  for (const message of [JSON.stringify({token: current.token, seq: current.seq}),
-    JSON.stringify({token: 'stale-token', seq: 'stale-delivery'}), '{']) {
-    const result = await readOnly(() => strict.liveFormTap('101', message))
-    assert(result.publish)
-    assert.deepEqual(result.binding, {status})
-    await readOnly(() => ability.onFormEvent('101', message))
-    assert.deepEqual(sent.splice(0), [{id: '101', binding: {status}}], 'refusal updates only the tapped card')
-    const merged = {...current, ...result.binding}
-    assert.deepEqual(merged, {...current, status}, 'only the displayed status changes')
-    assert.equal(merged.token + merged.seq, current.token + current.seq, 'the Motion frame key is unchanged under merge')
-  }
+  assert.equal(ability.onFormEvent, undefined, 'legacy messages cannot reach the form extension')
+  assert.equal(strict.liveFormTap, undefined)
+  assert.equal(strict.liveFormRefresh, undefined)
+  await readOnly(() => ability.onUpdateForm('101'))
+  assert.deepEqual(sent.splice(0).map(({id, binding}) => [id, binding.live, binding.token]), [['101', true, initial.token]])
   for (charged of ['setup', 'registry', 'serialization', 'publication']) {
-    await readOnly(() => ability.onFormEvent('101', '{}'))
-    assert.deepEqual(sent, [], `refusal is not published after ${charged} exhausts the budget`)
+    await readOnly(() => ability.onUpdateForm('101'))
+    assert.deepEqual(sent, [], `refresh is not published after ${charged} exhausts the budget`)
   }
   charged = ''
-  await readOnly(() => ability.onFormEvent('999', '{}'))
-  assert.deepEqual(sent, [], 'an unbound card receives no refusal update')
-  assert.equal((await readOnly(() => strict.liveFormTap('101', '{}', now + 1))).publish, false, 'a backward clock suppresses refusal')
+  assert.equal((await readOnly(() => strict.strictFormRefresh('101', now + 1))).publish, false, 'a backward clock suppresses refresh')
   const limited = {...overrides, '../runtime/WidgetFrameBuilder': {...load('../runtime/WidgetFrameBuilder'), LIVE_MAX_JSON: 1}}
-  const limitedModules = new Map(), limitedService = load('LiveFormService', limited, limitedModules)
-  const LimitedAbility = load('../formability/VeraFormAbility', limited, limitedModules).default
+  const LimitedAbility = load('../formability/VeraFormAbility', limited, new Map()).default
   const limitedAbility = new LimitedAbility(); limitedAbility.context = context
   const beforeLimit = serializations
-  assert.equal((await readOnly(() => limitedService.liveFormTap('101', '{}'))).publish, false)
-  await readOnly(() => limitedAbility.onFormEvent('101', '{}'))
-  assert.equal(serializations, beforeLimit, 'an over-limit patch is not bound')
+  await readOnly(() => limitedAbility.onUpdateForm('101'))
+  assert.equal(serializations, beforeLimit, 'an over-limit frame is not bound')
   assert.deepEqual(sent, [])
-  assert.equal(sideEffects, 0, 'strict refusal does not initialize the store, start a receiver or refresh siblings')
 }
 // Additive refinement publishes saved state before the new version is discoverable.
 const nextSource = source + '\nfunction widgetHelper(): number { return 1; }'
@@ -2766,7 +2796,7 @@ const nextVersion = await publishing
 assert.equal(await store.loadState(project.id,nextVersion.id,veraStateStamp(nextCode)),carried)
 assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)),carried)
 bind('101','missing-project')
-assert.equal(service.liveFrame(formBindings.projectFor('101')).title,'App removed')
+assert.equal((await readOnly(() => service.liveBinding(formBindings.projectFor('101'), '101'))).title, 'App removed')
 bind('101',project.id)
 assert.equal(service.liveBinding(project.id,'101').formId,'101')
 assert.equal(formBindings.dimensionFor('102'), 2, 'a card that never said its size is 2x2')
@@ -2787,10 +2817,10 @@ const withFields = (count, day) => { const s = JSON.parse(new WidgetSession(dail
   return JSON.stringify(s) }
 const countOf = async () => JSON.parse(await store.loadState(daily.id,dailyVersion.id,dailyStamp))[2].find(f => f[0] === 'count')[1][1]
 appCommit(daily.id,dailyVersion,withFields(5, 1))
-const first = await readOnly(() => service.liveFormRefresh('201'))
+const first = await readOnly(() => service.strictFormRefresh('201'))
 assert.equal(first.publish, true); assert.equal(await countOf(), 5, 'Form cannot reset yesterday\'s state'); assert.equal(first.binding.formId, '201')
 appCommit(daily.id,dailyVersion,withFields(3, null), 2)
-const later = await readOnly(() => service.liveFormRefresh('202'))
+const later = await readOnly(() => service.strictFormRefresh('202'))
 assert(later.publish && later.binding.live)
 assert.notDeepEqual(later.binding.nodes, first.binding.nodes, 'the redraw reflects the new app commit')
 assert.equal(await countOf(), 3, 'the redraw does not change committed state')
@@ -2800,33 +2830,34 @@ const liveVersion = await store.createVersion(live.id,liveSource,loadVera('VeraC
 bind('301',live.id)
 const liveSeed = new WidgetSession(liveVersion.vbc2,'x','').encodedState()
 appCommit(live.id,liveVersion,liveSeed)
-const redraw = await readOnly(() => service.liveFormRefresh('301'))
+const redraw = await readOnly(() => service.strictFormRefresh('301'))
 assert(redraw.publish && redraw.binding.live)
 assert.equal(await store.loadState(live.id,liveVersion.id,veraStateStamp(liveVersion.vbc2)),liveSeed)
 appCommit(live.id,liveVersion,liveSeed, 2)
-const shown = await readOnly(() => service.liveBinding(live.id))
+const shown = await readOnly(() => service.liveBinding(live.id, '301'))
 const button = JSON.stringify(shown.nodes).includes('"refresh"')
 assert(button, 'the widget has its Refresh button')
-const tapped = await compatTap('301', {handler: 'refresh', token: shown.token, seq:'refresh-seq', value: 0})
-assert.equal(tapped.status, updated.status)
-assert.deepEqual(tapped.nodes, shown.nodes)
-assert.equal(tapped.seq, 'refresh-seq'); assert.equal(shown.seq, '')
+assert.deepEqual(shown.nodes, redraw.binding.nodes)
+assert(shown.seq && shown.seq !== redraw.binding.seq)
+assert.equal(shown.sourceVersion.revision, 2)
 assert.equal(await store.loadState(live.id,liveVersion.id,veraStateStamp(liveVersion.vbc2)),liveSeed)
 {
   const fresh = new WidgetSession(liveVersion.vbc2,'x','').encodedState()
   appCommit(live.id,liveVersion,fresh, 3)
-  const shown = await readOnly(() => service.liveFrame(live.id))
+  const shown = await readOnly(() => service.liveBinding(live.id, '301'))
   const appState = JSON.parse(fresh); for (const f of appState[2]) if (f[0] === 'lastCall') f[1][1] = 42
   appCommit(live.id,liveVersion,JSON.stringify(appState), 4)
-  const refused = await compatTap('301', {handler: 'refresh', token: shown.token, value: 0})
+  const refreshed = await readOnly(() => service.strictFormRefresh('301'))
   const after = JSON.parse(await store.loadState(live.id,liveVersion.id,veraStateStamp(liveVersion.vbc2)))[2]
-  assert.equal(refused.status, updated.status)
+  assert(refreshed.publish && refreshed.binding.live)
+  assert.equal(shown.sourceVersion.revision, 3)
+  assert.equal(refreshed.binding.sourceVersion.revision, 4)
   assert.equal(after.find(f => f[0] === 'lastCall')[1][1], 42, 'the app commit after the shown frame is kept')
   assert.equal(after.find(f => f[0] === 'value')[1][1], JSON.parse(fresh)[2].find(f => f[0] === 'value')[1][1])
 }
 {
   bind('302', live.id)
-  const [a, b] = await readOnly(() => Promise.all([service.liveFormRefresh('301'), service.liveFormRefresh('302')]))
+  const [a, b] = await readOnly(() => Promise.all([service.strictFormRefresh('301'), service.strictFormRefresh('302')]))
   assert(a.publish && b.publish)
   assert.equal(a.binding.token, b.binding.token)
   assert.deepEqual(a.binding.nodes, b.binding.nodes)
@@ -2844,5 +2875,5 @@ await assert.rejects(formBindings.offer(project.id), /Invalid Main form offer/)
 assert.throws(() => mainOffers.takeOffer(), /Only the Form/)
 await bindingChecks()
 await updaterChecks(version, saved)
-console.log('PASS live forms: async registry reads, independent tokens, fail-closed validation, in-memory pruning, Form writer persistence, authenticated request/acknowledgement, bounded registration retries, receipt deadlines, coalesced duplicates, lifecycle invalidation, applied refresh classification, publication/onAddForm ownership, committed read-only rendering and refused interaction')
+console.log('PASS live forms: async registry reads, independent tokens, fail-closed validation, in-memory pruning, Form writer persistence, authenticated request/acknowledgement, bounded registration retries, receipt deadlines, coalesced duplicates, lifecycle invalidation, applied refresh classification, publication/onAddForm ownership, committed read-only rendering and no legacy Form interaction route')
 })().catch(e => { console.error(e); process.exit(1) })

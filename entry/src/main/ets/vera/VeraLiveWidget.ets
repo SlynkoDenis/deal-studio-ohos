@@ -7,6 +7,7 @@ import { pointerValue } from './VeraGfx'
 import type { ProjectRuntimeFlags } from './ProjectStore'
 import { CardNode, LiveFrame, compactFrame, CARD_DIMENSIONS, TOUCH_ACTION } from '../widget/CardModel'
 import { LIVE_MAX_STEPS, LIVE_MAX_JSON, projectWidgetFrame } from '../runtime/WidgetFrameBuilder'
+import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 export { SETTLE_STEP_MS, SETTLE_MAX_STEPS, SETTLE_CALM_STEPS, SETTLE_CLOCK_CALM_STEPS,
   SETTLE_CLOCK_EARLY_STEPS, SETTLE_REASK_STEPS, SETTLE_MAX_WORK, SETTLE_MIN_TICK_MS } from '../runtime/WidgetSettle'
 export { CardNode, LiveFrame, compactFrame, compactNode, normalizeNodes, CardSize, cardSize, CARD_DIMENSIONS, TOUCH_ACTION } from '../widget/CardModel'
@@ -112,7 +113,7 @@ export class WidgetSession {
       { hasWidget: this.hasWidget, hasSize: this.hasSize, state: this.state,
         execute: (entry: string, args: RuntimeValue[]): RuntimeValue => this.executeRead(entry, args),
         encodedState: (): string => this.encodedState() },
-      { checkSize: (frame: LiveFrame): void => {
+      { digestOf: stateDigestOf, checkSize: (frame: LiveFrame): void => {
         if (JSON.stringify(compactFrame(frame)).length > LIVE_MAX_JSON) { throw new Error('widget binding exceeds size budget') }
       } })
   }

@@ -96,7 +96,7 @@ function fixture(options = {}) {
        configureCardRefreshCommittedReader(reader) { committedReader = reader; initialization.push('reader'); },
        configureCardRefreshAppBarrier(reader) { options.barrier = reader; initialization.push('barrier'); },
        removeWidgetState() {},
-       async sweepWidgetSnapshots() {},
+       async sweepWidgetSnapshots() { initialization.push('sweep'); },
        async refreshForms() { initialization.push('reconcile'); options.onReconcile?.(options.barrier); },
       resolveAppRefreshTarget(id, current) { return options.resolveAppRefreshTarget?.(id, current); },
       BACKGROUND_FLUSH_MS: 3000,
@@ -393,12 +393,16 @@ async function test(name, run) {
 (async () => {
   await test('APP refresh tracks the foreground project and waits for runner attachment', async () => {
     const requests = [], reconciliations = [], barriers = [];
-    const f = await ready({ onAppRefresh: request => requests.push(request),
+    const f = fixture({ onAppRefresh: request => requests.push(request),
       onReconcile(barrier) { reconciliations.push(requests.length); barrier(project.id); },
       onAppBarrier(id) { barriers.push(id); },
       async resolveAppRefreshTarget(id, current) { return current() ? { id, current } : null; } });
     f.ability.onCreate({}, callLaunch);
-    const { session, stack } = f.stage;
+    const stage = f.createStage();
+    stage.loaded({});
+    const { session, stack } = stage;
+    session.attach(stack);
+    await f.idle();
     f.ability.onForeground();
     assert.equal(requests.length, 0);
 
@@ -431,8 +435,8 @@ async function test(name, run) {
     f.ability.onForeground();
     assert.deepEqual(requests.map(request => request.id), [project.id, 'project-2', 'project-2']);
     assert.equal(requests[2].current(), true);
-    assert.deepEqual(reconciliations, [0, 0, 3]);
-    assert.deepEqual(barriers, [project.id, project.id, project.id]);
+    assert.deepEqual(reconciliations, [0, 3]);
+    assert.deepEqual(barriers, [project.id, project.id]);
     runner.hideDestination();
     stack.paths.pop();
     const reopened = runnerPath('project-2');
@@ -459,7 +463,9 @@ async function test(name, run) {
     f.ability.onBackground();
     await pause();
     assert.deepEqual(events, []);
+    assert(!f.initialization.includes('sweep') && !f.initialization.includes('reconcile'));
     f.ability.onForeground();
+    assert.deepEqual(f.initialization.slice(-2), ['sweep', 'reconcile']);
     f.ability.onBackground();
     await pause();
     assert.deepEqual(events, ['checkpoint', 3000]);
@@ -535,14 +541,14 @@ async function test(name, run) {
     f.ability.onCreate(callWant, callLaunch);
     f.ability.onNewWant(callWant, callLaunch);
     assert.deepEqual(f.initialization, ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'callee',
-      'removeListener', 'liveListener', 'reconcile']);
+      'removeListener', 'liveListener']);
     assert.equal(f.readCommitted('project/version'), 'project/version');
     assert.equal(f.ability.vmSafetyLaunchMode, 'normal');
     assert.equal(f.ability.pendingRoute, null);
     guards.forEach((name, index) => { f.ability[name] = saved[index]; });
     f.ability.onNewWant({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
     assert.equal(f.ability.pendingRoute.kind, 'proof');
-    assert.deepEqual(f.initialization.slice(10), ['catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
+    assert.deepEqual(f.initialization.slice(9), ['sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
       'selector', 'settings', 'modelCheck']);
     const stage = f.createStage();
     stage.loaded({});
@@ -560,7 +566,7 @@ async function test(name, run) {
     replacement.loaded({});
     replacement.session.attach(replacement.stack);
     await f.idle();
-    for (const name of ['host', 'callee', 'catalog', 'modelConfig', 'model', 'powerProbe', 'selector', 'modelCheck']) {
+    for (const name of ['host', 'callee', 'sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'selector', 'modelCheck']) {
       assert.equal(f.initialization.filter(event => event === name).length, 1, name + ' must initialize once');
     }
     assert.equal(f.initialization.filter(event => event === 'calendar').length, 2);

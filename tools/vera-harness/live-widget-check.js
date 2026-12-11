@@ -12,6 +12,8 @@ const session = new WidgetSession(code, 'v1', '')
 const frame = s => s.frame('p1', 'Widget counter', '🔢')
 const texts = nodes => nodes.flatMap(n => [n.text, ...texts(n.children)])
 let first = frame(session)
+assert.equal(first.token, 'v1:' + veraStateStamp(code) + ':sha256:' +
+  require('node:crypto').createHash('sha256').update(session.encodedState(), 'utf8').digest('hex'))
 assert(texts(first.nodes).includes('0'))
 session.tap(first, first.token, 'change', 1)
 assert(texts(frame(session).nodes).includes('1'))
@@ -81,7 +83,7 @@ assert.equal([...card.matchAll(/onPoint: \(handler: string, x: number, y: number
   const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
   const widget = loadVera('../widget/WidgetAction')
   const { parseWidgetAction } = loadVera('../runtime/WidgetActionPort')
-  assert.equal(widget.WIDGET_ACTION_DELIVERY_ENABLED, false)
+  assert.equal(widget.WIDGET_ACTION_DELIVERY_ENABLED, true)
   const method = card.slice(card.indexOf('  private post('), card.indexOf('  private openApp('))
   const compiled = ts.transpileModule('class CardProbe {\n' + method + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020 }
@@ -96,7 +98,7 @@ assert.equal([...card.matchAll(/onPoint: \(handler: string, x: number, y: number
     const probe = Object.assign(new CardProbe(), metadata)
     probe.post('change', { value: 1 })
     if (!enabled) {
-      assert.deepEqual(posts, [{ action: 'message', params: { token: 'token', seq: 'seq', handler: 'change', value: 1 } }])
+      assert.deepEqual(posts, [], 'disabled delivery must not post a legacy message')
     } else {
       assert.deepEqual(posts[0], { action: 'call', abilityName: 'EntryAbility', moduleName: 'entry',
         params: { method: widget.WIDGET_ACTION_METHOD, widgetActionId: 'action-id', appId: 'p1/v1', versionId: 'v1',

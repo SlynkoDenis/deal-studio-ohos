@@ -281,35 +281,3 @@ function writeAuxiliaryFile(path: string, text: string): void {
     throw error as Error
   } finally { try { fs.unlinkSync(temp) } catch (_error) {} }
 }
-
-/**
- * When each project's widgetRefresh last ran, in Unix ms. The system updates every card on its own schedule; a project shown
- * on two cards is still brought up to date once per period, not once per card.
- */
-export class RefreshLedger {
-  private path: string = ''
-
-  init(filesDir: string): void { this.path = formRegistryRoot(filesDir) + '/widget-refresh.json' }
-
-  private read(): Record<string, number> {
-    if (this.path.length === 0) { throw new Error('Widget refresh ledger is not initialised') }
-    try { return JSON.parse(fs.readTextSync(this.path)) as Record<string, number> }
-    catch (_error) {
-      let empty: Record<string, number> = {}
-      return empty
-    }
-  }
-
-  lastRun(projectId: string): number {
-    let at: number = this.read()[projectId]
-    return typeof at === 'number' ? at : 0
-  }
-
-  markRun(projectId: string, at: number): void {
-    let entries: Record<string, number> = this.read()
-    entries[projectId] = at
-    writeAuxiliaryFile(this.path, JSON.stringify(entries))
-  }
-}
-
-export const refreshLedger: RefreshLedger = new RefreshLedger()

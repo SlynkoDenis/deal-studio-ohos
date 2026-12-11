@@ -15,7 +15,7 @@ const timers = new Map()
 const hosts = []
 const callbackErrors = []
 const committedStates = new Map()
-const background = { requests: [], cancellations: [], request: null }
+const background = { requests: [], cancellations: [], request: null, unavailable: false }
 const worker = require('./state-io-check').createWorkerFixture('/host-fixture/vera', event => {
   if (event.op === 'stat' && event.path.endsWith('.state.json')) records.push({ type: 'load-attempt', file: event.path })
   if (event.op === 'read' && event.path.endsWith('.state.json')) records.push({ type: 'load', file: event.path })
@@ -96,11 +96,14 @@ function load(file) {
     if (name === '@kit.CoreFileKit') return { fileIo: file === path.join(root, 'vera/ProjectStore.ets') ? projectFilesystem : filesystem }
     if (name === '@ohos.fileio') return { default: worker.legacyFilesystem }
     if (name === '@kit.BackgroundTasksKit') return { backgroundTaskManager: {
-      requestSuspendDelay(reason, expire) {
-        const request = { reason, expire }
-        background.requests.push(request)
-        return background.request ? background.request(request) :
-          { requestId: background.requests.length, actualDelayTime: 30000 }
+      get requestSuspendDelay() {
+        if (background.unavailable) return undefined
+        return (reason, expire) => {
+          const request = { reason, expire }
+          background.requests.push(request)
+          return background.request ? background.request(request) :
+            { requestId: background.requests.length, actualDelayTime: 30000 }
+        }
       },
       cancelSuspendDelay: id => background.cancellations.push(id)
     } }
@@ -120,7 +123,9 @@ function load(file) {
       const hash = crypto.createHash('sha256')
       return { updateSync({ data }) { hash.update(data) }, digestSync() { return { data: hash.digest() } } }
     } } }
-    if (name === '@kit.PerformanceAnalysisKit') return { hilog: forbidden('hilog') }
+    if (name === '@kit.PerformanceAnalysisKit') return { hilog: file === path.join(root, 'runtime/WidgetBackground.ets')
+      ? { warn(_domain, _tag, _format, ...args) { records.push({ type: 'background-warning', args }) } }
+      : forbidden('hilog') }
     if (name.startsWith('@kit.') || name === 'libllama.so') return forbidden(name)
     if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name + '.ets'))
     throw Error('Unsupported dependency: ' + name + ' from ' + file)
@@ -2005,9 +2010,14 @@ test('frames and effects are detached plain DTOs and delivered frames never muta
   }
   const parse = file => ts.createSourceFile(file.replace(/\.ets$/, '.ts'),
     fs.readFileSync(path.join(root, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const ast = parse('runtime/InProcessHost.ets')
-  const hostClass = ast.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'InProcessHost')
-  assert(hostClass)
+  const classIn = name => {
+    const ast = parse(`runtime/${name}.ets`)
+    const declaration = ast.statements.find(node => ts.isClassDeclaration(node) && node.name.text === name)
+    assert(declaration)
+    return declaration
+  }
+  const hostClass = classIn('InProcessHost')
+  const publicationClass = classIn('HostPublication')
   const helperNames = new Set(['makeRevisionedFrame', 'makeRevisionedEffect', 'makeStateSnapshot', 'sameHostPublication'])
   const helperCalls = new Map([...helperNames].map(name => [name, 0]))
   const visit = node => {
@@ -2017,13 +2027,14 @@ test('frames and effects are detached plain DTOs and delivered frames never muta
     ts.forEachChild(node, visit)
   }
   visit(hostClass)
+  visit(publicationClass)
   for (const [name, calls] of helperCalls) assert.equal(calls, 1, name + ' must guard its activated publication path')
-  const member = name => hostClass.members.find(node => node.name?.getText(ast) === name).getText(ast)
-  assert.match(member('ownsDelivery'), /sameHostPublication\(owner\.fence, this\.publicationFence\(record\)\)/)
-  assert.match(member('deliver'), /this\.ownsDelivery\(record, owner\)/)
-  assert.match(member('deliverFrame'), /makeRevisionedFrame\([\s\S]*version\)/)
-  assert.match(member('deliverEffects'), /makeRevisionedEffect\([\s\S]*version\)/)
-  assert.match(member('createActor'), /makeStateSnapshot\(record\.appId, encoded, this\.hostVersion\(record, version\)\)/)
+  const member = (owner, name) => owner.members.find(node => node.name?.getText() === name).getText()
+  assert.match(member(publicationClass, 'ownsDelivery'), /sameHostPublication\(owner\.fence, this\.publicationFence\(record\)\)/)
+  assert.match(member(publicationClass, 'deliver'), /this\.ownsDelivery\(record, owner\)/)
+  assert.match(member(publicationClass, 'deliverFrame'), /makeRevisionedFrame\([\s\S]*version\)/)
+  assert.match(member(hostClass, 'deliverEffects'), /makeRevisionedEffect\([\s\S]*version\)/)
+  assert.match(member(hostClass, 'createActor'), /makeStateSnapshot\(record\.appId, encoded, this\.publication\.hostVersion\(record, version\)\)/)
   const messages = parse('runtime/shared/Messages.ets')
   const subscriber = messages.statements.find(node => ts.isInterfaceDeclaration(node) && node.name.text === 'AppSubscriber')
   assert(subscriber)
@@ -4493,9 +4504,16 @@ test('APP refresh collapses requests, counts UI activation and runs only the cur
   assert.equal(count('save'), 1)
   assert.equal(h.leases.size, 0)
   assert.equal(widgetBackground.busy(), false)
+  a = await acquire(h, p, program, persistent())
+  assert.equal((await snapshot(h, a)).refreshes, 3)
+  assert.equal(h.committedState(a.appId).version.revision, committed.version.revision)
+  await finish(h.release(a))
+  a = await acquire(h, p, program, persistent())
+  assert.equal((await snapshot(h, a)).refreshes, 4)
+  await finish(h.release(a))
 })
 
-test('APP refresh waits through widget action and queued checkpoint, then resolves the latest target once', async () => {
+test('APP refresh waits through widget action and overlapping checkpoint, then resolves the latest target once', async () => {
   const { WIDGET_ACTION_MAX_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
   const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
   const h = host(), a = await acquire(h, probe(), programs.basic, persistent())
@@ -4524,19 +4542,21 @@ test('APP refresh waits through widget action and queued checkpoint, then resolv
     })
     h.postAppRefresh('other', async () => { queuedResolutions++; return null }, () => true)
     request()
+    await microtasks()
+    assert.equal(checkpointRunning, true)
+    assert.deepEqual(background.requests.map(r => r.reason), ['VERA widget action', 'VERA state checkpoint'])
     advance(WIDGET_ACTION_MAX_MS + 1)
     await microtasks()
     assert.equal(widgetBackground.busy(), true)
-    assert.equal(checkpointRunning, false)
     assert.equal(resolutions, 1)
     assert.equal(queuedResolutions, 0)
     assert.equal(settled.done, false)
     assert.equal(idle.done, false)
-    assert.equal(background.requests.length, 1)
+    assert.deepEqual(background.cancellations, [1])
     assert.equal(count('task-submit'), 0)
     assert.equal(count('log-warn'), 0)
     response.resolve()
-    await until(() => checkpointRunning)
+    await until(() => f.released() === 1)
     request()
     await microtasks()
     assert.equal(resolutions, 1)
@@ -5110,7 +5130,7 @@ test('background resource denial rejects cold widgets before actor, storage, gen
   const { actors, factory } = delayedActors(), h = host(factory)
   const before = [...disk.keys()].map(file => [file, disk.get(file)])
   records.length = 0
-  background.request = () => { throw Error('resource denied') }
+  background.request = () => { throw Object.assign(Error('Request outside background window'), { code: 9900002 }) }
   assert.deepEqual(await finish(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies)),
     { status: 'REJECTED', reason: 'RESOURCE_DENIED' })
   assert.equal(actors.length, 0)
@@ -5118,11 +5138,208 @@ test('background resource denial rejects cold widgets before actor, storage, gen
   assert.equal(count('task-submit') + ioCount(), 0)
   assert.deepEqual([...disk.keys()].map(file => [file, disk.get(file)]), before)
   assert.equal(f.events.length, 0)
+  assert.deepEqual(records.filter(event => event.type === 'background-warning').map(event => event.args),
+    [['VERA widget action', 'request', 9900002, 'Request outside background window']])
   assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'RESOURCE_DENIED']])
   assert.equal(background.requests.length, 1)
   assert.equal(background.cancellations.length, 0)
   assert.equal(widgetBackground.busy(), false)
 })
+
+async function coldWidgetFixture() {
+  const seed = host(), a = await acquire(seed, probe(), programs.basic, persistent())
+  const f = widgetFixture(seed, a, [{ kind: 'fixed', handler: 'add', value: 2 }])
+  await finish(seed.dispose())
+  records.length = 0
+  return f
+}
+
+const backgroundWindowReason = 'Request is not allow after the preset time of entering background.'
+const transientFailure = 'Transient task verification failed. '
+const windowRefusal = (message = backgroundWindowReason, code = 9900002) => Object.assign(Error(message), { code })
+
+for (const [label, error] of [
+  ['typed reason', windowRefusal()],
+  ['native message-only', Error('BussinessError 9900002: ' + transientFailure + backgroundWindowReason)],
+  ['native string code', windowRefusal('BussinessError 9900002: ' + transientFailure + backgroundWindowReason, '9900002')],
+  ['native corrected spelling', Error('BusinessError 9900002: ' + transientFailure + backgroundWindowReason)],
+  ['typed generic wrapper', windowRefusal(transientFailure + backgroundWindowReason)]
+]) {
+  test('cold opted-in Call succeeds after background window refusal: ' + label, async () => {
+    const f = await coldWidgetFixture()
+    const { actors, factory } = delayedActors(), saved = [], h = host(factory, (...args) => saved.push(args))
+    const other = host(), response = deferred(), respond = f.dependencies.respond
+    f.dependencies.respond = async (...args) => {
+      const result = await respond(...args)
+      await response.promise
+      return result
+    }
+    records.length = 0
+    background.request = () => { throw error }
+    try {
+      accepted(await finish(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies, 'CALL_BEST_EFFORT')))
+      await until(() => f.events.some(event => event[0] === 'respond'))
+      assert.equal(actors.length, 1)
+      assert.equal(actors[0].calls.filter(call => call === 'runWidgetAction').length, 1)
+      assert.equal(actors[0].calls.includes('runWidgetRefresh'), false)
+      const committed = h.committedState(f.action.appId)
+      assert.equal(committed.version.revision, f.action.sourceVersion.revision + 1)
+      assert.equal(stateOf(committed.encoded).n, 3)
+      assert.equal(unpack(JSON.parse(disk.get(stateFile())).value).n, 3)
+      assert.equal(count('save'), 1)
+      assert.deepEqual(saved, [['project', 'action']])
+      assert.deepEqual(f.events, [['hold', '123'], ['respond', '123', 'committed']])
+      assert.equal(widgetBackground.busy(), true)
+      assert.deepEqual(await other.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies, 'CALL_BEST_EFFORT'),
+        { status: 'REJECTED', reason: 'BUSY' })
+      assert.equal(other.registry.size, 0)
+      assert.equal(background.requests.length, 1)
+      assert.deepEqual(records.filter(event => event.type === 'background-warning').map(event => event.args), [
+        ['VERA widget action', 'request', Number.isSafeInteger(error.code) ? error.code : -1, error.message], ['VERA widget action', 10000]
+      ])
+      response.resolve()
+      await finish(h.whenIdle())
+      assert.deepEqual(f.events, [['hold', '123'], ['respond', '123', 'committed'], ['release']])
+      assert.deepEqual(f.diagnostics.map(({ outcome, reason, delivery }) => [outcome, reason, delivery]), [['executed', '', 'delivered']])
+      assert.equal(h.leases.size, 0)
+      assert.deepEqual(background.cancellations, [])
+      assert.equal(widgetBackground.busy(), false)
+      assert.equal([...timers.values()].some(timer => timer.delay === 10000), false)
+    } finally {
+      response.resolve()
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const uncertain of [false, true]) {
+  test('cold best-effort Call expiry during in-flight commit: ' + (uncertain ? 'lost worker reply' : 'confirmed durable success'), async () => {
+    const f = await coldWidgetFixture()
+    const { actors, factory } = delayedActors(), saved = [], h = host(factory, (...args) => saved.push(args))
+    const other = host(), revision = f.action.sourceVersion.revision
+    const diagnostics = () => f.diagnostics.map(({ outcome, reason }) => [outcome, reason])
+    const submissions = () => records.filter(event => event.type === 'task-submit').map(event => event.request.kind)
+    const actionTasks = ['load', 'publishGeneration', 'commit']
+    f.dependencies.respond = async (formId, response) => { f.events.push(['respond', formId, response]); return 'delivered' }
+    background.request = () => { throw windowRefusal() }
+    worker.taskpool.plans.push({}, {}, { hold: true, rejectAfter: uncertain })
+    let task
+    try {
+      accepted(await finish(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies, 'CALL_BEST_EFFORT')))
+      await until(() => {
+        task = worker.taskpool.executions.find(entry => !entry.finished && entry.args[2].kind === 'commit')
+        return task !== undefined
+      })
+      const before = disk.get(stateFile()), idle = watch(h.whenIdle())
+      assert.deepEqual(submissions(), actionTasks)
+      assert.equal(task.args[2].commit.pre.baseRevision, revision)
+      advance(9999)
+      await microtasks()
+      assert.deepEqual(diagnostics(), [])
+      advance(1)
+      await microtasks()
+      assert.deepEqual(diagnostics(), [['rejected', 'EXPIRED']])
+      assert.equal(idle.done, false)
+      assert.equal(task.finished, false)
+      assert.equal(disk.get(stateFile()), before)
+      assert.deepEqual(saved, [])
+      assert.deepEqual(f.events, [['hold', '123']])
+      assert.equal(widgetBackground.busy(), true)
+      assert.deepEqual(await other.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies, 'CALL_BEST_EFFORT'),
+        { status: 'REJECTED', reason: 'BUSY' })
+
+      worker.taskpool.finish(task)
+      await finish(idle)
+      assert.deepEqual(submissions(), actionTasks)
+      assert.equal(count('save'), uncertain ? 0 : 1)
+      assert.equal(actors[0].calls.filter(call => call === 'runWidgetAction').length, 1)
+      assert.equal(actors[0].calls.includes('runSettleTurn'), false)
+      assert.deepEqual(saved, uncertain ? [] : [['project', 'action']])
+      assert.deepEqual(diagnostics(), uncertain ? [['rejected', 'EXPIRED'], ['failed', 'COMMIT_UNCERTAIN']] : [['rejected', 'EXPIRED']])
+      const committed = h.committedState(f.action.appId)
+      if (uncertain) assert.equal(committed, null)
+      else {
+        assert.equal(committed.version.revision, revision + 1)
+        assert.equal(stateOf(committed.encoded).n, 3)
+      }
+      assert.deepEqual(f.events, [['hold', '123'], ['release']])
+      assert.equal(h.leases.size, 0)
+      assert.equal(widgetBackground.busy(), false)
+      assert.deepEqual(background.cancellations, [])
+      assert.equal([...timers.values()].some(timer => timer.delay === 10000), false)
+
+      const storage = store.createStateStorage()
+      try {
+        const readback = await finish(storage.load(f.action.appId, programs.basic.stamp))
+        assert.equal(readback.kind, 'READY')
+        assert.equal(readback.source, 'MAIN')
+        assert.equal(readback.header.revision, revision + 1)
+        assert.equal(readback.header.vmGeneration, task.args[2].commit.pre.vmGeneration)
+        assert.equal(readback.matchingStamp, true)
+        assert.deepEqual(stateOf(readback.encodedState), { n: 3, calls: 1, refreshes: 0, marks: [2], badView: false })
+      } finally { await finish(storage.close()) }
+      assert.deepEqual(submissions(), [...actionTasks, 'load'])
+      if (uncertain) {
+        assert.match((await rejects(h.dispose())).code, /^STATE_COMMIT_UNCERTAIN(?: at |$)/)
+        hosts.splice(hosts.indexOf(h), 1)
+        assert.deepEqual(submissions(), [...actionTasks, 'load'])
+      }
+    } finally {
+      if (task && !task.finished) worker.taskpool.finish(task)
+      await finish(h.whenIdle())
+    }
+  })
+}
+
+for (const [label, request, { cancellations = [], timerFailure = false, strict = false } = {}] of [
+  ['strict default', () => { throw windowRefusal() }, { strict: true }],
+  ['unrelated code', () => { throw windowRefusal(backgroundWindowReason, 9900001) }],
+  ['code alone', () => { throw windowRefusal('Transient task verification failed.') }],
+  ['reason without code', () => { throw Error(backgroundWindowReason) }],
+  ['conflicting native string code', () => {
+    throw windowRefusal('BussinessError 9900002: ' + transientFailure + backgroundWindowReason, '9900001')
+  }],
+  ['other refusal', () => { throw Error('resource denied') }],
+  ['partial reason', () => { throw windowRefusal(backgroundWindowReason.slice(0, -1)) }],
+  ['extra prefix', () => { throw windowRefusal('Other failure: ' + backgroundWindowReason) }],
+  ['extra suffix', () => { throw windowRefusal(backgroundWindowReason + ' Other failure.') }],
+  ['wrong native prefix', () => { throw Error('Other BussinessError 9900002: ' + transientFailure + backgroundWindowReason) }],
+  ['unavailable API', null],
+  ['invalid grant', () => ({ requestId: 1, actualDelayTime: 0 }), { cancellations: [1] }],
+  ['synchronous expiry', request => { request.expire(); return { requestId: 1, actualDelayTime: 30000 } }, { cancellations: [1] }],
+  ['expiry before refusal', request => { request.expire(); throw windowRefusal() }],
+  ['system timer failure', () => ({ requestId: 1, actualDelayTime: 30000 }), { cancellations: [1], timerFailure: true }],
+  ['best effort timer failure', () => { throw windowRefusal() }, { timerFailure: true }]
+]) {
+  test('cold widget background denial: ' + label, async () => {
+    const f = await coldWidgetFixture()
+    const { actors, factory } = delayedActors(), h = host(factory)
+    const files = () => [...disk.keys()].map(file => [file, disk.get(file)])
+    const before = files(), originalTimer = global.setTimeout
+    const protection = strict ? [] : ['CALL_BEST_EFFORT']
+    background.request = request
+    background.unavailable = request === null
+    let timerAttempts = 0
+    if (timerFailure) global.setTimeout = () => { timerAttempts++; throw Error('timer failed') }
+    try {
+      assert.deepEqual(await finish(h.acquireWidgetAction(programs.basic, persistent(), f.action, f.dependencies, ...protection)),
+        { status: 'REJECTED', reason: 'RESOURCE_DENIED' })
+      assert.equal(actors.length, 0)
+      assert.equal(h.registry.size + h.leases.size + h.nextIdentity + h.nextLease, 0)
+      assert.equal(count('task-submit') + ioCount(), 0)
+      assert.deepEqual(files(), before)
+      assert.deepEqual(f.events, [])
+      assert.deepEqual(f.diagnostics.map(({ outcome, reason }) => [outcome, reason]), [['rejected', 'RESOURCE_DENIED']])
+      assert.equal(background.requests.length, request === null ? 0 : 1)
+      assert.deepEqual(background.cancellations, cancellations)
+      assert.equal(timerAttempts, timerFailure ? 1 : 0)
+      assert.equal(widgetBackground.busy(), false)
+    } finally {
+      global.setTimeout = originalTimer
+      background.unavailable = false
+    }
+  })
+}
 
 for (const stage of ['load', 'publishGeneration']) {
   test('background expiry during cold ' + stage + ' fences initial turns until deferred storage settles', async () => {
@@ -5370,7 +5587,7 @@ for (const expired of [false, true]) {
 }
 
 for (const expired of [false, true]) {
-  test('background checkpoint coalesces behind ' + (expired ? 'expired pending response' : 'active widget chain') + ' and blocks actions through checkpoint completion', async () => {
+  test('background checkpoint coalesces alongside ' + (expired ? 'expired pending response' : 'active widget chain') + ' and blocks actions through checkpoint completion', async () => {
     const { actors, factory } = delayedActors()
     const h = host(factory), a = await acquire(h, probe(), programs.basic, persistent())
     const response = deferred(), checkpoint = deferred(), diagnostics = []
@@ -5390,9 +5607,8 @@ for (const expired of [false, true]) {
         assert.equal(grant.remainingMs(), grant.durationMs)
         advance(25)
         assert.equal(grant.remainingMs(), grant.durationMs - 25)
-        background.requests.at(-1).expire()
+        background.requests[1].expire()
         assert.equal(grant.remainingMs(), 0)
-        assert.equal(f.released(), 1)
         await h.checkpointBackground()
         await checkpoint.promise
       }, (...event) => diagnostics.push(event))
@@ -5400,8 +5616,10 @@ for (const expired of [false, true]) {
         () => diagnostics.push(['duplicate'])), pending)
       const done = watch(pending)
       await microtasks()
-      assert.equal(work, 0)
-      assert.equal(background.requests.length, 1)
+      assert.equal(work, 1)
+      assert.deepEqual(background.requests.map(request => request.reason), ['VERA widget action', 'VERA state checkpoint'])
+      assert.deepEqual(background.cancellations, expired ? [1, 2] : [2])
+      assert.equal(actors[0].calls.includes('checkpointBackground'), false)
       assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
       assert.equal(f.released(), 0)
       assert.equal(done.done, false)
@@ -5409,9 +5627,8 @@ for (const expired of [false, true]) {
       await microtasks()
       flush()
       await microtasks()
-      assert.equal(work, 1)
+      assert.equal(f.released(), 1)
       assert.equal(duplicateWork, 0)
-      assert.deepEqual(background.requests.map(request => request.reason), ['VERA widget action', 'VERA state checkpoint'])
       assert(actors[0].calls.includes('checkpointBackground'))
       assert.equal(done.done, false)
       assert.equal(h.postWidgetAction(a, f.action, f.dependencies).reason, 'BUSY')
@@ -5420,7 +5637,7 @@ for (const expired of [false, true]) {
       assert.equal(done.done, false)
       checkpoint.resolve()
       await finish(done)
-      assert.deepEqual(background.cancellations, [1, 2])
+      assert.deepEqual(background.cancellations, expired ? [1, 2] : [2, 1])
       assert.deepEqual(diagnostics, [
         ['BG_BEGIN', 'NONE', undefined], ['BG_GRANT', 'GRANTED', false],
         ['BG_EXPIRED', 'CALLBACK', true], ['BG_CANCEL', 'CANCELLED', true],
@@ -5624,6 +5841,7 @@ async function main() {
       background.requests.length = 0
       background.cancellations.length = 0
       background.request = null
+      background.unavailable = false
       hosts.length = 0
       try {
         await run()

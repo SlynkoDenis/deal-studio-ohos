@@ -38,8 +38,9 @@ function inputFor(text, state = encoded(7), overrides = {}) {
   const metadata = { vmGeneration: 3, revision: 9, stamp: veraStateStamp(vbc2), stateDigest: stateDigestOf(state) }
   return { program, encodedState: state, metadata }
 }
-function prepare(input, limits = {}) {
-  return builder.prepareWidgetFrame(input.program, input.encodedState, input.metadata, { ...(limits.budget ? {} : { now: () => 0 }), ...limits })
+function prepare(input, limits = {}, digestOf = stateDigestOf) {
+  return builder.prepareWidgetFrame(input.program, input.encodedState, input.metadata, digestOf,
+    { ...(limits.budget ? {} : { now: () => 0 }), ...limits })
 }
 function renderPrepared(prepared, dimension = 2, limits = {}) {
   return quiet(() => builder.buildWidgetFrame(prepared, dimension, { ...(limits.budget ? {} : { now: () => 0 }), ...limits }))
@@ -113,6 +114,18 @@ if (process.argv[2] === '--host-child') {
   })
 
   test('strict deterministic builder matches all 54 unmodified golden inputs', () => {
+    const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
+    const visited = new Set()
+    function checkImports(file) {
+      if (visited.has(file)) return
+      visited.add(file)
+      const { importedFiles } = ts.preProcessFile(fs.readFileSync(file, 'utf8'), true, true)
+      for (const { fileName } of importedFiles) {
+        assert(fileName.startsWith('./') || fileName.startsWith('../'), `${path.relative(sourceRoot, file)} imports ${fileName}`)
+        checkImports(path.resolve(path.dirname(file), fileName + '.ets'))
+      }
+    }
+    checkImports(path.join(sourceRoot, 'runtime/WidgetFrameBuilder.ets'))
     const count = quiet(() => golden.compare(input => {
       const request = { program: { appId: input.projectId + '/' + input.versionId, projectId: input.projectId,
         versionId: input.versionId, title: input.title, icon: input.icon, vbc2: input.vbc2 },
@@ -181,19 +194,18 @@ if (process.argv[2] === '--host-child') {
   })
 
   test('preparation hashes once and all dimensions and repeated builds reuse the verified pair', () => {
-    const digestModule = loadSource(path.join(sourceRoot, 'runtime/WidgetFrameDigest.ets'))
     const stamps = loadVera('VeraStateStamp'), stamp = stamps.veraStateStamp, tokenDigest = stamps.stateDigest
-    const original = digestModule.stateDigestOf, deserialize = interpreter.deserializeVbc2, parse = JSON.parse
+    const deserialize = interpreter.deserializeVbc2, parse = JSON.parse
     let hashes = 0, modules = 0, states = 0, stampCalls = 0, tokens = 0
+    const countedDigest = payload => { hashes++; return stateDigestOf(payload) }
     stamps.veraStateStamp = code => { stampCalls++; return stamp(code) }
     stamps.stateDigest = state => { tokens++; return tokenDigest(state) }
-    digestModule.stateDigestOf = payload => { hashes++; return original(payload) }
     interpreter.deserializeVbc2 = code => { modules++; return deserialize(code) }
     JSON.parse = (...args) => { if (args[0] === basic.encodedState) states++; return parse(...args) }
     try {
       for (const metadata of [basic.metadata, { ...basic.metadata, stateDigest: undefined }]) {
         const before = hashes, beforeModules = modules, beforeStates = states, beforeStamps = stampCalls, beforeTokens = tokens
-        const prepared = prepare({ ...basic, metadata })
+        const prepared = prepare({ ...basic, metadata }, {}, countedDigest)
         assert.equal(hashes, before + 1)
         assert.equal(prepared.encodedState, basic.encodedState)
         assert.equal(prepared.stateDigest, digest(basic.encodedState))
@@ -209,15 +221,15 @@ if (process.argv[2] === '--host-child') {
         assert.equal(tokens, beforeTokens, 'Format 2 token reuses the payload digest')
       }
       const before = hashes
-      assert.throws(() => prepare({ ...basic, metadata: { ...basic.metadata, stateDigest: digest('other') } }),
+      assert.throws(() => prepare({ ...basic, metadata: { ...basic.metadata, stateDigest: digest('other') } }, {}, countedDigest),
         error => error instanceof builder.WidgetFrameError && error.result === 'INVALID_STATE')
       assert.equal(hashes, before + 1, 'mismatched payload must still be checked')
       const legacyTokens = tokens
-      const legacy = prepare({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } })
+      const legacy = prepare({ ...basic, metadata: { ...basic.metadata, revision: 0, stateDigest: '' } }, {}, countedDigest)
       for (const dimension of [2, 3, 4]) assert.equal(renderPrepared(legacy, dimension).sourceVersion.stateDigest, '')
       assert.equal(hashes, before + 1, 'LEGACY must not hash its payload')
       assert.equal(tokens, legacyTokens + 1, 'LEGACY token keeps the short digest')
-    } finally { digestModule.stateDigestOf = original; interpreter.deserializeVbc2 = deserialize; JSON.parse = parse; stamps.veraStateStamp = stamp; stamps.stateDigest = tokenDigest }
+    } finally { interpreter.deserializeVbc2 = deserialize; JSON.parse = parse; stamps.veraStateStamp = stamp; stamps.stateDigest = tokenDigest }
   })
 
   test('prepared frame owns immutable payload and metadata and rejects forged or copied handles', () => {
@@ -270,23 +282,19 @@ if (process.argv[2] === '--host-child') {
   })
 
   test('preparation checks its own deadline including hashing before returning a reusable handle', () => {
-    const digestModule = loadSource(path.join(sourceRoot, 'runtime/WidgetFrameDigest.ets'))
-    const original = digestModule.stateDigestOf
     let now = 0
-    digestModule.stateDigestOf = payload => { now += 10; return original(payload) }
-    try {
-      assert.throws(() => prepare(basic, { now: () => now, deadlineMs: 5 }),
-        error => error instanceof builder.WidgetFrameError && error.result === 'OVERRUN')
-      now = 0
-      const budget = builder.createWidgetFrameBudget({ now: () => now, deadlineMs: 15 })
-      const prepared = prepare(basic, { budget })
-      assert(tracePure(() => renderPrepared(prepared, 2, { budget }), () => { now += 3 }).value.live)
-      assert.throws(() => tracePure(() => renderPrepared(prepared, 3, { budget }), () => { now += 3 }), error => error.result === 'OVERRUN')
-      assert(renderPrepared(prepared, 3).live, 'handles are independent of operation budgets')
-      for (const forged of [{ ...budget }, Object.create(budget), { deadlineMs: 15 }, null]) {
-        assert.throws(() => prepare(basic, { budget: forged }), error => error.result === 'OVERRUN')
-      }
-    } finally { digestModule.stateDigestOf = original }
+    const slowDigest = payload => { now += 10; return stateDigestOf(payload) }
+    assert.throws(() => prepare(basic, { now: () => now, deadlineMs: 5 }, slowDigest),
+      error => error instanceof builder.WidgetFrameError && error.result === 'OVERRUN')
+    now = 0
+    const budget = builder.createWidgetFrameBudget({ now: () => now, deadlineMs: 15 })
+    const prepared = prepare(basic, { budget }, slowDigest)
+    assert(tracePure(() => renderPrepared(prepared, 2, { budget }), () => { now += 3 }).value.live)
+    assert.throws(() => tracePure(() => renderPrepared(prepared, 3, { budget }), () => { now += 3 }), error => error.result === 'OVERRUN')
+    assert(renderPrepared(prepared, 3).live, 'handles are independent of operation budgets')
+    for (const forged of [{ ...budget }, Object.create(budget), { deadlineMs: 15 }, null]) {
+      assert.throws(() => prepare(basic, { budget: forged }), error => error.result === 'OVERRUN')
+    }
     for (const limits of [{ deadlineMs: 0 }, { deadlineMs: -1 }, { deadlineMs: Infinity },
       { now: () => NaN }, { now: () => -1 }, { now: () => { throw Error('clock failed') } },
       { now: (() => { let value = 10; return () => value-- })() }]) {

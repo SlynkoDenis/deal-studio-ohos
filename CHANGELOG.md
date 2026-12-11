@@ -1,60 +1,34 @@
 # Changelog
 
-## Widget Snapshot Pipeline: Stage 1C — Steps 0/1, Steps 2/3 accepted; dormant Step 4 implementation accepted
+## Widget Snapshot Pipeline: Stage 1C — implemented; action delivery and strict Form rendering enabled, acceptance pending
 
-### Scoped acceptance
+### Status
 
-- Step 2 CLOSED by user-scoped acceptance on 2026-12-07; Step 3 (3.1–3.3) CLOSED on 2026-12-03. This accepts the documented test gaps, not full empirical coverage or all Stage 1C requirements. Stage 1B handoff and P2/P3 prerequisites are administratively accepted.
-- Dormant Step 4.1–4.3 implementation accepted by explicit owner-scoped acceptance on 2026-12-08, including the bounded device observations and named gaps below. This is not full Step 4 closure, production readiness, caller authentication or successful background resource lifecycle verification. Continue only minimal blocker investigation and focused integration checks; defer user-facing activation to final stage acceptance, not the first connected-path check.
-- Strict rendering remains disabled (`STRICT_FORM_RENDER_ENABLED = false`); compatibility rendering stays active. Production activation requires a separate decision. Step 4 actions remain inactive; permissions/signing are unchanged.
+- Steps 2–3 and Step 4.1–4.3 were closed by owner-scoped acceptance (2026-12-03…08), accepting the documented test and device gaps. S1C-AC-01–05 stay open: this entry records the implementation, not final acceptance or device evidence.
+- `WIDGET_ACTION_DELIVERY_ENABLED` and `STRICT_FORM_RENDER_ENABLED` are now `true`: the card posts a Call, the Port feeds the host, and the Actor commit answers the source card. The legacy `message` route (`liveFormTap`, `onFormEvent`) remains only as a refusal.
 
-### Steps 0–2 — shared snapshot pipeline and strict Form adapter
+### Steps 0–3 — snapshot pipeline
 
-- Added canonical UTF-8 SHA-256 state identity, pure journaled widget/draw execution and strict projection: no initialization, ambient time or effects; aggregate 100000 steps, 100 ms builder deadline, 40 nodes, depth 4, text 256 and 8000 UTF-8 bytes including metadata/actions.
-- Added committed-state Task Pool reads and an EL1 `(appId, dimension)` snapshot cache: Main sole writer, Form read-only. Cache publication requires successful delivery, serializes per app and rejects stale revisions; atomic rename preserves the previous entry on failure. AppState ownership/recovery rules are unchanged.
-- Implemented shared strict rendering for synchronous add and system updates using a dedicated EL1 context. FORMAT2 cache reuse follows committed-state validation against revision/stamp/version, ignoring VM generation; LEGACY builds from committed state. Each delivery uses the current form ID and a fresh sequence.
-- The 2000 ms end-to-end Form policy includes setup/read/serialization and caps builder time at the remaining budget. Update overrun/card-limit failures preserve the previous frame; add overrun uses readable same-app/dimension cache or a bounded placeholder. Invalid state uses a placeholder; unavailable EL2 allows cache fallback. Strict Form performs no handlers, capabilities, recovery, lock acquisition or storage writes.
+- Canonical SHA-256 state identity, pure strict widget projection (no init, time or effects), EL1 `(appId, dimension)` snapshot cache with Main as sole writer after successful delivery.
+- Strict Form adapter within a 2000 ms budget: cache reuse after committed-state validation, previous-frame or placeholder fallback, no handlers or writes in Form. Main pushes committed state to all bound cards with shared builds and coalescing; Form alone persists bindings.
 
-### Step 3 — Main publication and binding ownership
+### Step 4 — action path
 
-- Integrated committed-state Main push, shared builds across bound cards, coalesced updates, delivery-gated cache publication and live-version reconciliation. Authoritative actor state and lifecycle/publication fences prevent stale queued work; scheduling does not depend on a UI subscriber.
-- Main asynchronously reads binding/dimension registries with independent change tokens; failures retain the last good view and block freshness-dependent operations. Form alone persists bind/rebind, unbind and dimension changes. Correlated request/ACK, bounded wake/retries, publisher-restricted subscriptions and lifecycle fencing replace optimistic Main writes; APPLIED follows persistence/readback and Main reload. Timeout is not rollback or cancellation.
+- The Callee Port (exact-schema parsing, authorization first, binding check) is wired to the host with per-action diagnostics. Caller rule: local IPC only; the app itself (uid and token) or the `foundation` broker (uid by process name) whose token holds `ohos.permission.REQUIRE_FORM`; everything else, including lookup failures, is rejected. Covered by harness mocks, not verified on firmware.
+- Actor phase in the host mailbox: headless acquisition, full re-validation right before a journaled turn, durable revision advance per action, effect admission before commit. A durable commit always answers the card, even if a later publication step or the effect fails; unreadable binding registries reject with `BINDING_UNAVAILABLE`. `WidgetSettle` commits only on rest (provisional 300 ms deadline).
+- One process-wide suspend-delay grant (≤10 s) shared with checkpoint, `BUSY` for excess actions. Best effort without OS protection applies only to an authorized Call refused with code `9900002` and the exact preset-time reason. Expiry is rechecked right before Task Pool commit submission; after submission there is no rollback.
 
-### Step 4.1 — inactive delivery and Port preparation
+### Steps 5–6
 
-- Added a gated Call payload and dormant `widgetEvent` Callee adapter with registration/teardown wiring. Both `WIDGET_ACTION_DELIVERY_ENABLED` and `STRICT_FORM_RENDER_ENABLED` remain false; compatibility rendering, legacy message delivery and router launches remain active. The production adapter authorizes nobody and has no enqueue sink: no Actor dispatch, state mutation, effects, retry or card response is introduced by this Port.
-- Added bounded, exact-schema action parsing, authorization before parsing/binding reads, asynchronous project-binding validation and disposal fencing. `PER_FRAME` admits repeated IDs independently without deduplication; revision, dimension, live-version and typed-action validation against committed state remain Actor-phase work. IPC identifiers, payload metadata and owned bindings are not caller authentication.
+- APP refresh on open/foreground for the open project only: sequential, 60 s throttle shared with UI activation (a headless refresh counts), one live-source fetch. Startup/foreground reconciliation resends committed frames to bound cards without activating an Actor.
+- The Form never runs `widgetRefresh` (`RefreshLedger` removed); `onUpdateForm` only re-renders committed state, and Form-side WIDGET refresh is Stage 6 work.
+- CALL cold starts skip card-cache sweeping, and the first `onBackground` skips checkpoint, until UI intent. A refused legacy tap publishes only a status line.
+- Diagnostics `WIDGET_ACTION`, `CARD_REFRESH`, `WIDGET_RECONCILE` and snapshot events carry no state content.
+- Legacy message route and non-strict Form rendering removed.
 
-### Step 4.2 — inactive Actor-phase and settle core
+### Open items
 
-- Added injectable widget-action admission to the existing host mailbox and Actor registry, including headless event acquisition without a UI subscriber or implicit `widgetRefresh`; UI attachment reuses the Actor with an independent lease. Mailbox-head binding, dimension, live-version, committed-source and typed-descriptor checks are repeated immediately before the journaled turn. Source identity ignores VM generation and compares nonempty digests. Surface down/up execute atomically; successful action turns durably advance revision, including unchanged payloads. Unsupported effects fail before commit; admitted live-source effects and result continuations remain host-owned.
-- Extracted shared `WidgetSettle` for WidgetSession and Actor execution, retaining driver discovery, stepping, rest detection and `SETTLE_*` constants. The Actor settles a detached state copy through its existing VM and journaled immediate commit path; nonrest, traps and deadline expiry discard the copy without undoing the durable action. Critical settle/result continuations retain the event lease even with a full mailbox. Shared algorithm does not imply identical execution outcomes: Actor and WidgetSession retain their existing 5000000/100000 per-execution instruction budgets and caller-specific deadlines.
-- Added source-card holds and responses through the existing committed reader, frame scheduler, publication tails and cache writer. Holds suppress ordinary source sends, including prepared queued jobs. TOUCH redraws without a turn or cache write; committed responses await the successful-send cache-write attempt. Stale actions refresh the current binding/version/dimension rather than the old target. No second VM, AppState writer or independent publication pipeline was added.
-
-### Step 4.3 — inactive background ownership and process entry
-
-- Added a process-wide transient-task coordinator shared by widget actions and background checkpoint/flush. Actions request one suspend-delay grant before activation, clipped to 10000 ms; denial rejects with `RESOURCE_DENIED` before source holds, Actor activation, mutation or effects, without changing the card or retrying. Excess actions are rejected while an action or checkpoint owns the coordinator; checkpoint requests coalesce and wait for outstanding action ownership rather than acquiring overlapping grants.
-
-### Step 5 — APP refresh and startup/foreground reconciliation
-
-- **5.1 — APP refresh:** on open and foreground, refresh only the currently opened project when it has bound cards and declares `widgetRefresh`. Requests run sequentially, collapse per project and use a 60-second throttle shared with successful UI activation refreshes. Host-owned event leases cover the immediate commit and permitted live-source result continuation or expiry; committed updates use the normal Main card push path.
-- **5.2 — Reconciliation:** on Main startup and foreground, reconcile all bound projects from committed snapshots or shared read-only state reads. Defer only the project with an outstanding APP refresh until it settles. Reuse matching EL1 frames or rebuild and resend to every bound card through the shared publication queue, advancing the cache only after successful delivery. Ordinary ABSENT/LOST/UNAVAILABLE results preserve the previous frame; live-version placeholders remain a separate path. No Actor activation, handler execution or AppState mutation is introduced by reconciliation.
-- **5.3 — WIDGET refresh limitation:** until Stage 6, periodic `onUpdateForm` only re-renders committed state; it does not run `widgetRefresh`, mutate AppState or wake Main for a refresh. Form/Work → Bridge → Callee WIDGET refresh and `onWidgetRefresh`/`REFRESH_EVERY_MS` wake-ups remain unimplemented. Existing strict-rendering and widget-action delivery gates remain disabled.
-- Verification: Step 5.1 device validation passed as reported by the user. Step 5.2 host checks (233/233), widget-launch checks (51/51), live-form checks and unsigned ArkTS/HAP build passed. Combined Step 5 device validation remains pending; this does not establish full Stage 1C acceptance.
-
-### Step 6 — strict Form fallback enabled; action delivery remains disabled
-
-- The first `onBackground` of a headless cold CALL now updates lifecycle state without starting checkpoint/flush; UI entry preserves ordinary checkpoint behavior. Earlier cold action `BUSY` came from local checkpoint contention before any action-grant request to the OS. One post-fix UI-to-background checkpoint acquired and cancelled a grant; it did not test a cold action grant, retention or OS expiry.
-- Focused harness results: Host 240/240, including card parameters → real Port with synthetic authorization → host/Actor → persisted revision and state verified before the source-card response callback, and UI Actor reuse. Live-form passed, including production-default strict rendering and adapter/Port rejection of an unverified caller under mocked IPC before binding reads or Actor acquisition. Live-widget passed, frame builder 25/25, state I/O 555/555, and lifecycle 52/52. These checks do not establish native action admission or launcher delivery. S1C-AC-01–05 acceptance remains open.
-- Enabled `STRICT_FORM_RENDER_ENABLED` independently of action delivery. The clean ArkTS build installed in place with app identity and first-install time preserved. Device smoke: Form logs show EL1 cache hits; the WOW launcher card showed counter 21 and refusal feedback. A repeat tap reached the system Form event dispatcher, left the launcher visible and the counter at 21, and preserved all 20 monitored state, backup and binding file hashes. The refusal was already visible before the tap; this trial does not independently establish a fresh patch or Motion replay behavior.
-
-### Verification and retained limits
-
-- Host checks and clean ArkTS/HAP builds passed, including frame builder 24/24, 54 golden inputs, state I/O and ownership guards. Fixed live-form transpilation caching to key by file and transformed source; normal cached execution now passes strict scenarios without a bypass. SDK/deprecation warnings and missing-model/physics stubs remain.
-- Step 3 device sample: two installed 2×2 cards passed 20 update/flush trials, sharing one build/cache write per sample; delivery API p95/max was 32/33 ms. A 12-save burst coalesced to the latest revision, version reconciliation passed, and background delivery/cache readback settled in 58 ms.
-- Stopped-Main trial: cold Form read FORMAT2 revision 14, reused EL1 cache and completed the update API in 30 ms. Main was absent in 56 samples over ~151 s; fingerprints/metadata of 37 monitored files were unchanged, not proof against transient writes. Temporary instrumentation was removed and the normal disabled-gate build restored in place with app identity/data preserved.
-- Accepted gaps: device cache-miss/LEGACY rendering, lifecycle/overrun/interrupted-write behavior, BFU/EL2, remaining S1C-AC-01, worst-case load, larger installed cards, sustained limits and actual launcher/input latency. API timings are not render latency or platform guarantees; host tests are not native acceptance. WIDGET refresh/fallback removal remains Stage 6 work; evidence/backups stay private.
-- Strict legacy-message refusal now publishes only `Open app to interact; widget actions unavailable` to the bound source card, without rebuilding, trusting incoming frame identifiers or refreshing siblings. Host checks verify unchanged token/seq under simulated binding merge and suppression on budget/card-limit failure. Native binding merge and Motion behavior remain to be checked. Form handlers and production Call action delivery remain disabled.
+- Not checked on device: cache-miss/LEGACY, BFU/EL2, load, launcher latency, native binding merge for the refusal status.
 
 ## Harness tests refactoring
 

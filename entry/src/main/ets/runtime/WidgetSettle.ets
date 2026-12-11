@@ -65,7 +65,8 @@ class StateClocks {
   private numbers: Map<string, number> = new Map<string, number>()
   private steps: Map<string, number> = new Map<string, number>()
 
-  see(encoded: Object): boolean {
+  /** `unchanged`: the whole state encodes exactly as in the previous call, so a field already seen has the same text. */
+  see(encoded: Object, unchanged: boolean = false): boolean {
     let fields = Array.isArray(encoded) && (encoded as Object[]).length > 2 && Array.isArray((encoded as Object[])[2]) ? (encoded as Object[])[2] as Object[] : []
     let onlyClocks = this.values.size > 0 || this.numbers.size > 0
     for (let entry of fields) {
@@ -73,6 +74,7 @@ class StateClocks {
       let name = String((entry as Object[])[0])
       let value = (entry as Object[])[1]
       let isNumber = Array.isArray(value) && (value as Object[])[0] === 'n' && typeof (value as Object[])[1] === 'number'
+      if (!isNumber && unchanged && this.values.has(name)) { continue }
       let text = isNumber ? '' : JSON.stringify(value)
       if (isNumber) {
         let now = (value as Object[])[1] as number
@@ -120,6 +122,10 @@ export class WidgetSettle {
         let owed = new Map<string, number>()
         let initialTree = this.callbacks.encode(current)
         let last = JSON.stringify(initialTree)
+        // What the drivers were read from and what reading them cost: the view depends on the state alone, so an
+        // unchanged state gives the same drivers at the same cost and is not run again (the work is still counted).
+        let driversState = last
+        let driversWork = this.work
         let calm = 0
         let clocks = new StateClocks()
         clocks.see(initialTree)
@@ -128,7 +134,15 @@ export class WidgetSettle {
         let expired = false
         for (; step < SETTLE_MAX_STEPS && !rested && this.work < SETTLE_MAX_WORK; step++) {
           if (deadlineMs !== undefined && this.callbacks.now() - started >= deadlineMs) { expired = true; break }
-          if (step > 0 && step % SETTLE_REASK_STEPS === 0) { drivers = this.drivers(current) }
+          if (step > 0 && step % SETTLE_REASK_STEPS === 0) {
+            if (last === driversState) { this.work += driversWork }
+            else {
+              let before = this.work
+              drivers = this.drivers(current)
+              driversState = last
+              driversWork = this.work - before
+            }
+          }
           for (let driver of drivers) {
             this.callbacks.clearEffects()
             if (driver.interval === 0) {
@@ -148,9 +162,10 @@ export class WidgetSettle {
           let tree = this.callbacks.encode(current)
           let encoded = JSON.stringify(tree)
           this.work += encoded.length
-          calm = encoded === last ? calm + 1 : 0
+          let unchanged = encoded === last
+          calm = unchanged ? calm + 1 : 0
           last = encoded
-          clockCalm = clocks.see(tree) ? clockCalm + 1 : 0
+          clockCalm = clocks.see(tree, unchanged) ? clockCalm + 1 : 0
           let slowest = 0
           for (let driver of drivers) { slowest = Math.max(slowest, driver.interval) }
           rested = calm >= Math.max(SETTLE_CALM_STEPS, Math.ceil(slowest / SETTLE_STEP_MS) + 1) ||

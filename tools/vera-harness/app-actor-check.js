@@ -2011,6 +2011,65 @@ for (const failBackup of [false, true]) test('fresh real managers retain default
   assert.equal(managers.size, failBackup ? 9 : 8)
 })
 
+test('real StateManager rolls back a turn refused by the queued submission guard', async () => {
+  const key = 'submission-guard/version', file = stateFile(key)
+  const storage = store.createStateStorage()
+  const vm = new codec.VirtualMachine(codec.deserializeVbc2(programs.basic.vbc2), new UiHostEnvironment(), 5000000,
+    { now: () => now, deadlineMs: 1000 }, { journalMode: 'JOURNAL' })
+  const state = new StateManager({ appId: key, stamp: programs.basic.stamp, mode: 'LIVE_PERSISTENT',
+    stateMaxBytes: 100000, initialState: codec.NULL_VALUE, storage, rollbackGuard: vm, now: () => now })
+  assert.equal((await state.load()).kind, 'ABSENT')
+  assert.equal((await state.publishGeneration()).status, 'UNCHANGED')
+  const init = state.beginTurn('IMMEDIATE', 'INIT')
+  state.setWorkingState(init, vm.execute('init'))
+  assert.equal((await state.commitTurn(init)).status, 'COMMITTED')
+  const original = state.getWorkingState(), snapshot = state.committedSnapshot()
+  const main = disk.get(file), backup = disk.get(file + '.bak')
+  const start = worker.taskpool.executions.length
+  worker.taskpool.plans.push({ hold: true })
+  const waiting = storage.readHeader(key)
+  await turnMicrotasks()
+  const held = worker.taskpool.executions[start]
+  assert.equal(held.finished, false)
+  const tx = state.beginTurn('IMMEDIATE', 'INPUT')
+  state.setWorkingState(tx, vm.execute('recover', [original, number(9)]))
+  assert.equal(state.getWorkingState(), original)
+  assert.equal(unpack(codec.encodeRuntimeValue(original)).n, stateOf(snapshot.encoded).n + 9)
+  let expired = false, guardCalls = 0, settled = false
+  const committing = state.commitTurn(tx, () => {
+    guardCalls++
+    if (expired) throw Error('expired before submission')
+  }).then(result => { settled = true; return result })
+  await turnMicrotasks()
+  assert.equal(storage.pendingIds.size, 1, 'manager commit queued on the real storage lane')
+  assert.equal(guardCalls, 0)
+  assert.equal(settled, false)
+  assert.equal(worker.taskpool.executions.length, start + 1)
+  expired = true
+  worker.taskpool.finish(held)
+  assert.equal((await waiting).revision, snapshot.version.revision)
+  assert.deepEqual(await turnBounded(committing), { status: 'FAILED', code: 'STATE_UNAVAILABLE', stage: 'submission-guard' })
+  assert.equal(guardCalls, 1)
+  assert.equal(worker.taskpool.executions.length, start + 1)
+  assert.equal(state.getWorkingState(), original)
+  assert.deepEqual(unpack(codec.encodeRuntimeValue(original)), stateOf(snapshot.encoded))
+  assert.deepEqual(state.committedSnapshot(), snapshot)
+  assert.equal(disk.get(file), main)
+  assert.equal(disk.get(file + '.bak'), backup)
+  assert.equal(state.status().phase, 'READY')
+  assert.equal(state.status().baseRevision, snapshot.version.revision)
+  assert.equal(state.status().dirty, false)
+  assert.equal(state.status().pendingOperations, 0)
+  await state.awaitReadyForImmediate()
+  const retry = state.beginTurn('IMMEDIATE', 'INPUT')
+  state.setWorkingState(retry, vm.execute('recover', [original, number(2)]))
+  const committed = await state.commitTurn(retry)
+  assert.equal(committed.status, 'COMMITTED')
+  assert.equal(committed.revision, snapshot.version.revision + 1)
+  assert.equal(stateOf(format2.validateStateFile(disk.get(file), key).encodedState).n, stateOf(snapshot.encoded).n + 2)
+  await state.close()
+})
+
 const legacyTestCount = tests.length
 const { AppActorTurnCoordinator, AppActorTurnError } = load(path.join(root, 'runtime/AppActor.ets'))
 const { StateManager, StateManagerError } = load(path.join(root, 'runtime/StateManager.ets'))

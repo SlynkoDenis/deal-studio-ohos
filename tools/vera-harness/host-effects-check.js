@@ -1665,7 +1665,9 @@ const hostBaseline = {
   'entry/src/main/ets/runtime/AppActor.ets:AppActor.clearEffects': ['this.host !== null', 'this.host!.effectsAllowed = false;', 'this.host!.pendingEffects = [];'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActor.dispose': ['this.host = null;'],
   'entry/src/main/ets/runtime/AppActor.ets:AppActor.pure': ['this.host!.effectsAllowed = false;'],
-  'entry/src/main/ets/runtime/InProcessHost.ets:<module>': ["import { HostEffect, VeraUiNode } from '../vera/VeraUi';"],
+  'entry/src/main/ets/runtime/HostPublication.ets:<module>': ["import type { VeraUiNode } from '../vera/VeraUi';"],
+  'entry/src/main/ets/runtime/HostRecords.ets:<module>': ["import type { VeraUiNode } from '../vera/VeraUi';"],
+  'entry/src/main/ets/runtime/InProcessHost.ets:<module>': ["import { HostEffect } from '../vera/VeraUi';"],
   'entry/src/main/ets/runtime/WidgetFrameBuilder.ets:<module>': ["import { UiHostEnvironment, VeraUiNode, decodeVeraUi, formatVeraNumber } from '../vera/VeraUi';"],
   'entry/src/main/ets/runtime/WidgetFrameBuilder.ets:WidgetFrameHost': [
     'extends UiHostEnvironment',
@@ -1903,7 +1905,7 @@ const hostBodyBaseline = {
         submitted = true
         this.recovering++
         try {
-          result = await this.state.commitTurn(tx)
+          result = await this.state.commitTurn(tx, hooks?.beforeSubmit)
           if (this.mode === 'LIVE_PERSISTENT' && result.status === 'COMMITTED') { this.callbacks.durable?.() }
         } finally { this.recovering-- }
       } catch (error) {

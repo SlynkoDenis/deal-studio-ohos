@@ -1,155 +1,36 @@
 import { AppActor, AppActorCallbacks, AppActorCheckpoint, AppActorTurnError, AppActorTurnVersion } from './AppActor'
 import { store } from '../vera/ProjectStore'
 import { scheduleCardRefresh } from '../vera/FormUpdater'
-import type { CardRefreshSaveReason, SourceCardHold, WidgetActionTarget } from '../vera/FormUpdater'
+import type { CardRefreshSaveReason, WidgetActionTarget } from '../vera/FormUpdater'
 import type { ProjectStateLifecyclePort, ProjectStateScope, ProjectStateRemovalBarrier,
   ProjectRemovalOutcome, ProjectStateRecoveryOwner, ProjectStateRecoveryBarrier } from '../vera/ProjectStateMigration'
 import { AcquireOptions, ActorHandle, AdmissionResult, AppSubscriber, DrawRequest,
-  EffectRequest, FrameEnvelope, HostOperationError, HostStateVersion, InputEvent, InputPayload,
-  ProgramRef, RevisionedEffectRequest, RevisionedFrameEnvelope, RuntimeMode, SceneDraw,
-  SceneEventPayload, StateSnapshotEnvelope, SurfaceFrameEvent, TickEvent } from './shared/Messages'
+  HostOperationError, HostStateVersion, InputEvent, InputPayload, ProgramRef, RuntimeMode,
+  SceneEventPayload, SurfaceFrameEvent, TickEvent } from './shared/Messages'
 import { RuntimeValue, VeraNumberValue, VeraStringValue, VeraBooleanValue } from '../vera/VeraInterpreter'
-import { HostEffect, VeraUiNode } from '../vera/VeraUi'
-import { GfxOp, pointerValue } from '../vera/VeraGfx'
-import { sceneEventValue, WorldSpec } from '../vera/VeraScene'
+import { HostEffect } from '../vera/VeraUi'
+import { pointerValue } from '../vera/VeraGfx'
+import { sceneEventValue } from '../vera/VeraScene'
 import { StageTrace } from './trace/StageTrace'
 import { EffectResultHost } from './HostEffectsBridge'
 import type { StateSnapshot } from './shared/StatePort'
-import type { AppActorTurnCall, WidgetActorResult, WidgetSettleResult } from './AppActor'
-import { LiveFrame } from '../widget/CardModel'
-import { WidgetAction, WidgetSourceDeliveryResult } from '../widget/WidgetAction'
-import { validateWidgetSource, validateWidgetDescriptor, WidgetActionValidationError } from './WidgetActionValidation'
+import { WidgetAction } from '../widget/WidgetAction'
+import { WidgetActionValidationError } from './WidgetActionValidation'
 import { SOURCE_TARGET, sourceFetch } from '../vera/VeraSource'
-import { WidgetFrameError } from './WidgetFrameBuilder'
-import { widgetBackground, WidgetBackgroundGrant, APP_REFRESH_MIN_INTERVAL_MS,
-  WIDGET_ACTION_MAX_MS, WIDGET_EFFECT_TIMEOUT_MS } from './WidgetBackground'
+import { WIDGET_EFFECT_TIMEOUT_MS } from './WidgetBackground'
+import { AppRefreshChain, HostWidgetEvents, WidgetActionChain, WidgetEventChain } from './HostWidgetEvents'
+import type { HostWidgetActionDependencies, HostWidgetEventsPort, WidgetActionEntryContext,
+  WidgetContinuationKind, WidgetEntryContext } from './HostWidgetEvents'
+import { ActorRecord, HostLease, MailboxEntry, PendingEffect } from './HostRecords'
+import type { HostActor, HostActorFactory } from './HostRecords'
+import { HostPublication, makeRevisionedEffect, makeStateSnapshot, publicationCounter } from './HostPublication'
+import type { HostPublicationPort } from './HostPublication'
+import { attempt, chain, safe } from './HostTurnResult'
 
-export interface HostWidgetActionDiagnostic {
-  readonly action: WidgetAction
-  readonly outcome: 'executed' | 'stale' | 'rejected' | 'failed'
-  readonly reason: string
-  readonly settle?: WidgetSettleResult
-  readonly delivery?: WidgetSourceDeliveryResult
-}
-
-export interface HostWidgetActionDependencies {
-  active?: () => boolean
-  refreshTarget(action: WidgetAction): Promise<boolean>
-  targetCurrent(action: WidgetAction): boolean
-  prepareFrame(action: WidgetAction): Promise<LiveFrame | null>
-  holdSource(formId: string): SourceCardHold
-  respond(formId: string, response: 'touch' | 'committed' | 'stale', alive: () => boolean,
-    hold: SourceCardHold): Promise<WidgetSourceDeliveryResult>
-  effect(request: RevisionedEffectRequest): Promise<string>
-  diagnostic(event: HostWidgetActionDiagnostic): void
-  settleDeadlineMs: number
-  effectTimeoutMs: number
-  effectResultReserveMs: number
-}
-
-interface AppRefreshRequest {
-  projectId: string
-  resolveTarget: () => Promise<WidgetActionTarget | null>
-  isCurrent: () => boolean
-  settled: Promise<void>
-  cancelWait: (() => void) | null
-}
-
-class WidgetEventChain {
-  grant: WidgetBackgroundGrant
-  deadline: number
-  lease: HostLease | null = null
-  failed: boolean = false
-  closed: boolean = false
-  expired: boolean = false
-  commitUncertainReported: boolean = false
-  effect: Promise<string> | null = null
-  cancelEffect: (() => void) | null = null
-  effectHandler: string = ''
-
-  constructor(grant: WidgetBackgroundGrant, deadline: number) {
-    this.grant = grant
-    this.deadline = deadline
-  }
-}
-
-class WidgetActionChain extends WidgetEventChain {
-  action: WidgetAction
-  dependencies: HostWidgetActionDependencies
-  hold: SourceCardHold
-
-  constructor(action: WidgetAction, dependencies: HostWidgetActionDependencies, hold: SourceCardHold,
-      grant: WidgetBackgroundGrant, deadline: number) {
-    super(grant, deadline)
-    this.action = action
-    this.dependencies = dependencies
-    this.hold = hold
-  }
-}
-
-class AppRefreshChain extends WidgetEventChain {
-  request: AppRefreshRequest
-  target: WidgetActionTarget
-  completed: boolean = false
-  settled: () => void = (): void => {}
-  effectDeadline: number = Infinity
-
-  constructor(request: AppRefreshRequest, target: WidgetActionTarget, grant: WidgetBackgroundGrant, deadline: number) {
-    super(grant, deadline)
-    this.request = request
-    this.target = target
-  }
-
-  current(): boolean { return this.request.isCurrent() && this.target.current() }
-}
-
-export interface HostActor {
-  ready(): boolean
-  initialize(program: ProgramRef, options: AcquireOptions, refresh?: boolean, validate?: () => void): void | Promise<void>
-  promote(options: AcquireOptions): void | Promise<void>
-  reconcileState(): void | Promise<void>
-  resume(refresh?: boolean): void | Promise<void>
-  snapshot(): string | Promise<string>
-  committedState?(): StateSnapshot | null
-  notifyStateSnapshot(): void | Promise<void>
-  runWidgetRefresh(): boolean | void | Promise<boolean | void>
-  hasWidgetRefresh?(): boolean
-  runWidgetAction?(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult>
-  runWidgetEffectResult?(calls: AppActorTurnCall[], validate: () => void, checkDeadline?: () => void): Promise<WidgetActorResult>
-  runSettleTurn?(afterRevision: number, deadlineMs: number, validate?: () => void): Promise<WidgetSettleResult>
-  saveNow(): boolean | Promise<boolean>
-  dispatch(action: string, payload: RuntimeValue, persist?: boolean, kind?: string,
-    skipIfSame?: boolean): void | Promise<void>
-  frameHandlers(actions: string[], elapsed: number): void | Promise<void>
-  move(action: string, payload: RuntimeValue): void | Promise<void>
-  view(): VeraUiNode | null | Promise<VeraUiNode | null>
-  draw(entry: string): GfxOp[] | Promise<GfxOp[]>
-  buildScene(entry: string): WorldSpec | Promise<WorldSpec>
-  checkpointBackground?(now: number): AppActorCheckpoint | Promise<AppActorCheckpoint>
-  surfaceSave(now: number, editsPending: boolean): string | Promise<string>
-  worldSave(now: number, editsPending: boolean, stopping: boolean): string | Promise<string>
-  viewDue(now: number): boolean
-  worldDirty(): boolean
-  beginSurfaceLoop(now: number): void
-  clearEffects(): void
-  cancel(): void
-  quiesce?(): void | Promise<void>
-  closureConfirmed?(): boolean
-  dispose(): void | Promise<void>
-}
-
-export type HostActorFactory = (callbacks: AppActorCallbacks, traceOwner: Object) => HostActor
-
-function chain<T, U>(value: T | Promise<T>, next: (value: T) => U | Promise<U>): U | Promise<U> {
-  return value instanceof Promise ? value.then(next) : next(value)
-}
-
-function attempt<T>(run: () => T | Promise<T>, failed: (error: Error) => T | Promise<T>): T | Promise<T> {
-  try {
-    let value = run()
-    return value instanceof Promise ? value.catch(failed) : value
-  } catch (e) { return failed(e as Error) }
-}
+export type { HostWidgetActionDependencies, HostWidgetActionDiagnostic } from './HostWidgetEvents'
+export type { HostActor, HostActorFactory } from './HostRecords'
+export type { HostPublicationFence } from './HostPublication'
+export { makeRevisionedFrame, makeRevisionedEffect, makeStateSnapshot, sameHostPublication } from './HostPublication'
 
 export class HostOperationFailure extends Error {
   readonly code: string
@@ -168,208 +49,6 @@ export class HostOperationFailure extends Error {
 
 interface ReleaseOptions {
   saveState?: boolean
-}
-
-interface SurfaceGfx {
-  nodeId: number
-  surfaceRevision: number
-  ops: GfxOp[]
-}
-
-class PendingEffect {
-  handler: string = ''
-  leaseId: string = ''
-  admitted: boolean = false
-}
-
-class HostLease {
-  handle: ActorHandle
-  record: ActorRecord | null
-  state: string = 'PENDING'
-  pending: number = 0
-  editsPending: boolean = false
-  releasePromise: Promise<void> | null = null
-  widget: WidgetEventChain | null = null
-  ui: boolean = false
-
-  constructor(handle: ActorHandle, record: ActorRecord) {
-    this.handle = handle
-    this.record = record
-  }
-}
-
-class MailboxEntry {
-  kind: string
-  lease: HostLease
-  handle: ActorHandle
-  event: boolean = false
-  critical: boolean = false
-  coalescing: boolean = false
-  key: string = ''
-  segment: number = 0
-  admissions: number = 0
-  inputSeq: number | undefined = undefined
-  input: InputEvent | null = null
-  tick: TickEvent | null = null
-  surface: SurfaceFrameEvent | null = null
-  draws: DrawRequest[] = []
-  effectId: number = 0
-  afterRevision: number = 0
-  text: string = ''
-  program: ProgramRef | null = null
-  options: AcquireOptions | null = null
-  saveState: boolean = false
-  reopen: boolean = false
-  appRefresh: boolean = false
-  checkpointOwner: HostPublicationFence | null = null
-  resolveHandle: ((handle: ActorHandle) => void) | null = null
-  resolveSnapshot: ((encoded: string) => void) | null = null
-  resolveVoid: (() => void) | null = null
-  reject: ((error: Error) => void) | null = null
-
-  constructor(kind: string, lease: HostLease) {
-    this.kind = kind
-    this.lease = lease
-    this.handle = lease.handle
-  }
-}
-
-class ActorRecord {
-  appId: string
-  program: ProgramRef
-  options: AcquireOptions
-  actor: HostActor | null = null
-  retiring: HostActor | null = null
-  frames: Promise<void>[] = []
-  checkpoints: number = 0
-  closing: boolean = false
-  starting: boolean = false
-  subscriber: AppSubscriber | null
-  leases: Map<string, HostLease> = new Map<string, HostLease>()
-  mailbox: MailboxEntry[] = []
-  current: MailboxEntry | null = null
-  effects: Map<number, PendingEffect> = new Map<number, PendingEffect>()
-  vmGeneration: number = 1
-  inputSeq: number = 0
-  appliedSeq: number = 0
-  frameSeq: number = 0
-  snapshotSeq: number = 0
-  effectSeq: number = 0
-  segment: number = 0
-  eventSlots: number = 0
-  noncriticalSlots: number = 0
-  blockedCritical: boolean = false
-  blockedNoncritical: boolean = false
-  scheduled: boolean = false
-  initialized: boolean = false
-  transitioning: boolean = false
-  destroyed: boolean = false
-  destruction: Promise<void> | null = null
-  idleTimer: number = -1
-  idleSince: number = 0
-  turnFailed: boolean = false
-  reportedErrors: Set<string> = new Set<string>()
-  readKind: string = ''
-  firstFrameFailed: boolean = false
-  requiringFirstFrame: boolean = false
-  deliveries: (() => void)[] | null = null
-  stateRevision: number = 0
-  durable: boolean = false
-  fenced: boolean = false
-  recoveryOwner: ProjectStateRecoveryOwner | null = null
-  settlementWaiters: (() => void)[] = []
-
-  constructor(appId: string, program: ProgramRef, options: AcquireOptions, subscriber: AppSubscriber | null) {
-    this.appId = appId
-    this.program = program
-    this.options = options
-    this.subscriber = subscriber
-  }
-}
-
-export interface HostPublicationFence {
-  readonly incarnation: Object
-  readonly appId: string
-  readonly runtimeMode: RuntimeMode
-  readonly vmGeneration: number
-}
-
-interface HostDeliveryOwner {
-  fence: HostPublicationFence
-  subscriber: AppSubscriber | null
-  lease: HostLease | null
-}
-
-function publicationCounter(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER
-}
-
-function publicationMode(mode: RuntimeMode): boolean {
-  return mode === 'PREVIEW' || mode === 'LIVE_EPHEMERAL' || mode === 'LIVE_PERSISTENT'
-}
-
-function validateHostVersion(version: HostStateVersion): void {
-  if (!publicationMode(version.runtimeMode) || !publicationCounter(version.vmGeneration) ||
-      !publicationCounter(version.stateRevision) ||
-      (version.runtimeMode !== 'LIVE_PERSISTENT' && version.stateRevision !== 0)) {
-    throw new Error('Invalid host state version')
-  }
-}
-
-function validatePublicationIdentity(appId: string, generation: number, version: HostStateVersion): void {
-  validateHostVersion(version)
-  if (typeof appId !== 'string' || appId.length === 0 || generation !== version.vmGeneration) {
-    throw new Error('Invalid host publication identity')
-  }
-}
-
-export function makeRevisionedFrame(frame: FrameEnvelope, version: HostStateVersion): RevisionedFrameEnvelope {
-  validatePublicationIdentity(frame.appId, frame.vmGeneration, version)
-  if (!publicationCounter(frame.frameSeq) || !publicationCounter(frame.appliedSeq)) {
-    throw new Error('Invalid frame counters')
-  }
-  let result: RevisionedFrameEnvelope = {
-    appId: frame.appId, vmGeneration: version.vmGeneration, runtimeMode: version.runtimeMode,
-    stateRevision: version.stateRevision, frameSeq: frame.frameSeq, appliedSeq: frame.appliedSeq,
-    reveal: frame.reveal, view: frame.view === null ? null : JSON.parse(JSON.stringify(frame.view)) as Object,
-    gfx: JSON.parse(JSON.stringify(frame.gfx)) as Object[], timing: frame.timing.slice()
-  }
-  if (frame.scenes !== undefined) {
-    result.scenes = frame.scenes.map((scene: SceneDraw): SceneDraw => {
-      return { nodeId: scene.nodeId, spec: JSON.parse(JSON.stringify(scene.spec)) as WorldSpec }
-    })
-  }
-  return result
-}
-
-export function makeRevisionedEffect(effect: EffectRequest,
-    version: HostStateVersion): RevisionedEffectRequest | null {
-  validatePublicationIdentity(effect.appId, effect.vmGeneration, version)
-  if (!publicationCounter(effect.effectId)) { throw new Error('Invalid effect counter') }
-  if (version.runtimeMode === 'PREVIEW') { return null }
-  return {
-    appId: effect.appId, vmGeneration: version.vmGeneration, runtimeMode: version.runtimeMode,
-    stateRevision: version.stateRevision, effectId: effect.effectId, kind: effect.kind,
-    rawTarget: effect.rawTarget, params: effect.params.slice(), resultHandler: effect.resultHandler,
-    mode: effect.mode
-  }
-}
-
-export function makeStateSnapshot(appId: string, encoded: string,
-    version: HostStateVersion): StateSnapshotEnvelope | null {
-  validatePublicationIdentity(appId, version.vmGeneration, version)
-  if (typeof encoded !== 'string' || encoded.length === 0) { throw new Error('Invalid snapshot encoding') }
-  if (version.runtimeMode === 'PREVIEW') { return null }
-  return { appId: appId, encoded: encoded, runtimeMode: version.runtimeMode,
-    vmGeneration: version.vmGeneration, stateRevision: version.stateRevision }
-}
-
-export function sameHostPublication(captured: HostPublicationFence, current: HostPublicationFence): boolean {
-  return typeof captured.incarnation === 'object' && captured.incarnation !== null &&
-    captured.incarnation === current.incarnation && typeof captured.appId === 'string' &&
-    captured.appId.length > 0 && captured.appId === current.appId &&
-    publicationMode(captured.runtimeMode) && captured.runtimeMode === current.runtimeMode &&
-    publicationCounter(captured.vmGeneration) && captured.vmGeneration === current.vmGeneration
 }
 
 class HostStateRemovalBarrier implements ProjectStateRemovalBarrier {
@@ -428,15 +107,42 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private unregisterLifecycle: () => void
   private stateSaved: (projectId: string, reason?: CardRefreshSaveReason) => void
   private widgetAcquiring: boolean = false
-  private appRefreshTail: Promise<void> = Promise.resolve()
-  private appRefreshPending: Map<string, AppRefreshRequest> = new Map<string, AppRefreshRequest>()
-  private appRefreshCompleted: Map<string, number> = new Map<string, number>()
+  private widgetLeases: WeakMap<WidgetEventChain, HostLease> = new WeakMap<WidgetEventChain, HostLease>()
+  private widgetEvents: HostWidgetEvents
+  private readonly publication: HostPublication
 
   constructor(now: () => number = () => Date.now(), actorFactory: HostActorFactory | null = null,
       stateSaved: (projectId: string, reason?: CardRefreshSaveReason) => void = scheduleCardRefresh) {
     this.now = now
     this.actorFactory = actorFactory
     this.stateSaved = stateSaved
+    const widgetPort: HostWidgetEventsPort = {
+      now: (): number => this.now(),
+      disposed: (): boolean => this.disposed,
+      widgetBusy: (): boolean => this.widgetAcquiring ||
+        Array.from(this.leases.values()).some((lease: HostLease): boolean => lease.widget !== null),
+      acquireAppRefresh: (target: WidgetActionTarget, refresh: AppRefreshChain): Promise<ActorHandle> =>
+        this.acquireActor(target.appId, target.program, target.options, null, refresh),
+      closeWidgetChain: (widget: WidgetEventChain): void => this.closeWidgetChain(widget),
+      beginAppRefresh: (): void => { this.pending++ },
+      finishAppRefresh: (settle: () => void): void => {
+        this.pending--
+        settle()
+        this.settleIdle()
+      }
+    }
+    this.widgetEvents = new HostWidgetEvents(widgetPort)
+    const publicationPort: HostPublicationPort = {
+      disposed: (): boolean => this.disposed,
+      now: (): number => this.now(),
+      initializingUiLease: (record: ActorRecord, entry: MailboxEntry): HostLease | null =>
+        this.initializingUiLease(record, entry),
+      startupAlive: (record: ActorRecord, entry: MailboxEntry): boolean => this.startupAlive(record, entry),
+      widgetActive: (widget: WidgetEventChain, checkDeadline: boolean): boolean =>
+        this.widgetEvents.widgetActive(widget, checkDeadline),
+      report: (record: ActorRecord, kind: string, message: string): void => this.report(record, kind, message)
+    }
+    this.publication = new HostPublication(publicationPort)
     this.unregisterLifecycle = store.registerStateLifecycle(this)
   }
 
@@ -565,7 +271,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private acquireActor(appId: string, program: ProgramRef, options: AcquireOptions,
       subscriber: AppSubscriber | null, widget: WidgetEventChain | null): Promise<ActorHandle> {
     if (this.disposed) { return Promise.reject(new HostOperationFailure('ACTOR_NOT_READY')) }
-    if (widget !== null && !this.widgetActive(widget)) {
+    if (widget !== null && !this.widgetEvents.widgetActive(widget)) {
       return Promise.reject(new WidgetActionValidationError('EXPIRED'))
     }
     let config = this.copyOptions(options)
@@ -618,8 +324,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     let reopen = !initialize && target.initialized && target.leases.size === 0
     let lease = this.createLease(target)
     lease.ui = subscriber !== null
-    lease.widget = widget
-    if (widget !== null) { widget.lease = lease }
+    if (widget !== null) { this.linkWidgetChain(lease, widget) }
     let entry = new MailboxEntry(initialize ? 'INITIALIZE' : 'ACQUIRE', lease)
     entry.reopen = reopen
     let promise = new Promise<ActorHandle>((resolve, reject) => {
@@ -750,19 +455,15 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   }
 
   async acquireWidgetAction(program: ProgramRef, options: AcquireOptions, action: WidgetAction,
-      dependencies: HostWidgetActionDependencies): Promise<AdmissionResult> {
+      dependencies: HostWidgetActionDependencies, protection: 'REQUIRED' | 'CALL_BEST_EFFORT' = 'REQUIRED'): Promise<AdmissionResult> {
     if (options.mode !== 'LIVE_PERSISTENT' || options.persistKey !== action.appId) {
       return { status: 'REJECTED', reason: 'ACTOR_UNAVAILABLE' }
     }
-    let rejected = this.widgetAdmission(dependencies)
-    if (rejected !== null) { return rejected }
-    let record = this.registry.get(action.appId)
-    if (record !== undefined && !this.capacity(record, true)) { return { status: 'BACKPRESSURE' } }
-    let widget: WidgetActionChain
-    try { widget = this.createWidgetChain(action, dependencies) }
-    catch (error) {
-      return { status: 'REJECTED', reason: error instanceof WidgetActionValidationError ? error.reason : 'SOURCE_UNAVAILABLE' }
-    }
+    let widget = this.widgetEvents.admitWidgetAction(action, dependencies, (): boolean => {
+      let record = this.registry.get(action.appId)
+      return record === undefined || this.capacity(record, true)
+    }, protection === 'CALL_BEST_EFFORT')
+    if (!(widget instanceof WidgetActionChain)) { return widget }
     this.widgetAcquiring = true
     try {
       await this.acquireActor(action.appId, program, options, null, widget)
@@ -773,78 +474,18 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     } finally { this.widgetAcquiring = false }
   }
 
-  private createWidgetChain(action: WidgetAction, dependencies: HostWidgetActionDependencies): WidgetActionChain {
-    let copy = JSON.parse(JSON.stringify(action)) as WidgetAction
-    let widget: WidgetActionChain | null = null
-    let expired = false
-    let started = this.now()
-    let grant = widgetBackground.acquireAction((): void => {
-      expired = true
-      if (widget !== null) { this.expireWidgetChain(widget!) }
-    })
-    if (grant === null) {
-      this.safe(() => dependencies.diagnostic({ action: copy, outcome: 'rejected', reason: 'RESOURCE_DENIED' }))
-      throw new WidgetActionValidationError('RESOURCE_DENIED')
-    }
-    try {
-      widget = new WidgetActionChain(copy, dependencies, dependencies.holdSource(copy.formId), grant,
-        started + grant.durationMs)
-    } catch (error) {
-      this.safe(() => grant!.release())
-      throw error as Error
-    }
-    if (expired) { this.expireWidgetChain(widget) }
-    return widget
-  }
-
-  private expireWidgetChain(widget: WidgetEventChain): void {
-    if (widget.closed || widget.expired) { return }
-    widget.expired = true
-    let cancel = widget.cancelEffect
-    widget.cancelEffect = null
-    if (cancel !== null) { this.safe(cancel) }
-    if (widget instanceof WidgetActionChain) {
-      this.safe(() => widget.dependencies.diagnostic({ action: widget.action, outcome: 'rejected', reason: 'EXPIRED' }))
-    }
+  private linkWidgetChain(lease: HostLease, widget: WidgetEventChain): void {
+    lease.widget = widget
+    this.widgetLeases.set(widget, lease)
   }
 
   private closeWidgetChain(widget: WidgetEventChain): void {
-    if (widget.closed || widget.lease !== null && widget.lease!.pending !== 0) { return }
-    widget.closed = true
-    let cancel = widget.cancelEffect
-    widget.cancelEffect = null
-    if (cancel !== null) { this.safe(cancel) }
-    if (widget instanceof WidgetActionChain) { this.safe(() => widget.hold.release()) }
-    this.safe(() => widget.grant.release())
-    if (widget.lease !== null) { widget.lease!.widget = null }
-    if (widget instanceof AppRefreshChain) {
-      if (widget.completed) { this.appRefreshCompleted.set(widget.request.projectId, this.now()) }
-      widget.settled()
-    }
-  }
-
-  private widgetActive(widget: WidgetEventChain, checkDeadline: boolean = true): boolean {
-    if (widget.closed || widget.expired) { return false }
-    if (widget instanceof WidgetActionChain && widget.dependencies.active?.() === false) { return false }
-    if (checkDeadline && (!widget.grant.alive() || this.now() >= widget.deadline)) {
-      this.expireWidgetChain(widget)
-      return false
-    }
-    return true
-  }
-
-  private widgetAdmission(dependencies: HostWidgetActionDependencies): AdmissionResult | null {
-    if (widgetBackground.busy() || this.widgetAcquiring ||
-        Array.from(this.leases.values()).some((lease: HostLease): boolean => lease.widget !== null)) {
-      return { status: 'REJECTED', reason: 'BUSY' }
-    }
-    if (!Number.isFinite(dependencies.settleDeadlineMs) || dependencies.settleDeadlineMs < 0 ||
-        !Number.isFinite(dependencies.effectTimeoutMs) || dependencies.effectTimeoutMs <= 0 ||
-        !Number.isFinite(dependencies.effectResultReserveMs) || dependencies.effectResultReserveMs <= 0 ||
-        dependencies.effectResultReserveMs >= WIDGET_ACTION_MAX_MS) {
-      return { status: 'REJECTED', reason: 'INVALID_BUDGET' }
-    }
-    return null
+    const lease = this.widgetLeases.get(widget)
+    if (lease !== undefined && lease.pending !== 0) { return }
+    this.widgetEvents.closeWidgetChain(widget, (): void => {
+      if (lease !== undefined) { lease.widget = null }
+      this.widgetLeases.delete(widget)
+    })
   }
 
   postWidgetAction(handle: ActorHandle, action: WidgetAction,
@@ -858,18 +499,11 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         record.actor!.committedState === undefined) {
       return { status: 'REJECTED', reason: 'ACTOR_UNAVAILABLE' }
     }
-    let rejected = this.widgetAdmission(dependencies)
-    if (rejected !== null) { return rejected }
-    if (!this.capacity(record, true)) { return { status: 'BACKPRESSURE' } }
-    let widget: WidgetActionChain
-    try { widget = this.createWidgetChain(action, dependencies) }
-    catch (error) {
-      return { status: 'REJECTED', reason: error instanceof WidgetActionValidationError ? error.reason : 'SOURCE_UNAVAILABLE' }
-    }
+    let widget = this.widgetEvents.admitWidgetAction(action, dependencies, (): boolean => this.capacity(record, true))
+    if (!(widget instanceof WidgetActionChain)) { return widget }
     let lease = this.createLease(record)
     lease.state = 'ACTIVE'
-    lease.widget = widget
-    widget.lease = lease
+    this.linkWidgetChain(lease, widget)
     let entry = new MailboxEntry('WIDGET_ACTION', lease)
     entry.critical = true
     this.enqueueEvent(record, entry, true)
@@ -879,81 +513,16 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
 
   postAppRefresh(projectId: string, resolveTarget: () => Promise<WidgetActionTarget | null>,
       isCurrent: () => boolean): void {
-    if (this.disposed || projectId.length === 0 || !isCurrent()) { return }
-    let requestedAt = this.now()
-    if (this.appRefreshThrottled(projectId, requestedAt)) { return }
-    let pending = this.appRefreshPending.get(projectId)
-    if (pending !== undefined) {
-      if (pending.isCurrent()) { return }
-      if (pending.cancelWait !== null) { pending.cancelWait(); pending.cancelWait = null }
-    }
-    let settle: () => void = (): void => {}
-    let settled = new Promise<void>((resolve) => { settle = resolve })
-    let request: AppRefreshRequest = { projectId: projectId, resolveTarget: resolveTarget,
-      isCurrent: isCurrent, settled: settled, cancelWait: null }
-    this.appRefreshPending.set(projectId, request)
-    this.pending++
-    this.appRefreshTail = this.appRefreshTail.then(() => this.runAppRefresh(request)).catch((error: Error): void => {
-      if (!this.disposed) { this.safe(() => console.warn('VERA-FORM APP refresh: ' + error.message)) }
-    }).finally((): void => {
-      if (this.appRefreshPending.get(projectId) === request) { this.appRefreshPending.delete(projectId) }
-      this.pending--
-      settle()
-      this.settleIdle()
-    })
+    this.widgetEvents.postAppRefresh(projectId, resolveTarget, isCurrent)
   }
 
-  async whenAppRefreshSettled(projectId: string): Promise<void> {
-    let request = this.appRefreshPending.get(projectId)
-    while (request !== undefined) {
-      await request.settled
-      request = this.appRefreshPending.get(projectId)
-    }
+  whenAppRefreshSettled(projectId: string): Promise<void> {
+    return this.widgetEvents.whenAppRefreshSettled(projectId)
   }
 
-  private appRefreshThrottled(projectId: string, at: number): boolean {
-    let completed = this.appRefreshCompleted.get(projectId)
-    return completed !== undefined && at - completed < APP_REFRESH_MIN_INTERVAL_MS
-  }
-
-  private appRefreshAdmitted(request: AppRefreshRequest): boolean {
-    return !this.disposed && this.appRefreshPending.get(request.projectId) === request && request.isCurrent() &&
-      !this.appRefreshThrottled(request.projectId, this.now())
-  }
-
-  private async runAppRefresh(request: AppRefreshRequest): Promise<void> {
-    while (this.appRefreshAdmitted(request)) {
-      let target = await request.resolveTarget()
-      if (target === null || !this.appRefreshAdmitted(request) || !target.current() ||
-          target.options.mode !== 'LIVE_PERSISTENT' || target.options.persistKey !== target.appId ||
-          !target.appId.startsWith(request.projectId + '/')) { return }
-      let event: AppRefreshChain | null = null
-      const acquisition = widgetBackground.tryAcquireAction((): void => {
-        if (event !== null) { this.expireWidgetChain(event!) }
-      })
-      if (acquisition.status === 'BUSY') {
-        const wait = widgetBackground.waitForAvailability()
-        request.cancelWait = wait.cancel
-        await wait.promise
-        if (request.cancelWait === wait.cancel) { request.cancelWait = null }
-        continue
-      }
-      if (acquisition.status === 'DENIED') { throw new WidgetActionValidationError('RESOURCE_DENIED') }
-      const grant = acquisition.grant
-      const started = this.now()
-      let refresh = new AppRefreshChain(request, target, grant, started + grant.durationMs)
-      event = refresh
-      let settled = new Promise<void>((resolve) => { refresh.settled = resolve })
-      try {
-        await this.acquireActor(target.appId, target.program, target.options, null, refresh)
-      } catch (error) {
-        this.closeWidgetChain(refresh)
-        await settled
-        throw error as Error
-      }
-      await settled
-      return
-    }
+  private consumeHeadlessAppRefresh(record: ActorRecord): boolean {
+    return record.options.mode === 'LIVE_PERSISTENT' &&
+      this.widgetEvents.consumeHeadlessAppRefresh(record.appId, record.program.stamp)
   }
 
   postRefresh(handle: ActorHandle, source: 'APP'): AdmissionResult {
@@ -1048,7 +617,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       return null
     }
     let actor = record.actor!
-    let fence = this.publicationFence(record)
+    let fence = this.publication.publicationFence(record)
     let stamp = record.program.stamp
     let revision = record.stateRevision
     try {
@@ -1093,7 +662,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       catch (error) { if (failure === null) { failure = error as Error }; return }
       let handle: ActorHandle = { appId: record.appId, vmGeneration: record.vmGeneration, leaseId: '' }
       let entry = new MailboxEntry('BACKGROUND', new HostLease(handle, record))
-      entry.checkpointOwner = this.publicationFence(record)
+      entry.checkpointOwner = this.publication.publicationFence(record)
       let checkpoint = new Promise<void>((resolve, reject) => {
         entry.resolveVoid = resolve
         entry.reject = reject
@@ -1116,9 +685,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   dispose(): Promise<void> {
     if (this.disposePromise !== null) { return this.disposePromise! }
     this.disposed = true
-    this.appRefreshPending.forEach((request: AppRefreshRequest): void => {
-      if (request.cancelWait !== null) { request.cancelWait(); request.cancelWait = null }
-    })
+    this.widgetEvents.cancelAppRefreshWaits()
     if (this.drainTimer !== -1) { clearTimeout(this.drainTimer); this.drainTimer = -1 }
     this.ready = []
     let promise = new Promise<void>((resolve, reject) => {
@@ -1454,7 +1021,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       record.blockedNoncritical = false
       available = true
     }
-    if (available) { this.safe(() => record.subscriber!.onMailboxWritable()) }
+    if (available) { safe(() => record.subscriber!.onMailboxWritable()) }
   }
 
   private validEntry(record: ActorRecord, entry: MailboxEntry): boolean {
@@ -1472,7 +1039,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
 
   private widgetAlive(record: ActorRecord, entry: MailboxEntry): boolean {
     let widget = entry.lease.widget
-    return widget !== null && this.widgetActive(widget) && !this.disposed && !record.fenced &&
+    return widget !== null && this.widgetEvents.widgetActive(widget) && !this.disposed && !record.fenced &&
       this.validEntry(record, entry)
   }
 
@@ -1487,43 +1054,8 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     let widget = entry.lease.widget
     let eligible = !(widget instanceof AppRefreshChain) || entry.kind !== 'INITIALIZE' && entry.kind !== 'ACQUIRE' ||
       widget.current()
-    let allowed = widget === null || eligible && this.widgetActive(widget) || this.initializingUiLease(record, entry) !== null
+    let allowed = widget === null || eligible && this.widgetEvents.widgetActive(widget) || this.initializingUiLease(record, entry) !== null
     return allowed && !this.disposed && !record.fenced && this.validEntry(record, entry)
-  }
-
-  private isWidgetCommitUncertain(reason: string): boolean {
-    return reason === 'COMMIT_UNCERTAIN' || reason === 'STATE_COMMIT_UNCERTAIN' ||
-      reason.startsWith('STATE_COMMIT_UNCERTAIN at ')
-  }
-
-  private widgetDiagnostic(widget: WidgetEventChain, outcome: 'executed' | 'stale' | 'rejected' | 'failed',
-       reason: string, settle?: WidgetSettleResult, delivery?: WidgetSourceDeliveryResult): void {
-    if (reason === 'EXPIRED') { this.expireWidgetChain(widget); return }
-    if (widget instanceof AppRefreshChain) {
-      if (outcome === 'failed') { this.safe(() => console.warn('VERA-FORM APP refresh failed: ' + reason)) }
-      return
-    }
-    if (!(widget instanceof WidgetActionChain)) { return }
-    let active = this.widgetActive(widget)
-    if (outcome === 'failed' && this.isWidgetCommitUncertain(reason)) {
-      if (widget.closed || widget.commitUncertainReported) { return }
-      widget.commitUncertainReported = true
-      reason = 'COMMIT_UNCERTAIN'
-    } else if (!active) { return }
-    this.safe(() => widget.dependencies.diagnostic({ action: widget.action, outcome: outcome,
-      reason: reason, settle: settle, delivery: delivery }))
-  }
-
-  private async widgetResponse(record: ActorRecord, entry: MailboxEntry,
-      response: 'touch' | 'committed' | 'stale'): Promise<WidgetSourceDeliveryResult | undefined> {
-    let widget = entry.lease.widget
-    if (!(widget instanceof WidgetActionChain) || !this.widgetAlive(record, entry)) { return undefined }
-    try {
-      return await widget.dependencies.respond(widget.action.formId, response,
-        (): boolean => this.widgetAlive(record, entry), widget.hold)
-    } catch (_) {
-      return this.widgetAlive(record, entry) ? 'failed' : 'superseded'
-    }
   }
 
   private enqueueContinuation(record: ActorRecord, entry: MailboxEntry): void {
@@ -1539,159 +1071,31 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     this.kick(record)
   }
 
-  private async widgetCommitted(record: ActorRecord, entry: MailboxEntry, result: WidgetActorResult): Promise<void> {
-    let widget = entry.lease.widget!
-    if (widget.failed || !this.widgetAlive(record, entry)) { return }
-    if (result.effects > 0) {
-      if (widget.effect === null) { throw new Error('EFFECT_UNAVAILABLE') }
-      let continuation = new MailboxEntry('WIDGET_EFFECT', entry.lease)
+  private runWidgetTurn(record: ActorRecord, entry: MailboxEntry, widget: WidgetEventChain): void | Promise<void> {
+    let kind = entry.kind
+    let enqueue = (next: WidgetContinuationKind, afterRevision: number = 0): void => {
+      let continuation = new MailboxEntry(next, entry.lease)
+      continuation.afterRevision = afterRevision
       this.enqueueContinuation(record, continuation)
-    } else if (result.settlePending) {
-      let continuation = new MailboxEntry('WIDGET_SETTLE', entry.lease)
-      continuation.afterRevision = result.revision
-      this.enqueueContinuation(record, continuation)
-    } else {
-      let delivery = await this.widgetResponse(record, entry, 'committed')
-      this.widgetDiagnostic(widget, 'executed', '', undefined, delivery)
     }
-  }
-
-  private async runWidgetEntry(record: ActorRecord, entry: MailboxEntry): Promise<void> {
-    let widget = entry.lease.widget
-    if (!(widget instanceof WidgetActionChain)) { return }
-    let dependencies = widget.dependencies
-    let action = widget.action
-    let actor = record.actor!
-    try {
-      if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-      if (!actor.ready() || record.options.mode !== 'LIVE_PERSISTENT') {
-        throw new WidgetActionValidationError('ACTOR_UNAVAILABLE')
-      }
-      if (entry.kind === 'WIDGET_SETTLE') {
-        let started = this.now()
-        let settle: WidgetSettleResult
-        let reason = ''
-        try {
-          settle = await actor.runSettleTurn!(entry.afterRevision,
-            Math.min(dependencies.settleDeadlineMs, Math.max(0, widget.deadline - this.now())), (): void => {
-              if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-            })
-        } catch (error) {
-          let code = error instanceof AppActorTurnError ? error.code : (error as Error)?.message ?? ''
-          if (this.isWidgetCommitUncertain(code)) { throw error as Error }
-          if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-          if (!actor.ready() || (this.committedState(record.appId) ?? null) === null) { throw error as Error }
-          settle = { revision: this.committedState(record.appId)!.version.revision,
-            outcome: 'left', steps: 0, work: 0, durationMs: this.now() - started }
-          reason = 'SETTLE_FAILED'
-        }
-        if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-        if (!actor.ready() || (this.committedState(record.appId) ?? null) === null) {
-          throw new Error('COMMIT_UNCERTAIN')
-        }
-        let delivery = await this.widgetResponse(record, entry, 'committed')
-        this.widgetDiagnostic(widget, 'executed', reason, settle, delivery)
-        return
-      }
-      let checkDeadline = (): void => {
-        if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-      }
-      if (entry.kind === 'WIDGET_EFFECT') {
-        let text = await widget.effect!
-        widget.effect = null
-        checkDeadline()
-        let call: AppActorTurnCall = { entry: widget.effectHandler, args: [new VeraStringValue(text)], useState: true }
-        let result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)
-        await this.widgetCommitted(record, entry, result)
-        return
-      }
-      let current = await dependencies.refreshTarget(action)
-      if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-      if (!current) { throw new WidgetActionValidationError('TARGET_MISMATCH', true) }
-      validateWidgetSource(action, this.committedState(record.appId) ?? null)
-      let frame: LiveFrame | null
-      try { frame = await dependencies.prepareFrame(action) }
-      catch (error) {
-        if (error instanceof WidgetFrameError && error.result === 'OVERRUN') {
-          throw new WidgetActionValidationError('PREP_OVERRUN')
-        }
-        throw error as Error
-      }
-      if (!this.widgetAlive(record, entry)) { throw new WidgetActionValidationError('EXPIRED') }
-      let validateTarget = (): void => {
-        if (!dependencies.targetCurrent(action)) { throw new WidgetActionValidationError('TARGET_MISMATCH', true) }
-        validateWidgetSource(action, this.committedState(record.appId) ?? null)
-      }
-      let validate = (): void => {
-        checkDeadline()
-        validateTarget()
-      }
-      validateTarget()
-      if (frame === null) { throw new WidgetActionValidationError('PREP_UNAVAILABLE') }
-      let calls = validateWidgetDescriptor(action, frame, this.committedState(record.appId)!)
-      if (calls.length === 0) {
-        let delivery = await this.widgetResponse(record, entry, 'touch')
-        this.widgetDiagnostic(widget, 'executed', '', undefined, delivery)
-        return
-      }
-      let result = await actor.runWidgetAction!(calls, validate, checkDeadline)
-      if (result.revision <= action.sourceVersion.revision) { throw new Error('COMMIT_UNCERTAIN') }
-      await this.widgetCommitted(record, entry, result)
-    } catch (error) {
-      let alive = this.widgetAlive(record, entry)
-      let code = error instanceof AppActorTurnError ? error.code : (error as Error)?.message ?? ''
-      if (this.isWidgetCommitUncertain(code)) {
-        if (alive || widget.expired) { this.widgetDiagnostic(widget, 'failed', 'COMMIT_UNCERTAIN') }
-        return
-      }
-      if (!alive || widget.failed) { return }
-      if (error instanceof WidgetActionValidationError) {
-        let delivery = error.stale || error.reason === 'PREP_OVERRUN' ?
-          await this.widgetResponse(record, entry, 'stale') : undefined
-        this.widgetDiagnostic(widget, error.stale ? 'stale' : 'rejected', error.reason, undefined, delivery)
-      } else {
-        this.widgetDiagnostic(widget, 'failed', code)
-      }
+    let alive = (): boolean => entry.lease.widget === widget && this.widgetAlive(record, entry)
+    if (widget instanceof AppRefreshChain) {
+      let context: WidgetEntryContext = { actor: record.actor!, alive: alive, enqueue: enqueue }
+      return this.widgetEvents.runAppRefreshEntry(widget, kind === 'WIDGET_EFFECT' ? kind : 'APP_REFRESH',
+        context, (reason: string): void => this.appRefreshFailure(record, reason))
     }
-  }
-
-  private async runAppRefreshEntry(record: ActorRecord, entry: MailboxEntry, refresh: AppRefreshChain): Promise<void> {
-    let actor = record.actor!
-    let checkDeadline = (): void => {
-      if (!this.widgetAlive(record, entry) || this.now() >= refresh.effectDeadline) {
-        throw new WidgetActionValidationError('EXPIRED')
-      }
-    }
-    try {
-      checkDeadline()
-      if (entry.kind === 'WIDGET_EFFECT') {
-        let text = await refresh.effect!
-        refresh.effect = null
-        if (this.now() >= refresh.effectDeadline || !this.widgetAlive(record, entry)) { return }
-        let call: AppActorTurnCall = { entry: refresh.effectHandler, args: [new VeraStringValue(text)], useState: true }
-        let result = await actor.runWidgetEffectResult!([call], checkDeadline, checkDeadline)
-        if (result.effects > 0) { this.enqueueContinuation(record, new MailboxEntry('WIDGET_EFFECT', entry.lease)) }
-      } else {
-        if (!actor.hasWidgetRefresh?.() || !this.appRefreshAdmitted(refresh.request) || !refresh.current()) { return }
-        let validate = (): void => {
-          checkDeadline()
-          if (!refresh.current()) { throw new WidgetActionValidationError('TARGET_MISMATCH') }
-        }
-        let call: AppActorTurnCall = { entry: 'widgetRefresh', args: [], useState: true }
-        let result = await actor.runWidgetAction!([call], validate, validate)
-        refresh.completed = true
-        if (result.effects > 0 && refresh.effect !== null) {
-          this.enqueueContinuation(record, new MailboxEntry('WIDGET_EFFECT', entry.lease))
-        }
-      }
-    } catch (error) {
-      if (!refresh.failed && !(error instanceof WidgetActionValidationError)) { this.appRefreshFailure(record, (error as Error).message) }
+    if (widget instanceof WidgetActionChain) {
+      let context: WidgetActionEntryContext = { actor: record.actor!, alive: alive, enqueue: enqueue,
+        persistent: (): boolean => record.options.mode === 'LIVE_PERSISTENT',
+        committedState: (): StateSnapshot | null | undefined => this.committedState(record.appId) }
+      return this.widgetEvents.runWidgetEntry(widget, kind === 'WIDGET_EFFECT' || kind === 'WIDGET_SETTLE' ? kind : 'WIDGET_ACTION',
+        entry.afterRevision, context)
     }
   }
 
   private appRefreshFailure(record: ActorRecord, reason: string): void {
     StageTrace.emit(record, 'APP_REFRESH_FAILED', { reason: reason })
-    this.safe(() => console.warn('VERA-FORM APP refresh failed: ' + reason))
+    safe(() => console.warn('VERA-FORM APP refresh failed: ' + reason))
   }
 
   private runTurn(record: ActorRecord, entry: MailboxEntry): void | Promise<void> {
@@ -1751,8 +1155,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       return this.changeRuntime(record, entry)
     }
     let event = entry.lease.widget
-    if (event instanceof AppRefreshChain) { return this.runAppRefreshEntry(record, entry, event) }
-    if (event !== null) { return this.runWidgetEntry(record, entry) }
+    if (event !== null) { return this.runWidgetTurn(record, entry, event) }
     if (!record.initialized || !record.actor!.ready()) { throw new HostOperationFailure('ACTOR_NOT_READY') }
     let actor = record.actor!
     switch (entry.kind) {
@@ -1780,9 +1183,9 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       case 'APP_RESUME':
         return actor.resume(record.options.mode !== 'LIVE_PERSISTENT')
       case 'VIEW':
-        return this.render(record, false)
+        return this.publication.render(record, false)
       case 'DRAW':
-        return this.surfaceRender(record, entry.draws, false, 0)
+        return this.publication.surfaceRender(record, entry.draws, false, 0)
       case 'SURFACE_FRAME': {
         let started = this.now()
         if (entry.surface!.loopStartedAt !== undefined) { actor.beginSurfaceLoop(entry.surface!.loopStartedAt!) }
@@ -1796,7 +1199,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         let frameDraws: DrawRequest[] = entry.surface!.draws
         return attempt<void>(() => chain(actor.frameHandlers(actions, entry.surface!.elapsed), () => {
           if (this.disposed) { return }
-          return chain(this.surfaceRender(record, frameDraws, actor.viewDue(this.now()), this.now() - started), () => {
+          return chain(this.publication.surfaceRender(record, frameDraws, actor.viewDue(this.now()), this.now() - started), () => {
             if (record.turnFailed || this.disposed) { return }
             return chain(actor.surfaceSave(this.now(), this.editsPending(record)), (save: string): void => {
               StageTrace.emit(record, 'SURFACE_FRAME', {
@@ -1816,7 +1219,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         return attempt<void>(() => chain(actor.move(entry.input!.action, this.payload(entry.input!.payload)), () => {
           if (entry.inputSeq !== undefined) { record.appliedSeq = Math.max(record.appliedSeq, entry.inputSeq!) }
           if (this.disposed || entry.input!.draws.length === 0) { return }
-          return this.surfaceRender(record, entry.input!.draws, actor.viewDue(this.now()), this.now() - started)
+          return this.publication.surfaceRender(record, entry.input!.draws, actor.viewDue(this.now()), this.now() - started)
         }), (error: Error): void => {
           actor.clearEffects()
           this.report(record, 'move', error.message)
@@ -1856,7 +1259,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
               if (entry.lease.widget !== null && !this.widgetAlive(record, entry)) {
                 throw new WidgetActionValidationError('EXPIRED')
               }
-              if (record.frameSeq === frameSeq && !record.firstFrameFailed) { return this.render(record, false) }
+              if (record.frameSeq === frameSeq && !record.firstFrameFailed) { return this.publication.render(record, false) }
             })
           })
         })
@@ -1868,11 +1271,12 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         }
         record.initialized = true
         record.requiringFirstFrame = false
-        entry.appRefresh = entry.lease.ui && (entry.kind === 'INITIALIZE' || entry.reopen)
+        entry.appRefresh = entry.lease.ui && (entry.kind === 'INITIALIZE' || entry.reopen) &&
+          !this.consumeHeadlessAppRefresh(record)
         let refresh = entry.appRefresh ? record.actor!.runWidgetRefresh() : undefined
         return chain(refresh, (completed: boolean | void) => {
           if (completed === true && record.options.mode === 'LIVE_PERSISTENT') {
-            this.appRefreshCompleted.set(record.appId.split('/')[0], this.now())
+            this.widgetEvents.markAppRefreshed(record.appId.split('/')[0], this.now())
           }
           return chain(this.awaitFrames(record), () => {
             if (!this.startupAlive(record, entry) || !record.actor!.ready()) {
@@ -1999,20 +1403,20 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
           }
           record.effects.clear()
           committed = true
-          let publicationOwner = this.deliveryOwner(record)
+          let publicationOwner = this.publication.deliveryOwner(record)
           let cleanup = entry.kind === 'REPLACE' ? this.cleanupActor(oldActor) : undefined
           return chain(cleanup, () => {
             record.retiring = null
-            if (this.ownsDelivery(record, publicationOwner) && entry.lease.handle === handle &&
+            if (this.publication.ownsDelivery(record, publicationOwner) && entry.lease.handle === handle &&
                 publicationOwner.subscriber!.onActorHandle !== undefined) {
-              this.safe(() => publicationOwner.subscriber!.onActorHandle!(handle,
+              safe(() => publicationOwner.subscriber!.onActorHandle!(handle,
                 entry.kind === 'REPLACE' ? 'REPLACE' : 'PROMOTE'))
             }
             for (let delivery of deliveries) {
-              if (!this.ownsDelivery(record, publicationOwner)) { break }
-              this.safe(delivery)
+              if (!this.publication.ownsDelivery(record, publicationOwner)) { break }
+              safe(delivery)
             }
-            if (!this.ownsDelivery(record, publicationOwner) || !record.actor!.ready()) {
+            if (!this.publication.ownsDelivery(record, publicationOwner) || !record.actor!.ready()) {
               throw new HostOperationFailure('ACTOR_NOT_READY')
             }
             let refresh: boolean | void | Promise<boolean | void> = undefined
@@ -2023,7 +1427,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
             }
             return chain(refresh, (completed: boolean | void) => {
               if (completed === true && record.options.mode === 'LIVE_PERSISTENT') {
-                this.appRefreshCompleted.set(record.appId.split('/')[0], this.now())
+                this.widgetEvents.markAppRefreshed(record.appId.split('/')[0], this.now())
               }
               return chain(this.awaitFrames(record), () => {
                 if (this.disposed || record.fenced || !record.actor!.ready()) {
@@ -2158,16 +1562,8 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     return pending
   }
 
-  private hostVersion(record: ActorRecord, version?: AppActorTurnVersion): HostStateVersion {
-    let result: HostStateVersion = version === undefined ?
-      { runtimeMode: record.options.mode, vmGeneration: record.vmGeneration, stateRevision: record.stateRevision } :
-      { runtimeMode: version.mode, vmGeneration: version.vmGeneration, stateRevision: version.stateRevision }
-    validateHostVersion(result)
-    return result
-  }
-
   private alignVersion(record: ActorRecord, version: AppActorTurnVersion): void {
-    let next = this.hostVersion(record, version)
+    let next = this.publication.hostVersion(record, version)
     if (next.runtimeMode !== record.options.mode) { throw new HostOperationFailure('ACTOR_NOT_READY') }
     let changed = record.vmGeneration !== next.vmGeneration
     record.vmGeneration = next.vmGeneration
@@ -2203,16 +1599,11 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       for (let lease of renewed) {
         if (!lease.ui) { continue }
         let handle = lease.handle
-        let owner = this.deliveryOwner(record)
+        let owner = this.publication.deliveryOwner(record)
         owner.lease = lease
-        this.deliver(record, () => subscriber!.onActorHandle!(handle), owner)
+        this.publication.deliver(record, () => subscriber!.onActorHandle!(handle), owner)
       }
     }
-  }
-
-  private publicationFence(record: ActorRecord): HostPublicationFence {
-    return { incarnation: record.actor!, appId: record.appId, runtimeMode: record.options.mode,
-      vmGeneration: record.vmGeneration }
   }
 
   private createActor(record: ActorRecord): void {
@@ -2235,16 +1626,16 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         if (current !== null && current.inputSeq !== undefined) {
           record.appliedSeq = Math.max(record.appliedSeq, current.inputSeq!)
         }
-        let frame = this.render(record, reveal, this.hostVersion(record, version))
+        let frame = this.publication.render(record, reveal, this.publication.hostVersion(record, version))
         if (frame instanceof Promise) { record.frames.push(frame) }
         return frame
       },
       snapshot: (encoded: string, version?: AppActorTurnVersion): void => {
         if (!owns() || record.subscriber === null) { return }
-        let snapshot = makeStateSnapshot(record.appId, encoded, this.hostVersion(record, version))
+        let snapshot = makeStateSnapshot(record.appId, encoded, this.publication.hostVersion(record, version))
         let subscriber = record.subscriber!
         if (snapshot !== null) {
-          this.deliver(record, () => {
+          this.publication.deliver(record, () => {
             record.snapshotSeq++
             subscriber.onStateSnapshot(encoded, snapshot!)
           })
@@ -2253,183 +1644,26 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       saved: (projectId: string): void => {
         if (!this.records.has(record) || record.actor !== actor || record.options.mode !== 'LIVE_PERSISTENT' ||
             projectId !== record.options.persistKey.split('/')[0]) { return }
-        if (record.current !== null && record.current!.lease.widget !== null &&
-            !this.startupAlive(record, record.current!)) { return }
-        let reason: CardRefreshSaveReason = record.current?.lease.widget instanceof WidgetActionChain ? 'action' :
-          record.current?.lease.widget instanceof AppRefreshChain || record.current?.appRefresh === true ? 'app' : 'save'
-        this.safe(() => this.stateSaved(projectId, reason))
-        if (owns() && record.subscriber !== null) {
+        let current = record.current
+        let widget = current?.lease.widget
+        let expired = current !== null && current.lease.widget !== null && !this.startupAlive(record, current)
+        if (expired && !(widget instanceof WidgetActionChain)) { return }
+        let reason: CardRefreshSaveReason = widget instanceof WidgetActionChain ? 'action' :
+          widget instanceof AppRefreshChain || current?.appRefresh === true ? 'app' : 'save'
+        safe(() => this.stateSaved(projectId, reason))
+        if (!expired && owns() && record.subscriber !== null) {
           let subscriber = record.subscriber!
-          this.deliver(record, () => subscriber.onStateSaved(projectId))
+          this.publication.deliver(record, () => subscriber.onStateSaved(projectId))
         }
       },
       effects: (effects: HostEffect[], version?: AppActorTurnVersion): void => {
-        if (owns()) { this.deliverEffects(record, effects, this.hostVersion(record, version)) }
+        if (owns()) { this.deliverEffects(record, effects, this.publication.hostVersion(record, version)) }
       },
       error: (kind: string, message: string): void => { if (owns()) { this.report(record, kind, message) } }
     }
     actor = this.actorFactory === null ? new AppActor(callbacks, record) :
       this.actorFactory!(callbacks, record)
     record.actor = actor
-  }
-
-  private read<T>(record: ActorRecord, kind: string, run: () => T | Promise<T>): T | Promise<T> {
-    let previous = record.readKind
-    record.readKind = kind
-    return attempt<T>(() => chain(run(), (value: T): T => {
-      record.readKind = previous
-      return value
-    }), (error: Error): T => {
-      record.readKind = previous
-      throw error
-    })
-  }
-
-  private render(record: ActorRecord, reveal: boolean,
-      version: HostStateVersion = this.hostVersion(record)): void | Promise<void> {
-    if (this.disposed || record.destroyed) { return }
-    if (record.current !== null && record.current!.lease.widget !== null &&
-        !this.startupAlive(record, record.current!)) { return }
-    let turnKind = record.current?.kind
-    let owner = this.deliveryOwner(record)
-    if (owner.subscriber === null && record.initialized && !record.requiringFirstFrame &&
-        (turnKind === 'APP_REFRESH' || turnKind === 'WIDGET_ACTION' || turnKind === 'WIDGET_EFFECT' || turnKind === 'WIDGET_SETTLE')) {
-      if (this.ownsDelivery(record, owner, true)) { record.frameSeq++ }
-      return
-    }
-    let started = this.now()
-    let actor = record.actor!
-    let current = (): boolean => {
-      let entry = record.current
-      if (owner.subscriber === null && entry !== null && owner.lease === entry.lease) {
-        let ui = this.initializingUiLease(record, entry)
-        if (ui !== null) {
-          owner.subscriber = record.subscriber
-          owner.lease = ui
-        }
-      }
-      return this.ownsDelivery(record, owner, true)
-    }
-    return attempt<void>(() => chain(this.read(record, 'view', () => actor.view()), (view: VeraUiNode | null) => {
-      if (!current()) { return }
-      if (view === null && record.requiringFirstFrame) {
-        this.failFirstFrame(record)
-        return
-      }
-      if (owner.subscriber === null) { record.frameSeq++; return }
-      return this.deliverFrame(record, view, [], reveal, [0, 0, this.now() - started], version, owner)
-    }), (error: Error): void => {
-      if (!current()) { return }
-      this.failFirstFrame(record)
-      let kind = record.current?.kind
-      if (kind !== 'WIDGET_ACTION' && kind !== 'WIDGET_EFFECT') { this.report(record, 'view', error.message) }
-    })
-  }
-
-  private failFirstFrame(record: ActorRecord): void {
-    if (!record.requiringFirstFrame) { return }
-    record.firstFrameFailed = true
-    if (record.current !== null &&
-        (record.current!.kind === 'INITIALIZE' || record.current!.kind === 'REPLACE')) {
-      record.actor!.cancel()
-    }
-  }
-
-  private surfaceRender(record: ActorRecord, draws: DrawRequest[], withView: boolean,
-      handlersMs: number): void | Promise<void> {
-    if (this.disposed || record.destroyed) { return }
-    let gfx: Object[] = []
-    let actor = record.actor!
-    let owner = this.deliveryOwner(record)
-    let version = this.hostVersion(record)
-    let started = this.now()
-    let current: DrawRequest | null = null
-    let drawNext = (index: number): void | Promise<void> => {
-      for (let i = index; i < draws.length; i++) {
-        if (this.disposed || record.destroyed || record.actor !== actor) { return }
-        let draw = draws[i]
-        current = draw
-        let ops = this.read(record, 'draw', () => actor.draw(draw.entry))
-        let append = (value: GfxOp[]): void => {
-          let item: SurfaceGfx = { nodeId: draw.nodeId, surfaceRevision: draw.surfaceRevision, ops: value }
-          gfx.push(item)
-          StageTrace.emit(record, 'DRAW', { nodeId: draw.nodeId, result: 'OK' })
-        }
-        if (ops instanceof Promise) { return chain(ops, (value: GfxOp[]) => {
-          append(value)
-          return drawNext(i + 1)
-        }) }
-        append(ops)
-      }
-    }
-    let failed = false
-    return chain(attempt<void>(() => drawNext(0), (error: Error): void => {
-      failed = true
-      if (!this.ownsDelivery(record, owner)) { return }
-      if (current !== null) { StageTrace.emit(record, 'DRAW', { nodeId: current.nodeId, result: 'ERROR' }) }
-      actor.clearEffects()
-      this.report(record, 'draw', error.message)
-    }), () => {
-      if (failed || !this.ownsDelivery(record, owner)) { return }
-      let drawMs = this.now() - started
-      started = this.now()
-      let view = withView ? attempt<VeraUiNode | null>(() => this.read(record, 'view', () => actor.view()), (error: Error): null => {
-        if (this.ownsDelivery(record, owner)) { this.report(record, 'view', error.message) }
-        return null
-      }) : null
-      return chain(view, (node: VeraUiNode | null) => {
-        if (!this.ownsDelivery(record, owner) || withView && node === null && gfx.length === 0) { return }
-        return this.deliverFrame(record, node, gfx, false, [handlersMs, drawMs, this.now() - started], version, owner)
-      })
-    })
-  }
-
-  private deliverFrame(record: ActorRecord, view: Object | null, gfx: Object[], reveal: boolean,
-      timing: number[], version: HostStateVersion = this.hostVersion(record),
-      owner: HostDeliveryOwner = this.deliveryOwner(record)): void | Promise<void> {
-    if (!this.ownsDelivery(record, owner)) { return }
-    let fence = owner.fence
-    let subscriber = owner.subscriber!
-    let appliedSeq = record.appliedSeq
-    let actor = record.actor!
-    let scenes: SceneDraw[] = []
-    let nodes: VeraUiNode[] = view === null ? [] : [view as VeraUiNode]
-    let nextId = 1
-    let buildNext = (): void | Promise<void> => {
-      while (nodes.length > 0) {
-        if (this.disposed || record.destroyed || record.actor !== actor || !this.ownsDelivery(record, owner, false, false)) { return }
-        let node = nodes.pop()!
-        node.id = nextId++
-        for (let index = node.children.length - 1; index >= 0; index--) { nodes.push(node.children[index]) }
-        if (node.kind === 'world') {
-          if (!this.ownsDelivery(record, owner)) { return }
-          let spec = this.read(record, 'world', () => actor.buildScene(node.label))
-          let nodeId = node.id
-          if (spec instanceof Promise) {
-            return chain(spec, (value: WorldSpec) => {
-              if (!this.ownsDelivery(record, owner)) { return }
-              scenes.push({ nodeId: nodeId, spec: value })
-              return buildNext()
-            })
-          }
-          scenes.push({ nodeId: nodeId, spec: spec })
-        }
-      }
-    }
-    return attempt<void>(() => chain(buildNext(), () => {
-      if (this.disposed || record.destroyed || record.actor !== actor) { return }
-      if (!this.ownsDelivery(record, owner)) { return }
-      let frame = makeRevisionedFrame({ appId: fence.appId, vmGeneration: version.vmGeneration,
-        frameSeq: ++record.frameSeq, appliedSeq: appliedSeq, reveal: reveal,
-        view: view, gfx: gfx, timing: timing, scenes: view === null ? undefined : scenes }, version)
-      StageTrace.frame(record, view, reveal)
-      this.deliver(record, () => subscriber.onViewFrame(frame), owner)
-    }), (error: Error): void => {
-      if (!this.ownsDelivery(record, owner)) { return }
-      actor.clearEffects()
-      this.failFirstFrame(record)
-      this.report(record, 'WORLD', 'World error: ' + error.message)
-    })
   }
 
   private deliverEffects(record: ActorRecord, effects: HostEffect[], version: HostStateVersion): void {
@@ -2447,19 +1681,27 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
       let request = makeRevisionedEffect({ appId: appId, vmGeneration: version.vmGeneration,
         effectId: id, kind: effect.kind, rawTarget: effect.rawTarget, params: params,
         resultHandler: effect.resultHandler, mode: effect.rawMode.length > 0 ? effect.rawMode : 'background' }, version)
-      if (request === null) { continue }
+      if (request === null) {
+        if (widget instanceof WidgetActionChain) { widget.effectRejected = true }
+        continue
+      }
       if (widget !== null) {
         if (!this.widgetAlive(record, record.current!) || widget.failed) { return }
         if (effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0 || widget.effect !== null) {
-          widget.failed = true
-          this.widgetDiagnostic(widget, 'failed', 'EFFECT_UNAVAILABLE')
+          if (widget instanceof WidgetActionChain) {
+            // Committed already: widgetCommitted answers the card and reports the dropped effect.
+            widget.effectRejected = true
+          } else {
+            widget.failed = true
+            this.widgetEvents.widgetDiagnostic(widget, 'failed', 'EFFECT_UNAVAILABLE')
+          }
           return
         }
         widget.effectHandler = effect.resultHandler
         let started = this.now()
         let remaining = Math.max(0, Math.min(widget.deadline - started, widget.grant.remainingMs()))
         let budget = widget instanceof WidgetActionChain ? Math.min(WIDGET_EFFECT_TIMEOUT_MS, widget.dependencies.effectTimeoutMs,
-          Math.max(0, widget.deadline - started - widget.dependencies.effectResultReserveMs)) :
+          Math.max(0, remaining - widget.dependencies.effectResultReserveMs)) :
           Math.floor(Math.min(WIDGET_EFFECT_TIMEOUT_MS, remaining) / 2)
         if (widget instanceof AppRefreshChain) {
           widget.effectDeadline = started + Math.min(WIDGET_EFFECT_TIMEOUT_MS, remaining)
@@ -2482,10 +1724,10 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
           timer = setTimeout((): void => complete('error WIDGET_EFFECT_TIMEOUT'), budget)
           let finish = (text: string): void => {
             if (done) { return }
-            if (!this.widgetActive(widget!)) { complete('error WIDGET_EFFECT_EXPIRED'); return }
+            if (!this.widgetEvents.widgetActive(widget!)) { complete('error WIDGET_EFFECT_EXPIRED'); return }
             complete(text)
           }
-          if (!this.widgetActive(widget!)) { complete('error WIDGET_EFFECT_EXPIRED'); return }
+          if (!this.widgetEvents.widgetActive(widget!)) { complete('error WIDGET_EFFECT_EXPIRED'); return }
           try {
             let work = widget instanceof WidgetActionChain ? widget.dependencies.effect(request!) : sourceFetch(effect.values)
             work.then(finish, (): void => finish('error WIDGET_EFFECT_FAILED'))
@@ -2494,7 +1736,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         continue
       }
       StageTrace.associateEffectOwner(request, record)
-      this.deliver(record, (): void => {
+      this.publication.deliver(record, (): void => {
         if (lease.state === 'RELEASED' || lease.record !== record) { return }
         let pending = new PendingEffect()
         pending.handler = request!.resultHandler
@@ -2522,7 +1764,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     if (widget !== null && this.initializingUiLease(record, current!) === null) {
       if (current!.kind === 'WIDGET_SETTLE') { return }
       widget.failed = true
-      this.widgetDiagnostic(widget, 'failed', message)
+      this.widgetEvents.widgetDiagnostic(widget, 'failed', message)
       return
     }
     let normalized: string = kind.toLowerCase()
@@ -2557,40 +1799,13 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     if (this.disposed || record.destroyed || record.subscriber === null) { return }
     let inputSeq = record.current === null ? undefined : record.current!.inputSeq
     if (normalized === 'state' && message === 'STATE_RECOVERY') {
-      let owner = this.deliveryOwner(record)
-      if (this.ownsDelivery(record, owner)) {
-        this.safe(() => owner.subscriber!.onError(normalized, message))
+      let owner = this.publication.deliveryOwner(record)
+      if (this.publication.ownsDelivery(record, owner)) {
+        safe(() => owner.subscriber!.onError(normalized, message))
       }
       return
     }
-    this.deliver(record, () => record.subscriber!.onError(normalized, message, inputSeq))
-  }
-
-  private deliveryOwner(record: ActorRecord): HostDeliveryOwner {
-    let current = record.current
-    let lease = current === null ? null : this.initializingUiLease(record, current) ?? current.lease
-    return { fence: this.publicationFence(record), subscriber: record.subscriber, lease: lease }
-  }
-
-  private ownsDelivery(record: ActorRecord, owner: HostDeliveryOwner, headless: boolean = false,
-      checkDeadline: boolean = true): boolean {
-    return !this.disposed && !record.destroyed && !record.fenced && (headless || owner.subscriber !== null) &&
-      record.subscriber === owner.subscriber && sameHostPublication(owner.fence, this.publicationFence(record)) &&
-      (owner.lease === null || owner.lease!.record === record && owner.lease!.state !== 'RELEASED' &&
-        (owner.lease!.widget === null || this.widgetActive(owner.lease!.widget!, checkDeadline)))
-  }
-
-  private deliver(record: ActorRecord, callback: () => void,
-      owner: HostDeliveryOwner = this.deliveryOwner(record)): void {
-    let delivery = (): void => {
-      if (this.ownsDelivery(record, owner)) { this.safe(callback) }
-    }
-    if (record.deliveries !== null) { record.deliveries!.push(delivery) }
-    else { delivery() }
-  }
-
-  private safe(callback: () => void): void {
-    try { callback() } catch (_) {}
+    this.publication.deliver(record, () => record.subscriber!.onError(normalized, message, inputSeq))
   }
 
   private discard(record: ActorRecord, predicate: (entry: MailboxEntry) => boolean,

@@ -480,7 +480,9 @@ const gfxRetained = {
   discovery: {
     'components/VeraPreview.ets': 'aa261fc71c4bf362006f4f86acf13a940da91bf78d9fe62bf6dc285a9e4690e8',
     'runtime/AppActor.ets': '493a11298735c81823d729a7791788274732ec53f97946f89746b7fe48ee8dc3',
-    'runtime/InProcessHost.ets': 'ca74bd07a578fe62f05ae8a3c506a1b440a5dfb67205a547007c56d04242079f',
+    'runtime/HostPublication.ets': '0cef6368637cb5a8d6ab8b64bd46dd593621646a78b81eb50e232f613b6e2d1e',
+    'runtime/HostRecords.ets': '0cef6368637cb5a8d6ab8b64bd46dd593621646a78b81eb50e232f613b6e2d1e',
+    'runtime/InProcessHost.ets': '58c4156f2c6f7b337baaab9d64423138f925977e0a8fce190cf95a990ebb0d46',
     'runtime/WidgetActionValidation.ets': '58c4156f2c6f7b337baaab9d64423138f925977e0a8fce190cf95a990ebb0d46',
     'vera/agent/AgentAppContract.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'vera/GfxPaint.ets': 'f9c697b9f74b0e4feab21291138c372355f1586414194abcb11b6ca8387d63fc',
@@ -505,7 +507,7 @@ const gfxRetained = {
   inventory: {
     'components/VeraPreview.ets': [3, 15, '2d20b6c9b6c38109f5ad60d9948967fade431cfeaa71420a2a1c2c0246a53acb'],
     'runtime/AppActor.ets': [1, 2, '042951ddc09800a9261a3bb64b951a7ffead278089674fa719bc9bc30d4db684'],
-    'runtime/InProcessHost.ets': [1, 17, '0666c8d6fc96df58356d54b7da505332e3c9a0d84902b1ca4a09b7df97366185'],
+    'runtime/HostPublication.ets': [1, 17, '23b71a4ae8e2d6f4c2ccada5528abe440c00531456092ec10b622f9589862fa1'],
     'vera/agent/AgentAppContract.ets': [1, 1, '87c02519200ea73a7ef3272403db286783388d94b9870fe7e9fe7fb9b903374a'],
     'vera/GfxPaint.ets': [11, 175, 'f6e6ff552ed462cb94f2b8c4fd21c7d0158adde6d9e1d72277694737170be346'],
     'vera/VeraCompiler.ets': [1, 32, '3d6491a196a7c186a4fed829b000f2dea8f5f555ef444db5469aa6881116cc6d'],

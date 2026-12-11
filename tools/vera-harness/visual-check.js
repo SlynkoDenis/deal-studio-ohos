@@ -131,7 +131,7 @@ function injectEffects(probe,effects) {
   const current=record.current, sequence=record.effectSeq
   record.current={lease:record.leases.get(probe.handle.leaseId)}
   record.effectSeq=effect.id-1
-  try { probe.runtime.deliverEffects(record,[effect],probe.runtime.hostVersion(record)) }
+  try { probe.runtime.deliverEffects(record,[effect],probe.runtime.publication.hostVersion(record)) }
   finally { record.current=current;record.effectSeq=Math.max(sequence,effect.id) }
  }
 }
