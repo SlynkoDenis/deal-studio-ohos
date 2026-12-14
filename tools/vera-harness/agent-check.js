@@ -471,9 +471,9 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
       const {host} = replayHost('egg', {jev: JSON.stringify(egg)})
       const jevPlan = host.askJev
       host.language = 'VERA-L'
-      const seen = {systems: [], users: [], lookups: []}
+      const seen = {systems: [], users: [], lookups: [], phone: []}
       host.askCode = async (system, user) => { seen.systems.push(system); seen.users.push(user); return replies.length > 1 ? replies.shift() : replies[0] }
-      host.lookup = async need => { seen.lookups.push(need); return lookup }
+      host.lookup = async (need, phone) => { seen.lookups.push(need); seen.phone.push(phone); return lookup }
       host.askJev = async body => JSON.parse(body).questions['does.0'] ?
         JSON.stringify({answers: {'does.0': {probabilities: {yes: 0.9, no: 0.1}}}}) : jevPlan(body)
       return {host, seen}
@@ -483,6 +483,9 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.ok(r.vbc2.length > 0, r.note)
     assert.ok(r.source.includes(alarm))
     assert.equal(seen.lookups.length, 1)
+    // The need is one the plan says the phone does, and the lookup is told so: with nothing found, it is what gets asked
+    // again just under the cutoff (AgentAppHost.ets).
+    assert.deepEqual(seen.phone, [true])
     assert.match(seen.users[0], /Phone functions found/)
     assert.match(seen.systems[0], /calling ONLY targets from/)
     // A need worded as something to do inside the app that the app cannot do is not refused when a function found does the nearest thing.
@@ -513,7 +516,7 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     const c = loadVera('VeraCompose')
     const {writeHole} = loadVera('agent/AgentHole')
     const sketch = c.parseSketch(fixture('tip', 'sketch.json'))
-    sketch.values[0].formula = 'bill * pct / 100'
+    sketch.values[0].formula = 'billAmount * tipPercent / 100'
     const plan = c.wholeScreenPlan(sketch, false)
     assert.deepEqual(plan.slots.filter(s => s.worked).map(s => s.need), [plan.slots.find(s => s.need.startsWith('shows Tip')).need])
     const {host} = replayHost('tip')
@@ -537,11 +540,23 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
       assert.ok(!c.wholeScreenPlan(live, false).slots.find(s => s.need.startsWith('shows Tip')).worked)
       assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'tipAmount * 2'})), false)
       assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'billAmount * 2'})), true)
-      assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'x.rate * 2'})), true)
+      assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'x.rate * 2'})), false)
+    }
+    // A formula naming something the screen does not have is not one the plan works out: it cannot bind, and what it needs
+    // is likely the phone's own, so it is looked up like any other need.
+    {
+      const bare = c.parseSketch(fixture('tip', 'sketch.json'))
+      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'freeBytes / 1000000000'})), false)
+      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'billAmount / 1000000000'})), true)
+      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'entries.total'})), false)
+      const storage = c.parseSketch(fixture('tip', 'sketch.json'))
+      storage.values[0].formula = 'freeBytes / 1000000000'
+      const bad = c.wholeScreenPlan(storage, false).slots.find(s => s.need.startsWith('shows Tip'))
+      assert.ok(!bad.worked)
     }
     // A figure over the entries that a record_log leaves to the section (replaceList) is the plan's formula too; without
     // one it is looked up as before.
-    for (const formula of ['entries.total', '']) {
+    for (const formula of ['entryTotal', '']) {
       const x = c.readComposition(fixture('expenses', 'jev-answer.json'), c.parseSketch(fixture('expenses', 'sketch.json')))
       x.sketch.values[0].formula = formula
       c.replaceList(x, 'record_log')

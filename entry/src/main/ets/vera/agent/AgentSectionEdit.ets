@@ -86,7 +86,7 @@ export async function prepareSectionEdit(c: Composition, change: string, prompt:
   out.change = change
   out.prompt = prompt
   if (writtenSectionAt(c) >= 0 && host.handleCodeRequest !== null && host.language.length > 0) {
-    out.phone = await host.lookup(change)
+    out.phone = await host.lookup(change, false)
     checkAgent(host)
   }
   return out

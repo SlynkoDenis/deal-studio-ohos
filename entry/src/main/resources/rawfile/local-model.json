@@ -1,26 +1,17 @@
 {
-  "name": "vera-v2-qwen3.5-0.8b-base",
-  "label": "VERA v2 Qwen3.5 0.8B",
+  "name": "vera-v3-qwen3.5-0.8b-base",
+  "label": "VERA v3 Qwen3.5 0.8B",
   "template": "qwen3.5",
-  "nCtx": 16384,
+  "nCtx": 8192,
   "requestsV2": true,
-  "requestIndex": "370a6e0e8d0d",
+  "requestIndex": "489d9f5e5d5f",
+  "formOnly": true,
   "rewrites": false,
   "files": {
     "base": {
-      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/9ca127c48d22820faa60f083b40fa4d34813f31d/base-q4_k_m.gguf",
+      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/5aef43ed4636ac466f8953321098da3e9def08f2/base-q4_k_m.gguf",
       "bytes": 529296864,
-      "sha256": "ab3045821e7cd309c9a331012271be54b74674b8e4d766beda7e2d541005d671"
-    },
-    "refine": {
-      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/9ca127c48d22820faa60f083b40fa4d34813f31d/refine/refine-lora.gguf",
-      "bytes": 20468032,
-      "sha256": "df3dd039992319713ad2de9e249187de3cc6f3efc4561506a68a8a05e8c3cbb3"
-    },
-    "repair": {
-      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/9ca127c48d22820faa60f083b40fa4d34813f31d/repair/repair-lora.gguf",
-      "bytes": 20468032,
-      "sha256": "c0f2505b76111635aa4d79badcefa8f20886efc9b0a9c0c76a5f8eff992c58bd"
+      "sha256": "1e6c8de2ddef085fe33c7ecc7951cc0144ca2a99f729dbc6ee8c7a55bc49ddb7"
     }
   }
 }

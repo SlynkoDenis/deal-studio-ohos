@@ -190,7 +190,7 @@ export async function rewriteProgram(source: string, change: string, prompt: str
     out.failed = 'no model to write the program again with'
     return out
   }
-  let found = await host.lookup(change)
+  let found = await host.lookup(change, false)
   checkAgent(host)
   for (let attempt = 0; attempt < 2 && out.source.length === 0; attempt++) {
     checkAgent(host)

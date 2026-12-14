@@ -16,7 +16,7 @@ import { prepareHole, resumeHole, PreparedHole } from './AgentHole'
 import { PreparedSections } from '../SectionFill'
 import { copyPrepared } from '../PreparedData'
 import { AgentQuestion, Asked, PersonAnswer, askBlocking } from './AgentQuestions'
-import { Replaced, inputsOnlyForCustom, composePlanEnabled, provisionalProgram, sketchPlan, assembleProgram, screenPlan, partCount, customInputs, partsContract, dropProvided, formulaNamesId, ComposeResult, Composition, Sketch, SketchInput, SketchLive } from '../VeraCompose'
+import { Replaced, inputsOnlyForCustom, composePlanEnabled, provisionalProgram, sketchPlan, assembleProgram, screenPlan, partCount, customInputs, partsContract, dropProvided, ComposeResult, Composition, Sketch, SketchInput, SketchLive } from '../VeraCompose'
 import { ScreenPlan, PlanSlot, PlanComponent, assemblePlan, FILL_BLOCK, FILL_PART, FILL_REPORTED } from '../ScreenPlan'
 import { compileVeraSource } from '../VeraCompiler'
 import { Repaired, settleProgram, checkProgram } from './AgentRepair'
@@ -24,7 +24,7 @@ import { FragmentSpec } from '../VeraTemplates'
 import { buildSlotRequest, readSlotValues, specsOf } from '../VeraSectionCompose'
 import { buttonsOnScreen, claimsDone, claimsUndone, putBack } from './AgentClaims'
 import { composeNeeds } from '../NeedsChoose'
-import { NEED_ACTION, NEED_FIGURE, NEED_LIVE, Need } from '../NeedsPlan'
+import { NEED_ACTION, NEED_LIVE, workedNeedIds } from '../NeedsPlan'
 import { AlignResult, alignCandidates, alignIsEnabled, alignLeftovers } from './AgentAlign'
 import { Composition as ScreenRecord, compositionFromPlan, rebuilds } from '../VeraComposition'
 import { holeBodiesBySlot } from '../VeraHoles'
@@ -350,16 +350,12 @@ async function prepareApp(saved: PreparedAgent, host: AgentHost): Promise<void> 
   plan.prompt = request.prompt
   plan.globals.set('__HEADER_STYLE__', 'none')
   plan.globals.set('__TITLE__', typeof app.base['title'] === 'string' ? app.base['title'] as string : 'App')
-  // A figure over a live figure, directly or through a figure before it, is looked up as any other need (PlanSlot.worked).
-  let idOf = (n: Need): string => typeof n.raw['id'] === 'string' ? n.raw['id'] as string : ''
-  let live: string[] = app.needs.filter((n: Need): boolean => n.type === NEED_LIVE).map(idOf).filter((id: string): boolean => id.length > 0)
+  // A figure the plan works out whole by its own formula is not looked up; one over a live figure, or over a name the app
+  // does not have, is looked up as any other need (workedNeedIds, PlanSlot.worked).
+  let worked = workedNeedIds(app)
   for (let n of app.needs) {
-    let raw = n.raw['formula']
-    let formula = typeof raw === 'string' ? (raw as string).trim() : ''
-    let readsLive = live.some((l: string): boolean => formulaNamesId(formula, l))
-    if (n.type === NEED_FIGURE && readsLive && idOf(n).length > 0) { live.push(idOf(n)) }
-    plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE).worked =
-      n.type === NEED_FIGURE && formula.length > 0 && !readsLive
+    let id = typeof n.raw['id'] === 'string' ? n.raw['id'] as string : ''
+    plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE).worked = id.length > 0 && worked.has(id)
   }
   result.screen = plan
   result.plan = JSON.stringify(app)

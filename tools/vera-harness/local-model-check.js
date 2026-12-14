@@ -88,7 +88,7 @@ assert.equal(settings.useLocalModel(), true)
 assert.equal(settings.hasApiKey(), true, 'a change needs no cloud key')
 assert.equal(settings.hasCloudKey(), false, 'a new screen\'s plan does')
 assert.equal(settings.isDeepSeek(), false, 'no thinking fields for the model on the phone')
-assert.equal(settings.getModel(), 'vera-v2-qwen3.5-0.8b-base')
+assert.equal(settings.getModel(), 'vera-v3-qwen3.5-0.8b-base')
 assert.equal(settings.getCloudModel(), 'deepseek-flash')
 assert.equal(settings.providerLabel(), 'On-device')
 local.initLocalModel('/data/files')
@@ -309,7 +309,8 @@ const run = async () => {
     lp.noteLocalLanguage(L)
     // A release trained so is sent the form alone (formOnly); an earlier one the cloud's prompt with the language cut, its rules kept.
     const {LOCAL_MODEL} = loadVera('LocalModelConfig')
-    assert.equal(LOCAL_MODEL.formOnly, false, 'VERA v2 was trained with the rules')
+    const trained = LOCAL_MODEL.formOnly
+    assert.equal(trained, true, 'VERA v3 was trained on the form alone')
     for (const formOnly of [false, true]) {
       LOCAL_MODEL.formOnly = formOnly
       native.replies.push({text: '<classes>\n</classes>'})
@@ -319,6 +320,7 @@ const run = async () => {
     }
     LOCAL_MODEL.formOnly = false
     assert.equal(lp.localMessages([{role: 'system', content: systems[3]}, {role: 'user', content: 'x'}])[0].content, systems[3].slice(L.length).trimStart())
+    LOCAL_MODEL.formOnly = trained
     // Make widget's request carries every constructor a card may use, before what the program was made for.
     const {widgetSignatures, BLOCK_HEAD} = loadVera('LocalSignatures')
     const asked = 'The program:\nfunction view(s) {}\n\nIt was made for: a counter\n\nThe home-screen widget should show: the count'
@@ -379,7 +381,7 @@ const run = async () => {
     assert.equal(sent.length, 1)
     // Each call is put down to whoever answered it, so the run is priced and named per call, not by the switch (PR #70 review).
     const calls = deepseek.getSideCalls().map(c => [c.purpose, c.model, c.onPhone, c.ok])
-    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v2-qwen3.5-0.8b-base', true, true]])
+    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v3-qwen3.5-0.8b-base', true, true]])
     settings.apiKey = ''
     delete globalThis.__veraHttp
   }
@@ -402,13 +404,15 @@ const run = async () => {
     const n = native.params.length
     native.replies.push({text: 'ok'})
     await local.localChatBody({messages: change})
-    assert.equal(native.params[n].adapter, 'refine', 'the release the phone uses (VERA v2) has both: a change goes to refine')
-    assert.deepEqual(LOCAL_MODEL.adapters.map(x => [x.name, x.file]), [['refine', LOCAL_MODEL.name + '-refine.gguf'], ['repair', LOCAL_MODEL.name + '-repair.gguf']])
+    // The release the phone uses (VERA v3) has no adapters at all: every request goes to the one model, and no adapter
+    // path is loaded. A release that names them is still read and still routed -- the lines above are that rule.
+    assert.equal(native.params[n].adapter, '', 'VERA v3 answers everything with the model itself')
+    assert.deepEqual(LOCAL_MODEL.adapters, [], 'VERA v3 is one file')
     assert.equal(native.initConfig.n_ctx, LOCAL_MODEL.nCtx, 'loaded with the context local-model.json gives')
     assert.ok(native.initConfig.model_path.endsWith('/models/' + LOCAL_MODEL.name + '.gguf'))
-    assert.ok(native.initConfig.refine_path.endsWith('/models/' + LOCAL_MODEL.name + '-refine.gguf'))
+    assert.equal(native.initConfig.refine_path, undefined, 'no adapter to load')
   }
-  console.log('local-model: a change and a repair are sent to their adapters')
+  console.log('local-model: a change and a repair are sent to their adapters, and this release has none')
   // A <think> block written anyway is neither shown nor part of the answer, with calls or without.
   {
     const shownOf = async text => {
@@ -478,7 +482,7 @@ const run = async () => {
     assert.equal(modelConfig.LOCAL_MODEL.requestIndex, JSON.parse(rawfile('local-requests.json')).version,
       'trained with the request index this build ships')
     const v1 = JSON.parse(rawfile('local-model.json'))
-    delete v1.requestsV2; delete v1.requestIndex
+    delete v1.requestsV2; delete v1.requestIndex; delete v1.formOnly
     assert.equal(modelConfig.parseLocalModelConfig(JSON.stringify(v1)).requestsV2, false, 'a model trained on data v1 says nothing')
     assert.equal(localRequest(messages, false)[1].content, messages[1].content)
     assert.ok(localRequest(messages, true)[1].content.includes('ui.Button('))
@@ -517,18 +521,23 @@ const run = async () => {
   {
     const good = rawfile('local-model.json')
     const m = modelConfig.parseLocalModelConfig(good)
-    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v2-qwen3.5-0.8b-base', 'qwen3.5', 16384, false, 2])
+    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v3-qwen3.5-0.8b-base', 'qwen3.5', 8192, false, 0])
+    // A release that does name adapters is read whole: this one simply has none.
+    const withAdapters = JSON.parse(good)
+    withAdapters.files.refine = Object.assign({}, withAdapters.files.base)
+    withAdapters.files.repair = Object.assign({}, withAdapters.files.base)
+    assert.deepEqual(modelConfig.parseLocalModelConfig(JSON.stringify(withAdapters)).adapters.map(a => a.name), ['refine', 'repair'])
     const bad = (change, why) => {
       const o = JSON.parse(good)
       change(o)
       assert.throws(() => modelConfig.parseLocalModelConfig(JSON.stringify(o)), why)
     }
     bad(o => { o.template = 'llama3' }, /template "llama3" is not one of qwen2.5, qwen3.5/)
-    bad(o => { o.files.style = o.files.refine }, /files has "style": the adapters are refine, repair/)
+    bad(o => { o.files.style = o.files.base }, /files has "style": the adapters are refine, repair/)
     bad(o => { delete o.files.base }, /files.base is missing/)
     bad(o => { o.files.base.url = 'http://example.com/m.gguf' }, /files.base.url must be https/)
-    bad(o => { o.files.refine.sha256 = 'AB' }, /files.refine.sha256 must be 64 lowercase hex digits/)
-    bad(o => { o.files.repair.bytes = 0 }, /files.repair.bytes must be a positive whole number/)
+    bad(o => { o.files.refine = Object.assign({}, o.files.base, {sha256: 'AB'}) }, /files.refine.sha256 must be 64 lowercase hex digits/)
+    bad(o => { o.files.repair = Object.assign({}, o.files.base, {bytes: 0}) }, /files.repair.bytes must be a positive whole number/)
     bad(o => { o.nctx = 8192 }, /unknown field "nctx"/)
     bad(o => { delete o.nCtx }, /nCtx must be a positive whole number/)
     bad(o => { o.name = '../model' }, /name may hold only/)
@@ -551,7 +560,7 @@ const run = async () => {
     assert.match(said, /^No on-device model: local-model.json: /)
     assert.equal(modelConfig.useLocalModelConfig(good), '')
     assert.equal(modelConfig.localModelConfigError(), '')
-    assert.equal(settings.getModel(), 'vera-v2-qwen3.5-0.8b-base')
+    assert.equal(settings.getModel(), 'vera-v3-qwen3.5-0.8b-base')
   }
   console.log('local-model: the model is the one local-model.json describes, and only one the code can use')
   console.log('local-model: all cases pass')

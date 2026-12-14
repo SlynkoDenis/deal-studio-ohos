@@ -212,6 +212,25 @@ return {c_screen:"home"__PASSTHROUGH__};
   assert.match(defaultResult.appPlan.request, /Which currency\? EUR/); checks++
   assert.match(invalidHost.seen.plans[1], /Screen home needs must reference declared need ids/); checks++
   const cancel = hostFor(); let cancelled = false; cancel.host.cancelled = () => cancelled; cancel.host.lookup = async () => { cancelled = true; return '' }; const stopped = await run(cancel.host); assert.equal(stopped.kind, 'cancelled'); assert.equal(cancel.seen.code.length, 0); checks++
+  // Which of an app plan's figures the plan works out by itself (workedNeedIds): the phone's functions are looked up for
+  // every other need. A formula over the app's own inputs, constants and the figures before it is the plan's work; one
+  // over a live figure, directly or through a figure before it, and one naming something the app does not have -- free
+  // storage as freeBytes / 1000000000 -- are not, and are looked up like any other need.
+  {
+    const figures = parse({title: 'Figures', inputs: [{id: 'billAmount', label: 'Bill', kind: 'amount', measure: 'money'}],
+      constants: [{id: 'share', label: 'Share', value: 2, measure: 'number'}], needs: [
+        {id: 'rate', type: 'live', label: 'Rate', means: 'the rate now', measure: 'number', query: 'usd eur rate'},
+        {id: 'tip', type: 'figure', label: 'Tip', means: 'the tip', format: 'money', formula: 'billAmount / share'},
+        {id: 'converted', type: 'figure', label: 'Converted', means: 'in euros', format: 'money', formula: 'tip * rate'},
+        {id: 'twice', type: 'figure', label: 'Twice', means: 'twice that', format: 'money', formula: 'converted * 2'},
+        {id: 'free', type: 'figure', label: 'Free space', means: 'free storage', format: 'plain', formula: 'freeBytes / 1000000000'},
+        {id: 'left', type: 'figure', label: 'Left', means: 'seconds left', format: 'seconds', formula: 'clock.remaining'},
+        {id: 'none', type: 'figure', label: 'Plain', means: 'no formula at all', format: 'plain'}
+      ]})
+    assert.ok(figures)
+    assert.deepEqual([...np.workedNeedIds(figures)].sort(), ['left', 'tip'])
+    checks++
+  }
   console.log(`app-plan: ${checks} checks passed (real compiler/VM; model, selector and phone effects mocked)`)
 }
 main().catch(e => { console.error(e.stack); process.exitCode = 1 })

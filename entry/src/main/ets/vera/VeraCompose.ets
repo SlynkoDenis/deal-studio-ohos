@@ -872,13 +872,24 @@ export function formulaNamesId(formula: string, id: string): boolean {
 
 /**
  * Whether the plan works value `v` out by its own formula over the screen's own numbers (PlanSlot.worked), so the phone's
- * functions are not looked up for it: it has a formula, and the formula reads no live figure, directly or through a value
- * before it. One that reads a live figure (a basket's price at today's rate) is looked up as before: in the whole screen's
- * plan the live figure has no slot of its own, and a figure that failed for want of it (nothing fetches it) is written with
- * whatever the lookup finds.
+ * functions are not looked up for it: it has a formula the screen can work out whole, and the formula reads no live figure,
+ * directly or through a value before it. One that reads a live figure (a basket's price at today's rate) is looked up as
+ * before: in the whole screen's plan the live figure has no slot of its own, and a figure that failed for want of it
+ * (nothing fetches it) is written with whatever the lookup finds.
+ *
+ * "Whole" is what parseFormula says, over the very names the binding will offer it (formulaNames): a formula that names
+ * something the screen does not have -- free storage as `freeBytes / 1000000000` with no freeBytes anywhere -- is not
+ * worked out by the plan at all. It fails to bind, and what would make it work is the phone's own function, so it is
+ * looked up like any other need. A value no longer in the sketch (one leaving it, checked as it goes) is read against
+ * every name.
  */
 export function workedByPlan(sketch: Sketch, v: SketchValue): boolean {
   if (v.formula.trim().length === 0) { return false }
+  let index = sketch.values.length
+  for (let i = 0; i < sketch.values.length; i++) {
+    if (sketch.values[i].id === v.id) { index = i; break }
+  }
+  if (parseFormula(v.formula, formulaNames(sketch, index)).node === null) { return false }
   let live: string[] = sketch.live.map((l: SketchLive): string => l.id)
   let readsLive = (w: SketchValue): boolean => live.some((id: string): boolean => formulaNamesId(w.formula, id))
   for (let w of sketch.values) {

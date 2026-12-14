@@ -102,6 +102,14 @@ const LOCAL_SEARCH_LIMIT = 8
  * Measure it again with tools/vera-harness/search-threshold-run.js when the embedding model, the catalogue or the registry changes.
  */
 export const SEARCH_MIN_SCORE: number = 0.64
+/**
+ * The floor for a second look, when the first found nothing for a need the plan says the phone does (AgentAppHost.ets).
+ * The same measurement is what sets it: at 0.60 the two working capabilities the cutoff dropped come back (a notification
+ * at 0.632, a tone player at 0.630) and 80 of the 86 calls are found, at the price of ~20 candidates for a need with
+ * nothing to call -- a price only a need with nothing found pays here, and the writer calls nothing it was not shown.
+ * The section writer, unlike a chat, sees one lookup per need and never asks again, so a miss here is the whole answer.
+ */
+export const SEARCH_MIN_SCORE_AGAIN: number = 0.60
 const UI_TOOL_NAME = 'find_ui_component'
 const UI_SEARCH_LIMIT = 3
 /**
@@ -330,7 +338,8 @@ export function traceTool(src: string, round: number, name: string, need: string
  * Metrics tab shows it as failed, with the reason.
  */
 export async function discoveryToolResult(name: string, need: string, round: number = 0,
-    cancellation?: OperationCancellation, onWait?: SearchStatusListener, unavailable?: string): Promise<string> {
+    cancellation?: OperationCancellation, onWait?: SearchStatusListener, unavailable?: string,
+    minScore: number = SEARCH_MIN_SCORE): Promise<string> {
   throwIfCancelled(cancellation)
   if (name !== INTENT_TOOL_NAME && name !== SDK_TOOL_NAME) {
     noteTool(name, need, 0, false, 'unknown tool')
@@ -357,13 +366,13 @@ export async function discoveryToolResult(name: string, need: string, round: num
   try {
     if (name === INTENT_TOOL_NAME) {
       let results = await findIntentFunctionByEmbedding(need, local ? LOCAL_SEARCH_LIMIT : INTENT_SEARCH_LIMIT,
-        SEARCH_MIN_SCORE)
+        minScore)
       found = results.length
       top = results.length > 0 ? results[0].kind + ':' + results[0].name : ''
       text = intentResultsJson(results)
     } else {
       let results = await findSdkFunctionByEmbedding(need, local ? LOCAL_SEARCH_LIMIT : SDK_SEARCH_LIMIT,
-        isSdkTargetImplemented, SEARCH_MIN_SCORE)
+        isSdkTargetImplemented, minScore)
       found = results.length
       top = results.length > 0 ? results[0].kit + '.' + results[0].module + '.' + results[0].name : ''
       text = sdkResultsJson(results)
@@ -376,7 +385,7 @@ export async function discoveryToolResult(name: string, need: string, round: num
   noteService(SERVICE_SEARCH, true)
   let ms = Date.now() - startedAt
   console.info('VERA-DISCOVERY tool=' + name + ' round=' + round.toString() + ' need="' + need + '" found=' +
-    found.toString() + ' top=' + top + ' ms=' + ms.toString() + ' waitMs=' + waitMs.toString())
+    found.toString() + ' top=' + top + ' min=' + minScore.toString() + ' ms=' + ms.toString() + ' waitMs=' + waitMs.toString())
   noteTool(name, need, ms, true, 'found ' + found.toString() + (waitMs > 1000 ? ' (waited ' + waitMs.toString() + ' ms for the search to be ready)' : ''))
   return text
 }

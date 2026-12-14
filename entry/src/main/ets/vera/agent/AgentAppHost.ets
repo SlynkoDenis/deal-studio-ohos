@@ -3,7 +3,7 @@ import { AgentHost, HoleRecord, checkAgent, agentCancellation, lookupText } from
 import { BlockRequest, BlockFill, PreparedSections, fillSections, prepareSections, resumeSections } from '../SectionFill'
 import { appBlockCalls } from '../SectionFillApp'
 import { askJev } from '../VeraCompose'
-import { deepseek, discoveryToolResult } from '../DeepSeekEngine'
+import { deepseek, discoveryToolResult, SEARCH_MIN_SCORE_AGAIN } from '../DeepSeekEngine'
 import { isSdkTargetImplemented } from '../VeraSdkBackend'
 import { poolTargetsIfBuilt } from '../VeraIntentIndex'
 import { settings } from '../SettingsStore'
@@ -62,14 +62,15 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
     checkAgent(host)
     try { return await writer(request) } finally { checkAgent(host) }
   }
-  // An SDK function with an adapter, or an intent the phone's pool still has; while the pool is not built (the search not
-  // ready), what cannot be told is kept, as before.
+  // An SDK function with an adapter, or an intent this phone is known to still have (poolTargetsIfBuilt: the registry's own
+  // targets, and a catalogue row only while the registry names its intent); while the pool is not built (the search not
+  // ready) or the registry was never read, what cannot be told is kept, as before.
   host.callable = (target: string): boolean => {
     if (isSdkTargetImplemented(target)) { return true }
     let pool = poolTargetsIfBuilt()
     return pool === null || pool.has(target)
   }
-  host.lookup = async (need: string): Promise<string> => {
+  host.lookup = async (need: string, phone: boolean = false): Promise<string> => {
     checkAgent(host)
     let asked = need.substring(0, 300)
     // What the search waits for (its model's download on the first start), then, once it is ready (''), the route's own
@@ -85,7 +86,19 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
       checkAgent(host)
       let intent = await discoveryToolResult('find_intent_function', asked, 0, operation, waiting)
       traceLookup('find_intent_function', asked, intent)
-      return lookupText(sdk, intent)
+      let text = lookupText(sdk, intent)
+      // Nothing near a need the plan says the phone does: ask again just under the cutoff (SEARCH_MIN_SCORE_AGAIN), which
+      // is where the measurement found working capabilities sitting. The writer is asked once per need and never looks
+      // again, so an empty answer here is the end of it; for every other need the cutoff stands, noise and all.
+      if (text.length === 0 && phone) {
+        sdk = await discoveryToolResult('find_sdk_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN)
+        traceLookup('find_sdk_function', asked, sdk)
+        checkAgent(host)
+        intent = await discoveryToolResult('find_intent_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN)
+        traceLookup('find_intent_function', asked, intent)
+        text = lookupText(sdk, intent)
+      }
+      return text
     } finally {
       checkAgent(host)
     }

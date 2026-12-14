@@ -131,6 +131,18 @@ assert.equal(index.intentCallHint('a/b/C"/D', [Object.assign(new reg.CallParam()
   'sdk.call("a/b/C\\"/D", ["x\\"y", "<string>"], "yourHandlerName", "background")')
 assert.equal(index.veraString('a"b\\c\nd'), '"a\\"b\\\\c\\nd"')
 
+// What a call may still reach (poolTargetsIfBuilt, the targets a changed section is allowed to keep): the pool, less a
+// catalogue row whose intent this registry does not name. The rows are hand-probed constants, so being in the pool is no
+// evidence the app is still installed; the celia and raw tiers are built from the registry and need no check. A 'launch'
+// row names no intent and has nothing in the registry to be found by, so it stays.
+{
+  const targets = index.poolTargetsIfBuilt()
+  assert.ok(targets.has('com.huawei.hmsapp.music/phone/MainAbility/ViewSearchPageLocal'))
+  assert.ok(targets.has('com.huawei.hmos.settings/phone_settings/DefaultIntentBackgroundUiAbility/SetSettingSwitch'))
+  assert.ok(targets.has('com.huawei.hmos.calendar/phone/MainAbility'), 'a launch row stays')
+  assert.ok(!targets.has('com.example.odd/m/Odd"Ability/SetLevel'), 'a row whose intent the registry does not name goes')
+}
+
 // 'int' as a number at the row's own target only; text that is not a whole number, and any other target, as written.
 const intents = loadVera('VeraIntents')
 const run = async (target, pairs) => {

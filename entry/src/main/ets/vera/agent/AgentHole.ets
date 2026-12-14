@@ -209,7 +209,7 @@ export async function prepareHole(plan: ScreenPlan, prompt: string, hints: strin
   let texts = await Promise.all(slots.map(async (s: PlanSlot): Promise<string> => {
     checkAgent(host)
     if (s.worked) { return '' }
-    let text = host.looked.get(s.need) ?? await host.lookup(s.need)
+    let text = host.looked.get(s.need) ?? await host.lookup(s.need, s.phone)
     checkAgent(host)
     host.looked.set(s.need, text)
     return text

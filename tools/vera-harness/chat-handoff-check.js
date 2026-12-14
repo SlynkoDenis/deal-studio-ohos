@@ -271,6 +271,28 @@ await check('Each discovery tool searches its own kind only',async()=>{
   assert.deepEqual(asked,[['sdk',16]]);assert.deepEqual(sdk,{results:[]});
   assert.match(vera('codewriter/tools/AppToolDeclarations').toolSchemas(false).find(t=>t.function.name==='find_intent_function').function.description,/Returns intents only/);
 });
+await check('A phone need with nothing above the cutoff is looked up again just under it',async()=>{
+  const deep=vera('DeepSeekEngine'),asked=[],torch={kind:'raw',name:'torch',description:'turns the torch on',callHint:'sdk.call("fixture.torch/phone/MainAbility/Torch", [], "done", "foreground")'};
+  patch(vera('VeraIntentEmbeddingCache'),'findIntentFunctionByEmbedding',async(need,limit,min)=>{asked.push(['intent',min]);return min<deep.SEARCH_MIN_SCORE?[torch]:[]});
+  patch(vera('VeraSdkEmbeddingCache'),'findSdkFunctionByEmbedding',async(need,limit,implemented,min)=>{asked.push(['sdk',min]);return[]});
+  const host=agentHost.appAgentHost(()=>{},()=>{});
+  // A need that is not the phone's keeps the cutoff: a quiz is not asked again, and the 20 candidates just under it never
+  // reach the writer.
+  assert.equal(await host.lookup('the second question of the quiz',false),'');
+  assert.deepEqual(asked,[['sdk',deep.SEARCH_MIN_SCORE],['intent',deep.SEARCH_MIN_SCORE]]);
+  // One the plan says the phone does, with nothing found, is asked again at SEARCH_MIN_SCORE_AGAIN, and what was just
+  // under the cutoff is what the writer may call.
+  asked.length=0;
+  const found=await host.lookup('turn the torch on',true);
+  assert.match(found,/fixture\.torch\/phone\/MainAbility\/Torch/);
+  assert.deepEqual(asked,[['sdk',deep.SEARCH_MIN_SCORE],['intent',deep.SEARCH_MIN_SCORE],
+    ['sdk',deep.SEARCH_MIN_SCORE_AGAIN],['intent',deep.SEARCH_MIN_SCORE_AGAIN]]);
+  // Found at the cutoff, it is not asked twice.
+  patch(vera('VeraIntentEmbeddingCache'),'findIntentFunctionByEmbedding',async(need,limit,min)=>{asked.push(['intent',min]);return[torch]});
+  asked.length=0;
+  assert.match(await host.lookup('turn the torch on',true),/fixture\.torch/);
+  assert.deepEqual(asked,[['sdk',deep.SEARCH_MIN_SCORE],['intent',deep.SEARCH_MIN_SCORE]]);
+});
 await check('Malformed discovery arguments and unknown tools receive correlated replies',async()=>{
   const seen=discoveryFixture('empty');
   const calls=['{bad','null','[]','{}','{"need":7}','{"need":false}'].map((arguments,index)=>({...call(index%2?'find_sdk_function':'find_intent_function','bad'+index,'',index),function:{name:index%2?'find_sdk_function':'find_intent_function',arguments}}));
