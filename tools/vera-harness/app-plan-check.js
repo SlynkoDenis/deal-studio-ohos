@@ -225,10 +225,13 @@ return {c_screen:"home"__PASSTHROUGH__};
         {id: 'twice', type: 'figure', label: 'Twice', means: 'twice that', format: 'money', formula: 'converted * 2'},
         {id: 'free', type: 'figure', label: 'Free space', means: 'free storage', format: 'plain', formula: 'freeBytes / 1000000000'},
         {id: 'left', type: 'figure', label: 'Left', means: 'seconds left', format: 'seconds', formula: 'clock.remaining'},
+        {id: 'hot', type: 'figure', label: 'Over budget', means: 'yes or no', format: 'yes_no', formula: 'tip >= share ? 1 : 0'},
         {id: 'none', type: 'figure', label: 'Plain', means: 'no formula at all', format: 'plain'}
       ]})
     assert.ok(figures)
-    assert.deepEqual([...np.workedNeedIds(figures)].sort(), ['left', 'tip'])
+    // 'hot' is a condition written with ? :, which the plan's own parser refuses and the writer works out: its names are
+    // all the app's, so no phone function is looked up for it either.
+    assert.deepEqual([...np.workedNeedIds(figures)].sort(), ['hot', 'left', 'tip'])
     checks++
   }
   console.log(`app-plan: ${checks} checks passed (real compiler/VM; model, selector and phone effects mocked)`)

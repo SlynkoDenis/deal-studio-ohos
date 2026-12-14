@@ -871,17 +871,35 @@ export function formulaNamesId(formula: string, id: string): boolean {
 }
 
 /**
+ * The names `formula` reads that `known` does not have: every identifier in it, and every function it calls that is not one
+ * of a formula's own (floor, min, `math.`-prefixed or not). Not a parse -- a shape parseFormula refuses, a condition written
+ * `temp >= limit ? 1 : 0`, still works out over the screen's own numbers and the writer writes it. What this answers is
+ * only whether every name comes from the screen: `freeBytes / 1000000000` with no freeBytes names what nothing can give.
+ */
+export function unknownFormulaNames(formula: string, known: string[]): string[] {
+  let out: string[] = []
+  let found = formula.match(/[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?\s*\(?/g)
+  if (found === null) { return out }
+  for (let hit of found) {
+    let called = hit.endsWith('(')
+    let name = (called ? hit.substring(0, hit.length - 1) : hit).trim()
+    if (called && EXPR_FUNCTIONS.has(name.replace(/^(math|Math)\./, ''))) { continue }
+    if (known.indexOf(name) < 0 && out.indexOf(name) < 0) { out.push(name) }
+  }
+  return out
+}
+
+/**
  * Whether the plan works value `v` out by its own formula over the screen's own numbers (PlanSlot.worked), so the phone's
- * functions are not looked up for it: it has a formula the screen can work out whole, and the formula reads no live figure,
+ * functions are not looked up for it: it has a formula that reads the screen's own names only, and reads no live figure,
  * directly or through a value before it. One that reads a live figure (a basket's price at today's rate) is looked up as
  * before: in the whole screen's plan the live figure has no slot of its own, and a figure that failed for want of it
  * (nothing fetches it) is written with whatever the lookup finds.
  *
- * "Whole" is what parseFormula says, over the very names the binding will offer it (formulaNames): a formula that names
- * something the screen does not have -- free storage as `freeBytes / 1000000000` with no freeBytes anywhere -- is not
- * worked out by the plan at all. It fails to bind, and what would make it work is the phone's own function, so it is
- * looked up like any other need. A value no longer in the sketch (one leaving it, checked as it goes) is read against
- * every name.
+ * The names are the very ones the binding will offer it (formulaNames): a formula naming something the screen does not have
+ * -- free storage as `freeBytes / 1000000000` with no freeBytes anywhere -- is not worked out by the plan at all. It cannot
+ * bind, and what would make it work is the phone's own function, so it is looked up like any other need. A value no longer
+ * in the sketch (one leaving it, checked as it goes) is read against every name.
  */
 export function workedByPlan(sketch: Sketch, v: SketchValue): boolean {
   if (v.formula.trim().length === 0) { return false }
@@ -889,7 +907,7 @@ export function workedByPlan(sketch: Sketch, v: SketchValue): boolean {
   for (let i = 0; i < sketch.values.length; i++) {
     if (sketch.values[i].id === v.id) { index = i; break }
   }
-  if (parseFormula(v.formula, formulaNames(sketch, index)).node === null) { return false }
+  if (unknownFormulaNames(v.formula, formulaNames(sketch, index)).length > 0) { return false }
   let live: string[] = sketch.live.map((l: SketchLive): string => l.id)
   let readsLive = (w: SketchValue): boolean => live.some((id: string): boolean => formulaNamesId(w.formula, id))
   for (let w of sketch.values) {

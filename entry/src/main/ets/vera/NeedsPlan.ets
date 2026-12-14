@@ -8,7 +8,7 @@
  * which a part and a section of the catalogue both give.
  */
 
-import { Sketch, parseSketch, parseFormula, formulaNamesId, SCENE_MARK } from './VeraCompose'
+import { Sketch, parseSketch, unknownFormulaNames, formulaNamesId, SCENE_MARK } from './VeraCompose'
 
 export const NEED_FIGURE: string = 'figure'
 export const NEED_COUNTDOWN: string = 'countdown'
@@ -380,9 +380,9 @@ function idsOf(plan: NeedsPlan, list: string): string[] {
 
 /**
  * The ids of the figures the app's plan works out by itself (PlanSlot.worked), so nothing of the phone's is looked up for
- * them. The rule is the composer's (workedByPlan, VeraCompose.ets), over the plan's own names: a figure with a formula that
- * parses whole over what the app has -- its inputs, its constants, the figures and live figures before it, and the clock's
- * and entries' quantities -- and that reads no live figure, directly or through a figure before it.
+ * them. The rule is the composer's (workedByPlan, VeraCompose.ets), over the plan's own names: a figure whose formula reads
+ * only what the app has -- its inputs, its constants, the figures and live figures before it, and the clock's and entries'
+ * quantities -- and reads no live figure, directly or through a figure before it.
  *
  * A formula naming something the app does not have is not one the plan works out: it cannot bind, and what the figure
  * really needs is likely the phone's own (free storage as `freeBytes / 1000000000`), so it is looked up like any other need.
@@ -398,7 +398,7 @@ export function workedNeedIds(plan: NeedsPlan): Set<string> {
     let formula = text(n.raw, 'formula')
     if (n.type === NEED_FIGURE && formula.length > 0) {
       let readsLive = live.some((l: string): boolean => formulaNamesId(formula, l))
-      if (!readsLive && parseFormula(formula, known).node !== null && id.length > 0) { out.add(id) }
+      if (!readsLive && unknownFormulaNames(formula, known).length === 0 && id.length > 0) { out.add(id) }
       if (readsLive && id.length > 0) { live.push(id) }
     }
     if (n.type === NEED_LIVE && id.length > 0) { live.push(id) }

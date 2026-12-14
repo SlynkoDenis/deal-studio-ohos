@@ -543,12 +543,19 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
       assert.equal(c.workedByPlan(live, Object.assign(new c.SketchValue(), {id: 'later', formula: 'x.rate * 2'})), false)
     }
     // A formula naming something the screen does not have is not one the plan works out: it cannot bind, and what it needs
-    // is likely the phone's own, so it is looked up like any other need.
+    // is likely the phone's own, so it is looked up like any other need. A shape the plan's own parser refuses but whose
+    // names are all the screen's (a condition written with ? :) is still the plan's work, and the writer works it out.
     {
       const bare = c.parseSketch(fixture('tip', 'sketch.json'))
-      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'freeBytes / 1000000000'})), false)
-      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'billAmount / 1000000000'})), true)
-      assert.equal(c.workedByPlan(bare, Object.assign(new c.SketchValue(), {id: 'free', formula: 'entries.total'})), false)
+      const value = formula => Object.assign(new c.SketchValue(), {id: 'free', formula})
+      assert.deepEqual(c.unknownFormulaNames('freeBytes / 1000000000', ['billAmount']), ['freeBytes'])
+      assert.deepEqual(c.unknownFormulaNames('min(billAmount, math.floor(tipAmount))', ['billAmount', 'tipAmount']), [])
+      assert.deepEqual(c.unknownFormulaNames('storage.free()', ['billAmount']), ['storage.free'])
+      assert.equal(c.workedByPlan(bare, value('freeBytes / 1000000000')), false)
+      assert.equal(c.workedByPlan(bare, value('billAmount / 1000000000')), true)
+      assert.equal(c.workedByPlan(bare, value('entries.total')), false)
+      assert.equal(c.workedByPlan(bare, value('billAmount >= 10 ? 1 : 0')), true)
+      assert.equal(c.workedByPlan(bare, value('billAmount >= limit ? 1 : 0')), false)
       const storage = c.parseSketch(fixture('tip', 'sketch.json'))
       storage.values[0].formula = 'freeBytes / 1000000000'
       const bad = c.wholeScreenPlan(storage, false).slots.find(s => s.need.startsWith('shows Tip'))
