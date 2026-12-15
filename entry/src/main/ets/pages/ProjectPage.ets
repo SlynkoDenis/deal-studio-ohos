@@ -15,7 +15,7 @@ import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
 import { WidgetStatus, widgetStatus, WIDGET_NONE, WIDGET_READY, WIDGET_PLACED, WIDGET_BROKEN, WIDGET_NEEDS_RUN,
-  WIDGET_UNAVAILABLE } from '../vera/WidgetStatus'
+  WIDGET_UNAVAILABLE, WIDGET_NEEDS_UPDATE } from '../vera/WidgetStatus'
 import { removeWidget, WIDGET_REMOVED_NOTE } from '../vera/WidgetRemove'
 
 @CustomDialog
@@ -50,6 +50,8 @@ export struct ProjectPage {
   @State shortcutState: ProjectShortcutState = ProjectShortcutState.Unknown
   private shortcutRefreshGeneration: number = 0
   private widgetRefreshGeneration: number = 0
+  /** Owns add-to-home-screen attempts only; reloadWidget must not cancel an add. */
+  private widgetAddGeneration: number = 0
   private pageVisible: boolean = false
   private returningToIndex: boolean = false
   @State viewedSource: string = ''
@@ -67,6 +69,7 @@ export struct ProjectPage {
   @State widgetBindingsState: 'loading' | 'ready' | 'unavailable' = 'loading'
   @State widgetVbc2: string = ''
   @State widgetSeed: string = ''
+  private widgetPreviewVersionId: string = ''
   private activePanel: string = ''
 
   private sourceController: CustomDialogController = new CustomDialogController({
@@ -120,6 +123,13 @@ export struct ProjectPage {
   })
 
   aboutToAppear(): void {
+    if (this.projectId !== this.params.projectId) {
+      this.widgetBindingsState = 'loading'
+      this.widget = new WidgetStatus()
+      this.widgetVbc2 = ''
+      this.widgetSeed = ''
+      this.widgetPreviewVersionId = ''
+    }
     this.projectId = this.params.projectId
   }
 
@@ -134,6 +144,7 @@ export struct ProjectPage {
     this.navigationSession?.projectHidden(this.params)
     this.pageVisible = false
     this.widgetRefreshGeneration++
+    this.widgetAddGeneration++
     this.closePanels()
     this.shortcutRefreshGeneration++
     this.shortcutState = ProjectShortcutState.Unknown
@@ -149,6 +160,7 @@ export struct ProjectPage {
     this.versions = store.listVersions(this.projectId)
     if (this.project === null) {
       this.widgetRefreshGeneration++
+      this.widgetAddGeneration++
       this.shortcutRefreshGeneration++
       this.shortcutState = ProjectShortcutState.Unknown
       this.returnToIndex()
@@ -162,7 +174,7 @@ export struct ProjectPage {
   private async reloadWidget(): Promise<void> {
     const generation = ++this.widgetRefreshGeneration
     const projectId = this.projectId
-    this.widgetBindingsState = 'loading'
+    if (this.widgetBindingsState !== 'ready') { this.widgetBindingsState = 'loading' }
     let placed: number
     try {
       let context: common.Context | undefined = this.getUIContext().getHostContext()
@@ -177,12 +189,15 @@ export struct ProjectPage {
       return
     }
     if (!this.pageVisible || generation !== this.widgetRefreshGeneration || projectId !== this.projectId) { return }
-    this.widgetBindingsState = 'ready'
     let latest: Version | null = store.getLatestVersion(projectId)
     this.widget = widgetStatus(latest !== null ? latest.source : '', latest !== null ? latest.vbc2 : '', placed)
+    this.widgetBindingsState = 'ready'
     let shows = this.widget.kind === WIDGET_READY || this.widget.kind === WIDGET_PLACED
-    this.widgetVbc2 = ''
-    this.widgetSeed = ''
+    if (!shows || latest === null || latest.id !== this.widgetPreviewVersionId || latest.vbc2 !== this.widgetVbc2) {
+      this.widgetVbc2 = ''
+      this.widgetSeed = ''
+      this.widgetPreviewVersionId = ''
+    }
     if (!shows || latest === null || !this.pageVisible) { return }
     try {
       const saved = await store.loadState(projectId, latest.id, veraStateStamp(latest.vbc2))
@@ -191,6 +206,7 @@ export struct ProjectPage {
           current === null || current.id !== latest.id || current.vbc2 !== latest.vbc2) { return }
       this.widgetSeed = saved
       this.widgetVbc2 = latest.vbc2
+      this.widgetPreviewVersionId = latest.id
     } catch (e) {
       if (generation === this.widgetRefreshGeneration && this.pageVisible && projectId === this.projectId) {
         console.error('Read widget state failed: ' + (e as Error).message)
@@ -432,9 +448,11 @@ export struct ProjectPage {
             .onClick(() => { this.previewWidget() })
         } else {
           Column() {
-            SymbolGlyph($r(this.widget.kind === WIDGET_BROKEN ? 'sys.symbol.exclamationmark_triangle' : 'sys.symbol.plus'))
+            SymbolGlyph($r(this.widget.kind === WIDGET_BROKEN || this.widget.kind === WIDGET_NEEDS_UPDATE ?
+              'sys.symbol.exclamationmark_triangle' : 'sys.symbol.plus'))
               .fontSize(24)
-              .fontColor([this.widget.kind === WIDGET_BROKEN ? app.warningInk : app.inkMuted])
+              .fontColor([this.widget.kind === WIDGET_BROKEN || this.widget.kind === WIDGET_NEEDS_UPDATE ?
+                app.warningInk : app.inkMuted])
           }
           .width(72)
           .height(72)
@@ -446,7 +464,7 @@ export struct ProjectPage {
           Text('Home-screen widget').fontSize(15).fontWeight(FontWeight.Medium).fontColor(app.inkStrong)
           Text(this.widgetLine())
             .fontSize(13)
-            .fontColor(this.widget.kind === WIDGET_BROKEN ? app.warningInk :
+            .fontColor(this.widget.kind === WIDGET_BROKEN || this.widget.kind === WIDGET_NEEDS_UPDATE ? app.warningInk :
               (this.widget.kind === WIDGET_PLACED ? app.successInk : app.inkMuted))
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -488,6 +506,12 @@ export struct ProjectPage {
       } else if (this.widgetBindingsState === 'ready' && this.widget.kind === WIDGET_BROKEN && this.versions[0].vbc2.length > 0) {
         Row() { this.widgetButton('Make widget again', true, () => { this.makeWidget() }) }
           .width('100%').margin({ top: 8 })
+      } else if (this.widgetBindingsState === 'ready' && this.widget.kind === WIDGET_NEEDS_UPDATE) {
+        Row({ space: 6 }) {
+          this.widgetButton('Fix widget', true, () => { this.makeWidget() }, 1.6)
+          this.widgetButton('Start over', false, () => { this.makeWidget(true) }, 1.2)
+        }
+        .width('100%').margin({ top: 8 })
       }
     }
     .width('100%')
@@ -519,6 +543,9 @@ export struct ProjectPage {
       return '\u2713 On home screen' + (this.widget.placed > 1 ? ' \u00B7 ' + this.widget.placed.toString() + ' cards' : '')
     }
     if (kind === WIDGET_BROKEN) { return 'Your home-screen card shows "Open app": the latest version has no widget.' }
+    if (kind === WIDGET_NEEDS_UPDATE) {
+      return 'Your home-screen card cannot draw this widget: it reads the clock. Fix it to use a time kept in state.'
+    }
     if (kind === WIDGET_NEEDS_RUN) { return 'The latest version did not finish building. Refine it, then make a widget.' }
     if (kind === WIDGET_UNAVAILABLE) { return 'This app already uses its widget for its own screen, so a separate one cannot be added.' }
     return 'Not made yet'
@@ -529,8 +556,9 @@ export struct ProjectPage {
     const projectId: string = this.projectId
     let tick = async (): Promise<void> => {
       if (!this.pageVisible || this.project === null || projectId !== this.projectId) { return }
-      await this.reloadWidget()
-      if (!this.pageVisible || projectId !== this.projectId || this.widget.placed > 0) { return }
+      if (!this.projectOperationPending) { await this.reloadWidget() }
+      if (!this.pageVisible || projectId !== this.projectId ||
+          (this.widgetBindingsState === 'ready' && this.widget.placed > 0)) { return }
       tries++
       if (tries < 60) { setTimeout(tick, 1000) }
     }
@@ -965,14 +993,18 @@ export struct ProjectPage {
   private async addWidget(): Promise<void> {
     if (!this.pageVisible || this.projectOperationPending) { return }
     const projectId = this.projectId
-    const generation = this.widgetRefreshGeneration
+    const generation = this.widgetAddGeneration
     this.projectOperationPending = true
     let message = ''
     try {
       let context: common.Context | undefined = this.getUIContext().getHostContext()
       if (context === undefined) { throw new Error('Project host context is unavailable') }
       await refreshFormBindings(context)
-      if (!this.pageVisible || projectId !== this.projectId || generation !== this.widgetRefreshGeneration) { return }
+      if (!this.pageVisible) { return }
+      if (projectId !== this.projectId || generation !== this.widgetAddGeneration) {
+        this.showProjectMessage('Add cancelled because the screen changed. Try again.')
+        return
+      }
       message = await publishLiveWidget(projectId)
     }
     catch (e) { message = 'Could not add widget: ' + (e as Error).message }

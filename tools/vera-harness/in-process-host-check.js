@@ -1249,6 +1249,34 @@ test('critical APP_RESUME preserves external Form update and fences later old-ge
   assert.equal(stateOf(JSON.stringify(JSON.parse(disk.get(stateFile())).value)).n, 50)
 })
 
+test('a persistent UI resume refreshes itself unless the injected coverage says otherwise', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.refreshed, persistent())
+  const before = (await snapshot(h, a)).refreshes
+  accepted(h.postRefresh(a, 'APP'))
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).refreshes, before + 1)
+})
+
+test('a persistent UI resume stays quiet when the APP refresh covers its actor', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.refreshed, persistent())
+  const before = (await snapshot(h, a)).refreshes
+  const asked = []
+  h.configureAppRefreshCoverage(async (appId) => { asked.push(appId); return true })
+  accepted(h.postRefresh(a, 'APP'))
+  await finish(h.whenIdle())
+  assert.deepEqual(asked, [a.appId])
+  assert.equal((await snapshot(h, a)).refreshes, before)
+})
+
+test('a persistent UI resume refreshes when the coverage throws', async () => {
+  const h = host(), p = probe(), a = await acquire(h, p, programs.refreshed, persistent())
+  const before = (await snapshot(h, a)).refreshes
+  h.configureAppRefreshCoverage(async () => { throw Error('no registry') })
+  accepted(h.postRefresh(a, 'APP'))
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).refreshes, before + 1)
+})
+
 test('reentrant frame callback posts enqueue non-recursively after async admission returns', async () => {
   const h = host(), p = probe(), a = await acquire(h, p)
   let depth = 0, maxDepth = 0, returned = false, nestedResult
@@ -2646,6 +2674,7 @@ test('every world view carries detached preorder scenes through acquire, promoti
   assertScenes(latest(p), 2)
   external(programs.worldRefreshed, encoded(7), 'world/version')
   p.reset()
+  h.configureAppRefreshCoverage(async () => true)
   accepted(h.postRefresh(a, 'APP'))
   await finish(h.whenIdle())
   a = p.handles[p.handles.length - 1]

@@ -841,29 +841,63 @@ async function bindingProtocolChecks() {
     f.clean()
   }
   {
-    const calls = []
-    const Ability = load('../formability/VeraFormAbility', {
-      '@kit.FormKit': {FormExtensionAbility: class {}},
+    const f = bindingFixture(); f.seed()
+    const calls = [], dimensionFor = id => JSON.parse(f.disk.get(f.sizesPath))[id]
+    let failWrite = false, finishPublish
+    const Ability = f.load('../formability/VeraFormAbility', {
+      '@kit.FormKit': {FormExtensionAbility: class {}, formProvider: {
+        async updateForm(id, binding) {
+          calls.push(['publish', id, binding.subtype])
+          if (binding.subtype === 2) await new Promise((_, reject) => { finishPublish = reject })
+        }
+      }},
       '../vera/ProjectStore': {},
       '../vera/FormUpdater': {},
-      '../vera/FormBindings': {formBindings: {projectFor: () => 'target'}},
-      '../vera/LiveFormService': {},
+      '../vera/FormBindings': {formBindings: {projectFor: () => 'target', dimensionFor}},
+      '../vera/LiveFormService': {formRenderNow: () => 10000, withinFormRenderBudget: () => true,
+        async strictFormRefresh(id) { return {publish: true, binding: {subtype: dimensionFor(id)}} }},
       '../runtime/trace/StageTrace': {},
-      '../vera/FormBindingReceiver': {FormBindingReceiver: class {
-        resized(id) { calls.push(['resized', id]) }
-      }},
-      '../vera/FormBindingWriter': {setFormDimension: (_context, id, dimension) => calls.push(['persist', id, dimension])},
-      '../vera/FormBindingIo': {validFormDimension: dimension => dimension === 2 || dimension === 3 || dimension === 4}
-    }, new Map()).default
-    const ability = new Ability()
+      '../vera/FormBindingWriter': {setFormDimension(context, id, dimension) {
+        calls.push(['persist', id, dimension])
+        if (failWrite) throw Error('registry write failed')
+        f.writer.setFormDimension(context, id, dimension)
+      }}
+    }).default
+    const ability = new Ability(); ability.context = f.ctx
+    const resized = ability.bindingReceiver.resized.bind(ability.bindingReceiver)
+    ability.bindingReceiver.resized = id => { calls.push(['resized', id]); resized(id) }
     ability.init = () => calls.push(['init'])
     ability.onSizeChanged('101', 4, {})
     assert.deepEqual(calls, [['resized', '101'], ['init'], ['persist', '101', 4]],
       'onSizeChanged must synchronously invalidate pending lookups before persisting dimensions')
+    await f.settle()
+    assert.deepEqual(calls.at(-1), ['publish', '101', 4], 'resize publishes actions for the persisted size')
     calls.length = 0
     ability.onSizeChanged('101', 1, {})
     assert.deepEqual(calls, [['resized', '101'], ['init']],
       'onSizeChanged must ignore unsupported dimensions without persisting them')
+    calls.length = 0
+    ability.onSizeChanged('101', 2, {})
+    ability.onSizeChanged('101', 3, {})
+    await f.settle()
+    assert.deepEqual(calls.filter(([op]) => op === 'publish'), [['publish', '101', 3]],
+      'a pending redraw cannot publish after a newer resize')
+    calls.length = 0
+    ability.onSizeChanged('101', 2, {})
+    await f.settle()
+    ability.onSizeChanged('101', 4, {})
+    await f.settle()
+    assert.deepEqual(calls.filter(([op]) => op === 'publish'), [['publish', '101', 2]],
+      'a newer resize waits for an update already submitted to the provider')
+    finishPublish(Error('updateForm failed'))
+    await f.settle()
+    assert.deepEqual(calls.at(-1), ['publish', '101', 4], 'a failed delivery does not block the newer resize')
+    calls.length = 0
+    failWrite = true
+    assert.doesNotThrow(() => ability.onSizeChanged('101', 4, {}))
+    await f.settle()
+    assert(!calls.some(([op]) => op === 'publish'), 'a failed resize write must not publish')
+    f.clean()
   }
   for (const sizes of ['{', '[]', '{"101":9}', '{"101":"4"}', '{"bad-id":4}']) {
     for (const forms of [{}, {'101': 'other'}]) {
@@ -1154,15 +1188,19 @@ async function bindingProtocolChecks() {
     assert.deepEqual(JSON.parse(f.disk.get(f.formsPath)), {}, 'Main publication must leave binding writes to onAddForm')
     const {FormBindings: FormProcessBindings} = load('FormBindings', {'@kit.CoreFileKit': {fileIo: f.api}}, new Map())
     const formReader = new FormProcessBindings(); formReader.initForm(f.ctx)
-    const added = []
+    const added = [], removed = []
     const Ability = f.load('../formability/VeraFormAbility', {
       '@kit.FormKit': {FormExtensionAbility: class {}},
       '../vera/ProjectStore': {store: {getProject: id => id === 'target' ? {id} : null}},
       '../vera/FormUpdater': {},
       '../vera/FormBindings': {formBindings: formReader},
-      '../vera/LiveFormService': {formRenderNow: () => 10000, liveBinding: (projectId, formId) => ({projectId, formId})},
+      '../vera/LiveFormService': {formRenderNow: () => 10000, liveBinding: (projectId, formId) => ({projectId, formId}),
+        unboundLiveBinding: (formId, dimension) => ({projectId: '', formId, dimension})},
       '../runtime/trace/StageTrace': {StateLifecycleDiag: {emit() {}}},
-      '../vera/FormBindingReceiver': {FormBindingReceiver: class {added(id) { added.push(id) }}},
+      '../vera/FormBindingReceiver': {FormBindingReceiver: class {
+        added(id) { added.push(id) }
+        removed(id) { removed.push(id) }
+      }},
       '../vera/FormBindingWriter': f.writer,
       '../vera/FormBindingIo': f.load('FormBindingIo')
     }).default
@@ -1176,6 +1214,20 @@ async function bindingProtocolChecks() {
     assert.deepEqual(f.lookups, [])
     assert.deepEqual(f.events, [])
     assert.equal(f.reader.projectFor('101'), '', 'a missing running-list entry does not invalidate successful creation')
+    const launcherWant = structuredClone(creationWant), offerPath = f.registry + '/form-offer.json'
+    delete launcherWant.parameters.projectId
+    launcherWant.parameters['ohos.extra.param.key.form_dimension'] = 4
+    f.memory.put(offerPath, '{')
+    assert.deepEqual(ability.onAddForm(launcherWant), {projectId: '', formId: '101', dimension: 4})
+    assert.equal(f.disk.get(offerPath), '{', 'a malformed offer is not consumed or replaced on add')
+    f.put(f.formsPath, '{')
+    const before = f.memory.trace.length
+    assert.deepEqual(ability.onAddForm(creationWant), {projectId: '', formId: '101', dimension: 2})
+    assert.doesNotThrow(() => ability.onRemoveForm('101'))
+    assert.deepEqual(removed, ['101'], 'failed cleanup still invalidates the form lifetime')
+    assert.equal(f.disk.get(f.formsPath), '{')
+    assert.deepEqual(JSON.parse(f.disk.get(f.sizesPath)), {'101': 2})
+    assert(!f.memory.trace.slice(before).some(event => ['write', 'rename'].includes(event.op)))
     f.provider.isRequestPublishFormSupported = async () => false
     let manager = 0
     f.provider.openFormManager = want => { manager++; assert.equal(want.parameters.projectId, 'other') }
@@ -1936,7 +1988,11 @@ async function updaterChecks(version, saved) {
       let preparations = 0, limited = false
       const initDiagnostics = []
       const dedicated = {get cacheDir() { assert.equal(this.area, 0); return root }}
-      let createModuleContext = async () => dedicated
+      let createModuleContext = () => dedicated
+      const formContext = {...context, createModuleContext(moduleName) {
+        assert.equal(moduleName, 'entry')
+        return createModuleContext()
+      }}
       const strictOverrides = {
         '@kit.PerformanceAnalysisKit': {hilog: {info() {}, warn(domain, tag, format, payload) {
           assert.equal(domain, 0); assert.equal(tag, 'VERA-FORM'); assert.equal(format, '%{public}s')
@@ -1945,11 +2001,7 @@ async function updaterChecks(version, saved) {
         './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
           getProject: () => ({name: 'Counter', icon: ''}), getLatestVersion: () => version, stateRoot: () => store.stateRoot()}},
         './FormBindings': {formBindings: {projectFor: () => 'target', dimensionFor: () => 2}},
-        '@kit.AbilityKit': {application: {createModuleContext(given, moduleName) {
-          assert.strictEqual(given, context)
-          assert.equal(moduleName, 'entry')
-          return createModuleContext()
-        }}, contextConstant: {AreaMode: {EL1: 0}}},
+        '@kit.AbilityKit': {contextConstant: {AreaMode: {EL1: 0}}},
         '../runtime/WidgetFrameBuilder': {...builder, prepareWidgetFrame(...args) {
           preparations++
           if (limited) throw new builder.WidgetFrameError('CARD_LIMIT')
@@ -1957,10 +2009,11 @@ async function updaterChecks(version, saved) {
         }}
       }
       const strict = load('LiveFormService', strictOverrides, new Map())
-      strict.initFormSnapshotReader(context)
-      await settle()
+      const reused = await readOnly(() => {
+        strict.initFormSnapshotReader(formContext)
+        return strict.liveBinding('target', '101')
+      })
       assert.deepEqual(initDiagnostics, [], 'successful reader initialization emits no warning')
-      const reused = await readOnly(() => strict.liveBinding('target', '101'))
       assert.equal(preparations, 0, 'delivered FORMAT2 cache ignores generation-only differences')
       assert.deepEqual(reused.sourceVersion, delivered.frame.sourceVersion)
       assert.equal(reused.formId, '101'); assert(reused.seq && reused.seq !== delivered.frame.seq)
@@ -2011,19 +2064,13 @@ async function updaterChecks(version, saved) {
       assert.equal(preparations, beforeCacheFailure + 1, 'unreadable cache rebuilds from committed state')
       const noReader = load('LiveFormService', strictOverrides, new Map())
       createModuleContext = () => { throw new Error('/private/cache/context details') }
-      await readOnly(() => noReader.initFormSnapshotReader(context))
+      await readOnly(() => noReader.initFormSnapshotReader(formContext))
+      createModuleContext = () => ({cacheDir: 'invalid-relative-root'})
+      await readOnly(() => noReader.initFormSnapshotReader(formContext))
       assert.deepEqual(initDiagnostics, [
-        {event: 'CACHE_READER_INIT_FAILED', stage: 'context', code: 'EL1_CONTEXT_UNAVAILABLE'}
-      ], 'synchronous initialization diagnostics expose only a safe failure category')
-      const readerErrors = [], originalError = console.error
-      createModuleContext = async () => ({cacheDir: 'invalid-relative-root'})
-      console.error = message => readerErrors.push(message)
-      try {
-        await readOnly(async () => { noReader.initFormSnapshotReader(context); await settle() })
-      } finally { console.error = originalError }
-      assert.equal(readerErrors.length, 1, 'async reader initialization reports one failure')
-      assert.match(readerErrors[0], /\bcache-root\b/)
-      assert.doesNotMatch(readerErrors[0], /invalid-relative-root/)
+        {event: 'CACHE_READER_INIT_FAILED', stage: 'context', code: 'EL1_CONTEXT_UNAVAILABLE'},
+        {event: 'CACHE_READER_INIT_FAILED', stage: 'reader', code: 'SNAPSHOT_READER_UNAVAILABLE'}
+      ], 'initialization diagnostics expose only safe failure categories')
       const beforeInitFailure = preparations
       assert.equal((await readOnly(() => noReader.liveBinding('target', '101'))).sourceVersion.revision, 1)
       assert.equal(preparations, beforeInitFailure + 1, 'reader constructor failure still permits committed-state rendering')
@@ -2746,6 +2793,7 @@ assert.equal(store.listVersions(project.id).length,1)
 assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
 {
   const sent = []
+  const formContext = {...context, createModuleContext: () => ({cacheDir: '/fixture/el1-cache'})}
   let now = 10000, charged = '', serializations = 0
   const formRegistry = {dimensionFor: id => formBindings.dimensionFor(id),
     initForm() { if (charged === 'setup') now += 2000 },
@@ -2755,8 +2803,7 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
     }}
   const overrides = {
     '@kit.BasicServicesKit': {systemDateTime: {TimeType: {STARTUP: 0}, getUptime: () => now}},
-    '@kit.AbilityKit': {application: {createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})},
-      contextConstant: {AreaMode: {EL1: 0}}},
+    '@kit.AbilityKit': {contextConstant: {AreaMode: {EL1: 0}}},
     '@kit.FormKit': {FormExtensionAbility: class {}, formProvider: {
       async getPublishedRunningFormInfoById() { return {formName: 'live'} },
       async updateForm(id, binding) { sent.push({id, binding}) }
@@ -2772,11 +2819,14 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
     '../vera/FormUpdater': {},
     '../vera/FormBindings': {formBindings: formRegistry},
     './FormBindings': {formBindings: formRegistry},
-    '../vera/FormBindingReceiver': {FormBindingReceiver: class {async start() {}}}
+    '../vera/FormBindingReceiver': {FormBindingReceiver: class {
+      async start() {}
+      renderGuard() { return () => true }
+    }}
   }
   const modules = new Map(), strict = load('LiveFormService', overrides, modules)
   const Ability = load('../formability/VeraFormAbility', overrides, modules).default
-  const ability = new Ability(); ability.context = context
+  const ability = new Ability(); ability.context = formContext
   assert.equal(ability.onFormEvent, undefined, 'legacy messages cannot reach the form extension')
   assert.equal(strict.liveFormTap, undefined)
   assert.equal(strict.liveFormRefresh, undefined)
@@ -2787,10 +2837,27 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
     assert.deepEqual(sent, [], `refresh is not published after ${charged} exhausts the budget`)
   }
   charged = ''
+  for (const name of ['forms.json', 'form-sizes.json']) {
+    const registry = '/fixture/vera/' + name, valid = disk.get(registry)
+    disk.set(registry, '{')
+    try {
+      await readOnly(() => ability.onUpdateForm('101'))
+      assert.deepEqual(sent, [], 'an unreadable registry preserves the displayed frame')
+      assert.equal((await readOnly(() => strict.strictFormRefresh('101'))).publish, false)
+      if (name === 'form-sizes.json') {
+        const fallback = await readOnly(() => strict.liveBinding(project.id, '101'))
+        assert.deepEqual([fallback.projectId, fallback.formId, fallback.live, fallback.widgetActionId, fallback.sourceVersion],
+          ['', '101', false, '', undefined], 'unknown size cannot produce actionable content')
+      }
+    } finally {
+      if (valid === undefined) disk.delete(registry)
+      else disk.set(registry, valid)
+    }
+  }
   assert.equal((await readOnly(() => strict.strictFormRefresh('101', now + 1))).publish, false, 'a backward clock suppresses refresh')
   const limited = {...overrides, '../runtime/WidgetFrameBuilder': {...load('../runtime/WidgetFrameBuilder'), LIVE_MAX_JSON: 1}}
   const LimitedAbility = load('../formability/VeraFormAbility', limited, new Map()).default
-  const limitedAbility = new LimitedAbility(); limitedAbility.context = context
+  const limitedAbility = new LimitedAbility(); limitedAbility.context = formContext
   const beforeLimit = serializations
   await readOnly(() => limitedAbility.onUpdateForm('101'))
   assert.equal(serializations, beforeLimit, 'an over-limit frame is not bound')

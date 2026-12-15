@@ -475,7 +475,8 @@ const gfxRetained = {
       evidence: ['o.children = children', "if (depth > MAX_GFX_DEPTH) { throw new RuntimeTrap('R0028', 'groups nest at most ' + MAX_GFX_DEPTH.toString() + ' deep') }"]}
   ],
   review: {
-    benchmark: 'D p2Validate reads decoded ops and discards the fresh outer list; p2Fingerprint serializes VM fields and queued effect metadata, not retained op fields. Synthetic pointer inputs are fresh local VM allocations; no borrowed payload writes, native effect dispatch, effect callback execution or native lifetime changes'
+    benchmark: 'D p2Validate reads decoded ops and discards the fresh outer list; p2Fingerprint serializes VM fields and queued effect metadata, not retained op fields. Synthetic pointer inputs are fresh local VM allocations; no borrowed payload writes, native effect dispatch, effect callback execution or native lifetime changes',
+    WidgetClock: 'Discovery only: scanFunction reads Instruction.op to follow widget bytecode; it does not access retained graphics payloads'
   },
   discovery: {
     'components/VeraPreview.ets': 'aa261fc71c4bf362006f4f86acf13a940da91bf78d9fe62bf6dc285a9e4690e8',
@@ -502,6 +503,7 @@ const gfxRetained = {
     'vera/VeraUi.ets': '268fd6aef1bb2b55e08663ba4dd50c21f85d66ad541a18751412aa06208a2e26',
     'vera/VeraUiCatalog.ets': '98148ad19d13898ee56b4ea8f51ff0d500d441cc412d0824603ee0cf675275e5',
     'vera/VeraWidgetRefine.ets': '86e598c94ca8f364bd2f5b58750169c6a98a07070805966bf2f5d71d99d92ed5',
+    'vera/WidgetClock.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'widget/CardView.ets': 'b30572f2098106e152b3b4736dab6df301739fcc5e0a6fe8e7114679cff8cedf'
   },
   inventory: {

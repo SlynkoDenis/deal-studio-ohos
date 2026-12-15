@@ -884,6 +884,11 @@ export struct GeneratePage {
   aboutToAppear(): void {
     let widgetStateReady: Promise<void> = Promise.resolve()
     let params = this.params as GeneratePageParams
+    if (this.projectId !== params.projectId) {
+      this.widgetCardsState = 'loading'
+      this.widgetCards = 0
+      this.widgetPlacedHere = false
+    }
     this.projectId = params.projectId
     this.baseVersionId = params.baseVersionId
     this.prompt = params.prompt || ''
@@ -2979,7 +2984,14 @@ host.worldGuide = this.worldGuide
       let base: Version | null = version.length > 0 ? store.getVersion(project, version) : null
       let needsCards: boolean = !this.makeWidget && base !== null && hasWidgetFunction(base.source) &&
         !hasWidgetFunction(source)
-      let cards: number = needsCards ? await this.readWidgetCards(project) : 0
+      let cards: number | null = 0
+      if (needsCards) {
+        try { cards = await this.readWidgetCards(project) }
+        catch (e) {
+          cards = null
+          console.warn('Read widget bindings for save failed: ' + ((e as Error)?.message ?? String(e)))
+        }
+      }
       if (!current()) { return false }
       let widgetLost = !this.makeWidget && this.keepWidget(cards)
       program = this.compiledVbc2
@@ -2995,8 +3007,11 @@ host.worldGuide = this.worldGuide
       this.baseVersionNumber = number
       this.nextVersionNumber = this.versionCount() + 1
       this.savedVbc2 = program
-      this.status = 'Saved as version ' + this.baseVersionNumber.toString() +
-        (widgetLost ? '. It has no widget: your home-screen card shows "Open app"' : '')
+      this.status = 'Saved as version ' + this.baseVersionNumber.toString()
+      if (widgetLost) {
+        this.status += cards === null ? '. Existing home-screen cards may show "Open app"' :
+          '. It has no widget: your home-screen card shows "Open app"'
+      }
       try {
         this.getUIContext().getPromptAction().showToast({ message: this.status })
       } catch (e) {
@@ -3015,7 +3030,7 @@ host.worldGuide = this.worldGuide
    * A change written without the widget the base had, while a card shows it: the base's widget is put back (carryWidget),
    * if the program still compiles and runs with it. Whether the widget is lost all the same.
    */
-  private keepWidget(cards: number): boolean {
+  private keepWidget(cards: number | null): boolean {
     let base = this.baseVersionId.length > 0 ? store.getVersion(this.projectId, this.baseVersionId) : null
     if (base === null || !hasWidgetFunction(base.source) || hasWidgetFunction(this.compiledSource)) { return false }
     if (cards === 0) { return false }
@@ -4371,7 +4386,7 @@ host.worldGuide = this.worldGuide
   private async refreshWidgetCards(): Promise<void> {
     const projectId: string = this.projectId
     const generation: number = ++this.widgetCardsGeneration
-    this.widgetCardsState = 'loading'
+    if (this.widgetCardsState !== 'ready') { this.widgetCardsState = 'loading' }
     let cards: number
     try { cards = await this.readWidgetCards(projectId) } catch (e) {
       if (!this.disposed && projectId === this.projectId && generation === this.widgetCardsGeneration) {
@@ -4580,6 +4595,9 @@ host.worldGuide = this.worldGuide
     this.projectId = ''
     // Nor a widget for it.
     this.makeWidget = false
+    this.widgetCardsState = 'loading'
+    this.widgetCards = 0
+    this.widgetPlacedHere = false
     this.widgetBase = ''
     this.startNew()
     this.runs = []

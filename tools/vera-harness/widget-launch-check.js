@@ -42,7 +42,7 @@ const snapshot = value => JSON.parse(JSON.stringify(value));
 
 function fixture(options = {}) {
   const errors = [], reads = [], events = [], stages = [], initialization = [];
-  let committedReader, runtimeHost;
+  let committedReader, refreshCoverage, runtimeHost;
   const store = {
     init(dir) { reads.push(['init', dir]); initialization.push('store'); },
     setWidgetStateRemovedListener(listener) { assert.equal(typeof listener, 'function'); initialization.push('removeListener'); },
@@ -70,14 +70,16 @@ function fixture(options = {}) {
       assert.equal(dependencies['../vera/VeraPermissions'].AbilityContext.value, ability.context);
       assert(initialization.includes('store') && initialization.includes('bindings'));
       initialization.push('host');
-        runtimeHost = { committedState: appId => appId,
-         async whenAppRefreshSettled(id) { options.onAppBarrier?.(id); },
-
+      runtimeHost = {
+        committedState: appId => appId,
+        async whenAppRefreshSettled(id) { options.onAppBarrier?.(id); },
+        configureAppRefreshCoverage(coverage) { refreshCoverage = coverage; initialization.push('coverage'); },
         postAppRefresh(id, resolveTarget, current) { options.onAppRefresh?.({ id, resolveTarget, current }); },
         async checkpointBackground() {
-           if (options.checkpointError) throw Error('checkpoint failed');
-         } };
-        return runtimeHost;
+          if (options.checkpointError) throw Error('checkpoint failed');
+        }
+      };
+      return runtimeHost;
     } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error(...args) { errors.push(args); } } },
     '../components/LaunchTrust': loadSource(path.join(sourceRoot, 'components/LaunchTrust.ets')),
@@ -98,7 +100,8 @@ function fixture(options = {}) {
        removeWidgetState() {},
        async sweepWidgetSnapshots() { initialization.push('sweep'); },
        async refreshForms() { initialization.push('reconcile'); options.onReconcile?.(options.barrier); },
-      resolveAppRefreshTarget(id, current) { return options.resolveAppRefreshTarget?.(id, current); },
+       async appRefreshCovers(id) { return options.appRefreshCovers?.(id) ?? false; },
+       resolveAppRefreshTarget(id, current) { return options.resolveAppRefreshTarget?.(id, current); },
       BACKGROUND_FLUSH_MS: 3000,
       async flushCardRefreshes(budget) { if (options.flush) options.flush(budget); }
     },
@@ -245,7 +248,7 @@ function fixture(options = {}) {
     return request;
   }
   return { ability, createStage, idle, launch, reads, errors, events, stages, initialization,
-    readCommitted: appId => committedReader(appId) };
+    readCommitted: appId => committedReader(appId), appRefreshCovers: appId => refreshCoverage(appId) };
 }
 async function ready(options = {}) {
   const f = fixture(options);
@@ -532,7 +535,8 @@ async function test(name, run) {
     ]);
   });
   await test('CALL cold start is runtime-only and the first UI Want bootstraps once before proof compilation', async () => {
-    const f = fixture({ localSelector: true });
+    const covered = `${project.id}/${runnable.id}`;
+    const f = fixture({ localSelector: true, appRefreshCovers: id => id === covered });
     const callWant = { parameters: { projectId: project.id, launchMode: 'runLatest',
       veraVmSafetyBenchmark: 'call-must-not-run', proofSource: 'ignored', cloudKey: 'ignored' } };
     const guards = ['vmSafetyLaunchRequested', 'extractProjectId', 'extractDevParameters', 'navigateToProject'];
@@ -540,15 +544,18 @@ async function test(name, run) {
     for (const name of guards) { f.ability[name] = () => assert.fail('CALL must skip ' + name); }
     f.ability.onCreate(callWant, callLaunch);
     f.ability.onNewWant(callWant, callLaunch);
-    assert.deepEqual(f.initialization, ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'callee',
-      'removeListener', 'liveListener']);
+    const runtimeInitialization = ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'coverage', 'callee',
+      'removeListener', 'liveListener'];
+    assert.deepEqual(f.initialization, runtimeInitialization);
     assert.equal(f.readCommitted('project/version'), 'project/version');
+    assert.equal(await f.appRefreshCovers(covered), true);
+    assert.equal(await f.appRefreshCovers(`${project.id}/older-version`), false);
     assert.equal(f.ability.vmSafetyLaunchMode, 'normal');
     assert.equal(f.ability.pendingRoute, null);
     guards.forEach((name, index) => { f.ability[name] = saved[index]; });
     f.ability.onNewWant({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
     assert.equal(f.ability.pendingRoute.kind, 'proof');
-    assert.deepEqual(f.initialization.slice(9), ['sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
+    assert.deepEqual(f.initialization.slice(runtimeInitialization.length), ['sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
       'selector', 'settings', 'modelCheck']);
     const stage = f.createStage();
     stage.loaded({});
@@ -637,7 +644,7 @@ async function test(name, run) {
     let unavailable = true, publications = 0;
     const previous = { kind: 'placed', placed: 2, canRefine: true };
     const state = { widget: previous, widgetVbc2: 'preview', widgetSeed: 'seed', widgetRefreshGeneration: 0,
-      projectId: project.id, pageVisible: true, projectOperationPending: false,
+      widgetBindingsState: 'ready', projectId: project.id, pageVisible: true, projectOperationPending: false,
       getUIContext: () => ({ getHostContext: () => ({}) }), showProjectMessage() {}, watchForCard() {} };
     extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/ProjectPage.ets'), 'utf8'),
       ['reloadWidget', 'canRemoveWidget', 'addWidget'], state, {
@@ -647,7 +654,10 @@ async function test(name, run) {
         WIDGET_READY: 'ready', WIDGET_PLACED: 'placed', WIDGET_ADDED: 'added',
         async publishLiveWidget() { publications++; return 'added'; }, console: { error() {} }
       });
-    await state.reloadWidget();
+    const recheck = state.reloadWidget();
+    assert.equal(state.widgetBindingsState, 'ready');
+    assert.equal(state.canRemoveWidget(), true);
+    await recheck;
     assert.equal(state.widget, previous);
     assert.equal(state.widgetVbc2, 'preview');
     assert.equal(state.widgetSeed, 'seed');
@@ -662,14 +672,16 @@ async function test(name, run) {
   });
   await test('Registry failure preserves Generate counts and retry never publishes a card', async () => {
     let unavailable = true;
-    const state = { projectId: project.id, widgetCards: 2, widgetCardsGeneration: 0, disposed: false,
-      bindFormId: '', hostContext: () => ({}), isSaved() { assert.fail('retry must not save or publish'); } };
+    const state = { projectId: project.id, widgetCards: 2, widgetCardsState: 'ready', widgetCardsGeneration: 0,
+      disposed: false, bindFormId: '', hostContext: () => ({}), isSaved() { assert.fail('retry must not save or publish'); } };
     extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/GeneratePage.ets'), 'utf8'),
       ['readWidgetCards', 'refreshWidgetCards', 'widgetActionLabel', 'addToHomeScreen'], state, {
         async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
         formBindings: { formsFor: () => [] }, console: { error() {} }
       });
-    await state.refreshWidgetCards();
+    const recheck = state.refreshWidgetCards();
+    assert.equal(state.widgetActionLabel(), 'Update widget');
+    await recheck;
     assert.equal(state.widgetCards, 2);
     assert.equal(state.widgetCardsState, 'unavailable');
     assert.equal(state.widgetActionLabel(), 'Retry card status');

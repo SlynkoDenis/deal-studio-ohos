@@ -109,6 +109,8 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private widgetAcquiring: boolean = false
   private widgetLeases: WeakMap<WidgetEventChain, HostLease> = new WeakMap<WidgetEventChain, HostLease>()
   private widgetEvents: HostWidgetEvents
+  private appRefreshCoverage: (appId: string) => Promise<boolean> =
+    (): Promise<boolean> => Promise.resolve(false)
   private readonly publication: HostPublication
 
   constructor(now: () => number = () => Date.now(), actorFactory: HostActorFactory | null = null,
@@ -511,6 +513,14 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     return { status: 'ACCEPTED', inputSeq: entry.inputSeq }
   }
 
+  /**
+   * Told by the UI side whether the APP or headless refresh would cover an actor, so the Worker-side host never
+   * imports the registries or the form updater. Without it every persistent UI resume refreshes itself.
+   */
+  configureAppRefreshCoverage(coverage: (appId: string) => Promise<boolean>): void {
+    this.appRefreshCoverage = coverage
+  }
+
   postAppRefresh(projectId: string, resolveTarget: () => Promise<WidgetActionTarget | null>,
       isCurrent: () => boolean): void {
     this.widgetEvents.postAppRefresh(projectId, resolveTarget, isCurrent)
@@ -523,6 +533,22 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private consumeHeadlessAppRefresh(record: ActorRecord): boolean {
     return record.options.mode === 'LIVE_PERSISTENT' &&
       this.widgetEvents.consumeHeadlessAppRefresh(record.appId, record.program.stamp)
+  }
+
+  /**
+   * A UI lease that comes back in the background runs its widgetRefresh itself unless the APP or headless refresh
+   * covers it: that path needs a card bound to this exact latest version, which an open project may not have.
+   */
+  private async resumeActor(record: ActorRecord, entry: MailboxEntry): Promise<void> {
+    let refresh = record.options.mode !== 'LIVE_PERSISTENT'
+    if (!refresh && entry.lease.ui) {
+      try {
+        refresh = !(await this.appRefreshCoverage(record.appId))
+      } catch (_) {
+        refresh = true
+      }
+    }
+    return record.actor!.resume(refresh)
   }
 
   postRefresh(handle: ActorHandle, source: 'APP'): AdmissionResult {
@@ -1181,7 +1207,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         return actor.dispatch(effect.handler, new VeraStringValue(entry.text), true, 'EFFECT_RESULT')
       }
       case 'APP_RESUME':
-        return actor.resume(record.options.mode !== 'LIVE_PERSISTENT')
+        return this.resumeActor(record, entry)
       case 'VIEW':
         return this.publication.render(record, false)
       case 'DRAW':

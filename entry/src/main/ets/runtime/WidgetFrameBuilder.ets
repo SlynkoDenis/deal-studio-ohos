@@ -933,6 +933,25 @@ export function removedAppFrame(dimension: number): LiveFrame {
   return frame
 }
 
+/**
+ * A widget saved before the card refused ambient time can still read the clock in widget(); the card cannot draw
+ * it, so say why and what to do instead of the generic "Open app to initialize state".
+ */
+export function clockWidgetFrame(dimension: number, versionId: string, projectId: string, title: string,
+    icon: string): LiveFrame {
+  let frame = placeholderFrame(dimension, versionId)
+  frame.projectId = projectId
+  frame.title = title
+  frame.icon = icon
+  frame.status = 'Widget needs an update: it reads the clock. Open VERA and make it again.'
+  return frame
+}
+
+export function isClockWidgetError(error: Error): boolean {
+  return error instanceof WidgetFrameError && error.message === AMBIENT_TIME_ERROR
+}
+
+
 function widgetFrameClock(limits: WidgetFrameLimits): () => number {
   let deadlineMs = limits.deadlineMs === undefined ? 100 : limits.deadlineMs
   let shared = limits.budget === undefined ? undefined : widgetFrameBudgets.get(limits.budget)

@@ -6,7 +6,8 @@ import { store } from './ProjectStore'
 import { LiveFrame, cardJsonBytes } from '../widget/CardModel'
 import { compactWidgetDelivery } from '../widget/WidgetAction'
 import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame, removedAppFrame,
-  PreparedWidgetFrame, WidgetFrameBudget, WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
+  clockWidgetFrame, isClockWidgetError, PreparedWidgetFrame, WidgetFrameBudget, WidgetFrameProgram, WidgetFrameError,
+  LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import type { StateSnapshot } from '../runtime/shared/StatePort'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { WidgetStateReader } from '../runtime/WidgetStateReader'
@@ -612,6 +613,10 @@ export async function prepareMainBinding(identity: CardReadIdentity, current: ()
       if (frameNow() - buildStarted >= budget.deadlineMs) { throw new WidgetFrameError('OVERRUN') }
       return { source: source, frame: frame, binding: binding }
     } catch (error) {
+      if (isClockWidgetError(error as Error)) {
+        let frame = clockWidgetFrame(identity.dimension, program.versionId, identity.projectId, program.title, program.icon)
+        return { source: source, frame: frame, binding: cardBinding(compactCard(frame), identity.formId) }
+      }
       if (!retryableFrameFailure(error as Error)) {
         prepared.failures.set(identity.dimension, error as Error)
       }

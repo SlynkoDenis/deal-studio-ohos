@@ -1,11 +1,11 @@
 import { formBindingData } from '@kit.FormKit'
-import { common, contextConstant, application } from '@kit.AbilityKit'
+import { common, contextConstant } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { WidgetSnapshotReader } from '../runtime/WidgetSnapshotStore'
 import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame, removedAppFrame,
-  WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
+  clockWidgetFrame, isClockWidgetError, WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { cardJsonBytes } from '../widget/CardModel'
 import { compactWidgetDelivery } from '../widget/WidgetAction'
@@ -57,19 +57,15 @@ export function initFormSnapshotReader(context: common.Context): void {
   if (snapshotReader !== null) { return }
   let stage = 'context'
   try {
-    application.createModuleContext(context, 'entry').then((dedicated: common.Context) => {
-      if (dedicated === context) { throw new Error('EL1 cache requires a dedicated context') }
-      dedicated.area = contextConstant.AreaMode.EL1
-      snapshotContext = dedicated
-      stage = 'reader'
-      snapshotReader = new WidgetSnapshotReader(snapshotContext.cacheDir)
-    }).catch((error: BusinessError) => {
-      let code: number = (error as BusinessError).code;
-      let message: string = (error as BusinessError).message;
-      console.error(`createModuleContext failed, error.code: ${code}, error.message: ${message}`);
-    });
+    let dedicated = context.createModuleContext('entry')
+    if (dedicated === context) { throw new Error('EL1 cache requires a dedicated context') }
+    dedicated.area = contextConstant.AreaMode.EL1
+    snapshotContext = dedicated
+    stage = 'reader'
+    snapshotReader = new WidgetSnapshotReader(snapshotContext.cacheDir)
   } catch (_error) {
     snapshotReader = null
+    snapshotContext = null
     try {
       hilog.warn(0, 'VERA-FORM', '%{public}s', JSON.stringify({
         event: 'CACHE_READER_INIT_FAILED', stage: stage,
@@ -79,9 +75,27 @@ export function initFormSnapshotReader(context: common.Context): void {
   }
 }
 
+function bindingForFrame(frame: LiveFrame, formId: string): formBindingData.FormBindingData {
+  let compact = compactWidgetDelivery(frame, formId, util.generateRandomUUID(),
+    frame.sourceVersion !== undefined ? util.generateRandomUUID() : '')
+  if (cardJsonBytes(JSON.stringify(compact)) > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
+  return formBindingData.createFormBindingData(compact)
+}
+
+export function unboundLiveBinding(formId: string, dimension: number = 2): formBindingData.FormBindingData {
+  let frame = placeholderFrame(dimension, '')
+  frame.status = 'Tap to choose an app'
+  return bindingForFrame(frame, formId)
+}
+
 function strictFormBinding(projectId: string, formId: string, update: boolean,
     started: number): formBindingData.FormBindingData | null {
-  let dimension = formId.length > 0 ? formBindings.dimensionFor(formId) : 2
+  let dimension: number
+  try { dimension = formId.length > 0 ? formBindings.dimensionFor(formId) : 2 }
+  catch (_error) {
+    console.warn('VERA-FORM dimension unavailable')
+    return update ? null : unboundLiveBinding(formId)
+  }
   let fallback = placeholderFrame(dimension, '')
   fallback.projectId = projectId
   let appId = ''
@@ -105,12 +119,6 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
     }
     return cached
   }
-  let binding = (frame: LiveFrame): formBindingData.FormBindingData => {
-    let compact = compactWidgetDelivery(frame, formId, util.generateRandomUUID(),
-      frame.sourceVersion !== undefined ? util.generateRandomUUID() : '')
-    if (cardJsonBytes(JSON.stringify(compact)) > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
-    return formBindingData.createFormBindingData(compact)
-  }
   try {
     let frame = fallback
     if (projectId.length === 0) { fallback.status = 'Tap to choose an app' }
@@ -119,6 +127,7 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
       if (project === null) { frame = removedAppFrame(dimension) }
       else {
         fallback.title = project.name
+        fallback.icon = project.icon
         let version = store.getLatestVersion(projectId)
         if (version !== null && version.vbc2.length > 0) {
           appId = projectId + '/' + version.id
@@ -153,22 +162,25 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
       }
     }
     remaining()
-    let data = binding(frame)
+    let data = bindingForFrame(frame, formId)
     remaining()
     return data
   } catch (error) {
+    if (isClockWidgetError(error as Error)) {
+      return bindingForFrame(clockWidgetFrame(dimension, fallback.versionId, projectId, fallback.title, fallback.icon), formId)
+    }
     let overrun = error instanceof WidgetFrameError && error.result === 'OVERRUN'
     try { remaining() } catch (_error) { overrun = true }
     if (update && (overrun || error instanceof WidgetFrameError && error.result === 'CARD_LIMIT')) { return null }
     if (overrun) {
       try {
         let frame = readCache()
-        if (frame !== null) { return binding(frame) }
+        if (frame !== null) { return bindingForFrame(frame, formId) }
       } catch (_error) {}
     }
     fallback = placeholderFrame(dimension, fallback.versionId)
     fallback.projectId = projectId
-    return binding(fallback)
+    return bindingForFrame(fallback, formId)
   }
 }
 
@@ -190,6 +202,12 @@ function suppressedRefresh(): LiveRefresh {
 }
 
 export async function strictFormRefresh(formId: string, started: number = formRenderNow()): Promise<LiveRefresh> {
-  let binding = strictFormBinding(formBindings.projectFor(formId), formId, true, started)
+  let projectId: string
+  try { projectId = formBindings.projectFor(formId) }
+  catch (_error) {
+    console.warn('VERA-FORM binding unavailable')
+    return suppressedRefresh()
+  }
+  let binding = strictFormBinding(projectId, formId, true, started)
   return binding === null ? suppressedRefresh() : new LiveRefresh(binding)
 }

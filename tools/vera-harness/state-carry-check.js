@@ -2027,7 +2027,8 @@ function externalGraphChecks() {
     ['vera/VeraSurfacePlay.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, RuntimeTrap, VeraNumberValue } from './VeraInterpreter'"],
     ['vera/VeraUi.ets', "import { RuntimeValue, VeraNumberValue, VeraStringValue, VeraBooleanValue, VeraNullValue, VeraArrayValue, VeraObjectValue, freshArrayValue, freshObjectValue, NULL_VALUE, HostEnvironment, VmHostSafetyScope, RuntimeTrap, } from './VeraInterpreter'"],
     ['vera/VeraWidgetRefine.ets', "import { VirtualMachine, deserializeVbc2, decodeRuntimeValue } from './VeraInterpreter'"],
-    ['vera/VeraWorldPlay.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, RuntimeTrap, VeraNumberValue, BytecodeModule, encodeRuntimeValue } from './VeraInterpreter'"]
+    ['vera/VeraWorldPlay.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, RuntimeTrap, VeraNumberValue, BytecodeModule, encodeRuntimeValue } from './VeraInterpreter'"],
+    ['vera/WidgetClock.ets', "import { BytecodeFunction, BytecodeModule, deserializeVbc2 } from './VeraInterpreter'"]
   ].map(([file, text]) => [file, canonical(text)])
   const reviewedSurfaces = new Map()
   let reviewedFile, reviewedOwner

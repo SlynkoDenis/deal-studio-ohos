@@ -151,11 +151,38 @@ function declaresWidgetRefresh(appId: string, vbc2: string): boolean {
   return declared
 }
 
+/**
+ * The actor the APP or headless refresh would refresh, or null when no card is bound to this project's latest
+ * version or the program has nothing for a refresh to run: the decision both the refresh itself and a resuming UI
+ * lease make, so they agree on whether the resume is already covered.
+ */
+async function appRefreshTargetAppId(projectId: string): Promise<string | null> {
+  if (projectId.length === 0) { return null }
+  await refreshMainBindings()
+  if (formBindings.formsFor(projectId).length === 0) { return null }
+  const project = store.getProject(projectId)
+  if (project === null) { return null }
+  const version = store.getLatestVersion(projectId)
+  if (version === null || version.vbc2.length === 0) { return null }
+  const appId = projectId + '/' + version.id
+  return declaresWidgetRefresh(appId, version.vbc2) ? appId : null
+}
+
+/**
+ * Whether the APP or headless refresh covers this exact actor. A resuming UI lease may then leave the refresh to
+ * it; when this is false (no card, an older version open, no widgetRefresh) the actor has to refresh itself.
+ */
+export async function appRefreshCovers(appId: string): Promise<boolean> {
+  const slash = appId.lastIndexOf('/')
+  if (slash <= 0) { return false }
+  return (await appRefreshTargetAppId(appId.slice(0, slash))) === appId
+}
+
 export async function resolveAppRefreshTarget(projectId: string, isCurrent: () => boolean): Promise<WidgetActionTarget | null> {
   if (projectId.length === 0 || !isCurrent()) { return null }
   try {
-    await refreshMainBindings()
-    if (!isCurrent() || formBindings.formsFor(projectId).length === 0) { return null }
+    const targetId = await appRefreshTargetAppId(projectId)
+    if (!isCurrent() || targetId === null) { return null }
     const project = store.getProject(projectId)
     if (project === null) { return null }
     const version = store.getLatestVersion(projectId)
@@ -164,7 +191,7 @@ export async function resolveAppRefreshTarget(projectId: string, isCurrent: () =
     const versionId = version.id
     const vbc2 = version.vbc2
     const appId = projectId + '/' + versionId
-    if (!declaresWidgetRefresh(appId, vbc2)) { return null }
+    if (appId !== targetId || !declaresWidgetRefresh(appId, vbc2)) { return null }
     const program: ProgramRef = { vbc2: vbc2, stamp: veraStateStamp(vbc2) }
     const options: AcquireOptions = { mode: 'LIVE_PERSISTENT', persistKey: appId, seedState: '' }
     const current = (): boolean => {

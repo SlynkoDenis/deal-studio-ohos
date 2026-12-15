@@ -3,7 +3,8 @@ import { window } from '@kit.ArkUI'
 import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes,
-  BACKGROUND_FLUSH_MS, sweepWidgetSnapshots, resolveAppRefreshTarget, configureCardRefreshAppBarrier } from '../vera/FormUpdater'
+  BACKGROUND_FLUSH_MS, sweepWidgetSnapshots, resolveAppRefreshTarget, configureCardRefreshAppBarrier,
+  appRefreshCovers } from '../vera/FormUpdater'
 import type { WidgetActionTarget } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
 import { formBindings } from '../vera/FormBindings'
@@ -107,6 +108,7 @@ export default class EntryAbility extends UIAbility {
     const host = InProcessHost.get()
     configureCardRefreshCommittedReader((appId: string) => host.committedState(appId))
     configureCardRefreshAppBarrier((projectId: string): Promise<void> => host.whenAppRefreshSettled(projectId))
+    host.configureAppRefreshCoverage((appId: string): Promise<boolean> => appRefreshCovers(appId))
     this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context, host)
     store.setWidgetStateRemovedListener(removeWidgetState)
     store.setLiveVersionChanged((projectId: string): void => {

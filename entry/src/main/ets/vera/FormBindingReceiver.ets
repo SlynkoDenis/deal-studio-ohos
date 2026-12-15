@@ -32,20 +32,33 @@ export class FormBindingReceiver {
   private generation: number = 0
   private formGenerations: Map<string, number> = new Map<string, number>()
   private resizeGenerations: Map<string, number> = new Map<string, number>()
+  private bindingGenerations: Map<string, number> = new Map<string, number>()
   private removedForms: Set<string> = new Set<string>()
 
   added(formId: string): void {
     this.formGenerations.set(formId, (this.formGenerations.get(formId) ?? 0) + 1)
     this.removedForms.delete(formId)
+    this.bindingGenerations.delete(formId)
   }
 
   removed(formId: string): void {
     this.formGenerations.set(formId, (this.formGenerations.get(formId) ?? 0) + 1)
     this.removedForms.add(formId)
+    this.bindingGenerations.delete(formId)
   }
 
   resized(formId: string): void {
     this.resizeGenerations.set(formId, (this.resizeGenerations.get(formId) ?? 0) + 1)
+  }
+
+  renderGuard(formId: string): () => boolean {
+    let generation = this.generation
+    let formGeneration = this.formGenerations.get(formId) ?? 0
+    let resizeGeneration = this.resizeGenerations.get(formId) ?? 0
+    let bindingGeneration = this.bindingGenerations.get(formId) ?? 0
+    return (): boolean => !this.stopped && generation === this.generation &&
+      this.currentForm(formId, formGeneration) && (this.resizeGenerations.get(formId) ?? 0) === resizeGeneration &&
+      (this.bindingGenerations.get(formId) ?? 0) === bindingGeneration
   }
 
   private currentForm(formId: string, generation: number): boolean {
@@ -182,6 +195,7 @@ export class FormBindingReceiver {
           this.checkActive(request, active)
           setFormDimension(context, request.formId, request.dimension)
         }
+        this.bindingGenerations.set(request.formId, (this.bindingGenerations.get(request.formId) ?? 0) + 1)
         ack = { requestId: request.requestId, status: 'APPLIED' }
         changed = true
       } catch (_error) { console.warn('VERA-FORM binding mutation not confirmed') }
