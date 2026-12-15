@@ -1641,11 +1641,11 @@ async function updaterChecks(version, saved) {
     await settle()
     const activeHold = hold || f.updater.holdSourceCard('101')
     activeHold.release()
+    f.refreshing = async () => {}
     release()
     await pending
     assert.deepEqual(f.sent.map(item => item.id), ['102'],
       'a registry-delayed ordinary request cannot outlive a source hold')
-    f.refreshing = async () => {}
     await f.updater.flushCardRefreshes()
     assert.deepEqual(f.sent.map(item => item.id), ['102', '101'], 'flush drains the new catch-up, not the fenced request')
   }
@@ -2104,7 +2104,7 @@ async function updaterChecks(version, saved) {
     const f = fixture(count)
     if (method === 'refreshProjectCards') await f.updater.refreshProjectCards('target', '', true)
     else await f.updater.refreshForms()
-    assert.equal(f.refreshes, 1, method + ' refreshes the registry once regardless of card count')
+    assert.equal(f.refreshes, 1 + count, method + ' refreshes bindings for the batch and again before each live send')
     assert.equal(f.loads, 1, method + ' reads committed state once per batch regardless of card count')
     assert.deepEqual(f.sent.map(item => item.id), Object.keys(f.entries))
     assert(f.sent.every(item => item.data.live && item.data.projectId === 'target'))
@@ -2554,22 +2554,33 @@ async function updaterChecks(version, saved) {
     assert.equal(f.refreshes, 1)
     assert.equal(f.sent.length, 0, mode + ' cache update during committed read prevents a stale send')
   }
-  for (const [mode, mutate] of Object.entries(mutations)) {
+  for (const mode of ['disk rebind', ...Object.keys(mutations)]) {
     const f = fixture()
+    const diskRebind = mode === 'disk rebind'
+    let diskProjectId = 'target'
+    if (diskRebind) {
+      f.projectIds.push('other')
+      f.refreshing = async () => { f.entries['101'].projectId = diskProjectId }
+    }
     let release, entered
     const sending = new Promise(resolve => { entered = resolve }), held = new Promise(resolve => { release = resolve })
     f.send = async () => { entered(); await held }
     const first = f.updater.refreshProjectCards('target', '', true)
     await sending
+    if (diskRebind) f.revision++
     const second = f.updater.refreshProjectCards('target', '', true)
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(f.loads, 2, 'the second frame is rendered while publication waits')
     assert.equal(f.sent.length, 1, 'publication remains queued behind the in-flight send')
-    mutate(f)
+    if (diskRebind) {
+      assert.equal(f.builds, 2, 'the queued frame is not a duplicate of the in-flight frame')
+      diskProjectId = 'other'
+      assert.equal(f.entries['101'].projectId, 'target', 'Main still has the old binding cached')
+    } else mutations[mode](f)
     release()
     await Promise.all([first, second])
-    assert.equal(f.refreshes, 2, 'each refresh entry reads the registry only once')
-    assert.equal(f.sent.length, 1, mode + ' cache update invalidates an already rendered queued frame')
+    assert.equal(f.sent.length, 1, mode + ' invalidates an already rendered queued frame')
+    if (diskRebind) assert.equal(f.entries['101'].projectId, 'other')
   }
 }
 
@@ -2795,9 +2806,54 @@ assert.equal(store.getLatestVersion(project.id).id, version.id)
 const nextVersion = await publishing
 assert.equal(await store.loadState(project.id,nextVersion.id,veraStateStamp(nextCode)),carried)
 assert.equal(await store.loadState(project.id,version.id,veraStateStamp(version.vbc2)),carried)
-bind('101','missing-project')
-assert.equal((await readOnly(() => service.liveBinding(formBindings.projectFor('101'), '101'))).title, 'App removed')
-bind('101',project.id)
+{
+  const pushed = [], listed = ['101', '103', '104'].map(formId => ({formId, formName: 'live',
+    bundleName: context.applicationInfo.name, moduleName: 'entry', abilityName: 'VeraFormAbility'}))
+  const modules = new Map(), overrides = {
+    './ProjectStore': {store},
+    '@kit.ArkTS': {util: worker.util, taskpool: {Priority: {MEDIUM: 2}, Task: class {
+      constructor(fn, ...args) { this.run = () => fn(...structuredClone(args)) }
+      setTransferList(list) { assert.deepEqual(list, []) }
+    }, async execute(task) { return structuredClone(task.run()) }}},
+    '@kit.AbilityKit': {application: {createModuleContext: async () => ({cacheDir: '/fixture/el1-cache'})},
+      contextConstant: {AreaMode: {EL1: 0}}},
+    '@kit.FormKit': {formProvider: {getPublishedRunningFormInfos: async () => listed,
+      async updateForm(formId, binding) { pushed.push({formId, binding}) }},
+      formBindingData: {createFormBindingData: value => value}},
+    '../runtime/WidgetSnapshotStore': {WidgetSnapshotStore: class { async purge() {} }}
+  }
+  const updater = load('FormUpdater', overrides, modules)
+  load('FormBindings', overrides, modules).formBindings.init(context.filesDir)
+  updater.configureCardRefreshCommittedReader(() => assert.fail('Deleted projects must not read committed widget state'))
+  store.setWidgetStateRemovedListener(updater.removeWidgetState)
+  try {
+    for (const method of ['deleteProject', 'deleteVersion']) {
+      const removed = store.createProject('Disposable', '')
+      const removedVersion = await store.createVersion(removed.id, source, version.vbc2, 'Counter')
+      bind('103', removed.id); bind('104', removed.id); size('104', 4)
+      appCommit(removed.id, removedVersion, saved)
+      assert((await readOnly(() => service.strictFormRefresh('103'))).binding.live)
+      if (method === 'deleteProject') await store.deleteProject(removed.id)
+      else assert.equal(await store.deleteVersion(removed.id, removedVersion.id), true)
+      await updater.flushCardRefreshes()
+      assert.deepEqual(pushed.map(({formId}) => formId), ['103', '104'], method + ' pushes only to the deleted project’s cards')
+      for (const {formId, binding} of pushed.splice(0)) {
+        assert.equal(binding.title, 'App removed')
+        assert.equal(binding.projectId, '')
+        assert.equal(binding.live, false)
+        assert.equal(binding.widgetActionId, '')
+        assert.deepEqual(binding.nodes, [])
+        assert.equal(formBindings.projectFor(formId), removed.id)
+        const fallback = await readOnly(() => service.strictFormRefresh(formId))
+        assert(fallback.publish && binding.seq && fallback.binding.seq)
+        assert.deepEqual({...binding, seq: ''}, {...fallback.binding, seq: ''})
+      }
+    }
+  } finally {
+    store.setWidgetStateRemovedListener(null)
+    unbind('103'); unbind('104')
+  }
+}
 assert.equal(service.liveBinding(project.id,'101').formId,'101')
 assert.equal(formBindings.dimensionFor('102'), 2, 'a card that never said its size is 2x2')
 size('102', 4); assert.equal(other.dimensionFor('102'), 4, 'the size is shared with the other process')

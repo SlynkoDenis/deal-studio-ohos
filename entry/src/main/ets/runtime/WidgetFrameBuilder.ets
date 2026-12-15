@@ -95,9 +95,11 @@ export class WidgetFrameError extends Error {
   }
 }
 
+export const AMBIENT_TIME_ERROR: string = 'widget cannot read ambient time'
+
 class WidgetFrameHost extends UiHostEnvironment {
   invoke(module: string, name: string, args: RuntimeValue[], awaited: boolean): RuntimeValue {
-    if (module === 'std/time') { throw new WidgetFrameError('RENDER_ERROR', 'widget cannot read ambient time') }
+    if (module === 'std/time') { throw new WidgetFrameError('RENDER_ERROR', AMBIENT_TIME_ERROR) }
     return super.invoke(module, name, args, awaited)
   }
 }
@@ -921,6 +923,13 @@ export function placeholderFrame(dimension: number, versionId: string): LiveFram
   frame.actions = []
   frame.live = false
   frame.status = 'Open app to initialize state'
+  return frame
+}
+
+export function removedAppFrame(dimension: number): LiveFrame {
+  let frame = placeholderFrame(dimension, '')
+  frame.title = 'App removed'
+  frame.status = 'Tap to choose an app'
   return frame
 }
 

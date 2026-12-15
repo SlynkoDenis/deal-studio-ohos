@@ -5,7 +5,7 @@ import { formBindingData } from '@kit.FormKit'
 import { store } from './ProjectStore'
 import { LiveFrame, cardJsonBytes } from '../widget/CardModel'
 import { compactWidgetDelivery } from '../widget/WidgetAction'
-import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame,
+import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame, removedAppFrame,
   PreparedWidgetFrame, WidgetFrameBudget, WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import type { StateSnapshot } from '../runtime/shared/StatePort'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
@@ -42,7 +42,7 @@ export class CardReadIdentity {
   formId: string
   dimension: number
   program: WidgetFrameProgram
-  private exists: boolean
+  readonly projectExists: boolean
   private createdAt: number
   private valid: boolean = true
   private users: number = 0
@@ -59,7 +59,7 @@ export class CardReadIdentity {
     this.dimension = formId.length > 0 ? formBindings.dimensionFor(formId) : 2
     let project = projectId.length > 0 ? store.getProject(projectId) : null
     let version = project !== null ? store.getLatestVersion(projectId) : null
-    this.exists = project !== null
+    this.projectExists = project !== null
     this.createdAt = project !== null ? project.createdAt : 0
     let versionId = version !== null ? version.id : ''
     this.program = { appId: projectId + '/' + versionId, projectId: projectId, versionId: versionId,
@@ -72,7 +72,7 @@ export class CardReadIdentity {
     if (checkBinding && this.formId.length > 0 && (formBindings.projectFor(this.formId) !== this.projectId ||
         formBindings.dimensionFor(this.formId) !== this.dimension)) { return false }
     let project = this.projectId.length > 0 ? store.getProject(this.projectId) : null
-    if ((project !== null) !== this.exists) { return false }
+    if ((project !== null) !== this.projectExists) { return false }
     if (project === null) { return true }
     let version = store.getLatestVersion(this.projectId)
     return project.createdAt === this.createdAt && project.name === this.program.title && project.icon === this.program.icon &&
@@ -514,6 +514,10 @@ function cardBinding(base: CompactCardFrame, formId: string): formBindingData.Fo
     cardJsonBytes(JSON.stringify(widgetActionId))
   if (bytes > LIVE_MAX_JSON) { throw new WidgetFrameError('CARD_LIMIT') }
   return formBindingData.createFormBindingData(compact)
+}
+
+export function removedAppBinding(identity: CardReadIdentity): formBindingData.FormBindingData {
+  return cardBinding(compactCard(removedAppFrame(identity.dimension)), identity.formId)
 }
 
 function retryableFrameFailure(error: Error): boolean {

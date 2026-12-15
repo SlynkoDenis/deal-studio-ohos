@@ -1,4 +1,5 @@
 import { taskpool, util } from '@kit.ArkTS'
+import { systemDateTime } from '@kit.BasicServicesKit'
 import { LiveFrame } from '../widget/CardModel'
 import {
   WidgetSnapshotEntry, SnapshotRequest, SnapshotReply, SnapshotOptions,
@@ -65,15 +66,26 @@ interface SnapshotDiagnostic {
   snapshotAgeMs?: number
 }
 
+function snapshotDiagnosticNow(): number {
+  try {
+    let now = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
+    return Number.isFinite(now) && now >= 0 ? now : -1
+  } catch (_error) { return -1 }
+}
+
 function snapshotDiagnostic(event: string, result: string, appId: string, size: number, started: number,
     entry?: WidgetSnapshotEntry): void {
   try {
-    let now = Date.now()
+    let ended = snapshotDiagnosticNow()
     let diagnostic: SnapshotDiagnostic = { event: event, result: result,
       appId: typeof appId === 'string' && appId.length <= 512 && /^[^\/\\\u0000-\u001f]+\/[^\/\\\u0000-\u001f]+$/.test(appId) ? appId : '',
-      dimension: size === 2 || size === 3 || size === 4 ? size : 0, durationMs: Math.max(0, now - started),
-      snapshotAgeMs: entry === undefined ? undefined : Math.max(0, now - entry.at) }
-    console.info(JSON.stringify(diagnostic))
+      dimension: size === 2 || size === 3 || size === 4 ? size : 0,
+      durationMs: started >= 0 && ended >= started ? ended - started : 0,
+      snapshotAgeMs: entry === undefined ? undefined : Math.max(0, Date.now() - entry.at) }
+    let message = JSON.stringify(diagnostic)
+    if (event !== 'WIDGET_SNAPSHOT_READ') { console.info(message) }
+    else if (result === 'READY' || result === 'MISSING') { console.debug(message) }
+    else { console.warn(message) }
   } catch (_error) {}
 }
 
@@ -96,7 +108,7 @@ export class WidgetSnapshotReader {
   }
 
   read(appId: string, size: number): WidgetSnapshotEntry | null {
-    let started = Date.now()
+    let started = snapshotDiagnosticNow()
     let result: string = 'FAILED'
     let entry: WidgetSnapshotEntry | undefined
     try {
@@ -235,7 +247,7 @@ export class WidgetSnapshotStore {
   }
 
   async read(appId: string, size: number): Promise<WidgetSnapshotEntry | null> {
-    let started = Date.now()
+    let started = snapshotDiagnosticNow()
     let result: string = 'FAILED'
     let entry: WidgetSnapshotEntry | undefined
     try {
@@ -250,7 +262,7 @@ export class WidgetSnapshotStore {
   }
 
   async writeAfterDelivery(appId: string, frame: LiveFrame, successfulDeliveries: number): Promise<WidgetSnapshotWriteResult> {
-    let started = Date.now()
+    let started = snapshotDiagnosticNow()
     let diagnosticEntry: WidgetSnapshotEntry | undefined
     let finish = (result: WidgetSnapshotWriteResult): WidgetSnapshotWriteResult => {
       snapshotDiagnostic('WIDGET_SNAPSHOT_WRITE', result, appId, diagnosticEntry?.dimension ?? 0, started,

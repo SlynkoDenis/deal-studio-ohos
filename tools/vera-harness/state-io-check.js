@@ -296,6 +296,7 @@ const cryptoFramework = { createMd(algorithm) {
 } }
 const cache = new Map()
 const imports = []
+const systemDateTime = { TimeType: { STARTUP: 0 }, getUptime: () => require('node:perf_hooks').performance.now() }
 function load(file) {
   file = path.resolve(file)
   assert(['StateIo.ets', 'StateFileFormat.ets', 'StateIoTaskPool.ets', 'WidgetSnapshotStore.ets', 'WidgetSnapshotIo.ets', 'WidgetStateReader.ets'].map(name => path.join(root, name)).concat(path.join(root, '../widget/CardModel.ets')).includes(file), 'forbidden source import: ' + file)
@@ -312,9 +313,7 @@ function load(file) {
   const importer = name => {
     imports.push(name)
     if (name === '@kit.CoreFileKit') return { fileIo: filesystem }
-    if (name === '@kit.BasicServicesKit') return { systemDateTime: {
-      TimeType: { STARTUP: 0 }, getUptime: () => require('node:perf_hooks').performance.now()
-    } }
+    if (name === '@kit.BasicServicesKit') return { systemDateTime }
     if (name === '@ohos.fileio') return { default: legacyFilesystem }
     if (name === '@kit.ArkTS') return { util, taskpool: {
       get Task() { return poolAdapter.Task },
@@ -2705,26 +2704,35 @@ async function checkTaskPool() {
 
   await asyncTest('cache / read and write diagnostics contain only metadata', async () => {
     const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
-    const records = [], info = console.info
-    console.info = message => records.push(JSON.parse(message))
+    const records = [], levels = ['debug', 'info', 'warn']
+    const loggers = levels.map(level => console[level])
+    const uptime = systemDateTime.getUptime, dateNow = Date.now
+    let monotonic = 100, wall = 1700000000000
+    for (const level of levels) console[level] = message => records.push({level, ...JSON.parse(message)})
+    systemDateTime.getUptime = () => (monotonic += 7)
+    Date.now = () => wall
     try {
       assert.equal(await store.read(APP, 2), null)
       assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
       assert.equal(await store.writeAfterDelivery(APP, cacheFrame(6), 1), 'STALE')
+      wall += 1000
       assert(await store.read(APP, 2))
       assert(formRead(reader))
       poolAdapter.plans.push({ reply: reply => ({ ...reply, entryJson: '{}' }) })
       assert.equal(await store.read(APP, 2), null)
-    } finally { console.info = info }
+    } finally {
+      levels.forEach((level, index) => { console[level] = loggers[index] })
+      systemDateTime.getUptime = uptime
+      Date.now = dateNow
+    }
     assert.deepEqual(records.map(({durationMs, snapshotAgeMs, ...record}) => {
-      assert(Number.isFinite(durationMs) && durationMs >= 0)
-      if (['READY', 'WRITTEN'].includes(record.result)) assert(Number.isFinite(snapshotAgeMs) && snapshotAgeMs >= 0)
-      else assert.equal(snapshotAgeMs, undefined)
+      assert.equal(durationMs, 7)
+      assert.equal(snapshotAgeMs, record.result === 'READY' ? 1000 : record.result === 'WRITTEN' ? 0 : undefined)
       return record
     }), [
-      ['READ', 'MISSING'], ['WRITE', 'WRITTEN'], ['WRITE', 'STALE'],
-      ['READ', 'READY'], ['READ', 'READY'], ['READ', 'FAILED']
-    ].map(([kind, result]) => ({event: 'WIDGET_SNAPSHOT_' + kind, result, appId: APP, dimension: 2})))
+      ['debug', 'READ', 'MISSING'], ['info', 'WRITE', 'WRITTEN'], ['info', 'WRITE', 'STALE'],
+      ['debug', 'READ', 'READY'], ['debug', 'READ', 'READY'], ['warn', 'READ', 'FAILED']
+    ].map(([level, kind, result]) => ({level, event: 'WIDGET_SNAPSHOT_' + kind, result, appId: APP, dimension: 2})))
     cacheOnly()
   })
 

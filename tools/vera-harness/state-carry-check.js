@@ -3604,6 +3604,7 @@ vera/VeraWidgetRefine.ets
 ["widgetProblem","session = new WidgetSession(vbc2, 'validation', saved)",[]]
 ["widgetProblem","frames = session.dimensions().map((dimension: number): LiveFrame => session.frame('project', 'App', '', dimension))",[]]
 ["widgetProblem","state = session.encodedState()",[]]
+["widgetProblem","drawError = productionDrawError(vbc2, state, session.dimensions())",[]]
 ["widgetProblem","glance ? (movingSceneError(frames[0].nodes) || movingPartError(vbc2, state, frames[0].nodes) || backgroundError(frames[0].nodes) ||\n    coverTextError(frames, session.takesSize()) ||\n    deadPicture(vbc2, state, frames[0].nodes) ||\n    unseenTouch(vbc2, state, frames[0], memo)) : ''",[]]
 ["TapMemo.tap","branch.restoreTap(before.state, before.rested)",[["if","before !== undefined","then"]]]
 ["TapMemo.tap","this.done.set(key, new TappedFrom(branch.encodedState(), branch.lastTapRested, requests))",[]]

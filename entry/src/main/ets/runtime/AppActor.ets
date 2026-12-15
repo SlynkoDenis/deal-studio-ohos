@@ -472,6 +472,10 @@ export class AppActorTurnCoordinator {
     let result = await this.runTurn('INPUT', true, [], false, {
       validate: (): boolean => {
         validate?.()
+        // The settle runs on a copy of the committed snapshot and finally replaces the working state. A turn queued ahead
+        // of it that changed the working state without a commit (a ticker or a drag: throttled, so the revision does not
+        // move) leaves the manager dirty, and replacing the state would drop that change: skip instead.
+        if (this.state.status().dirty) { return false }
         return this.state.committedSnapshot()?.version.revision === afterRevision
       },
       execute: (tx: StateTransaction): boolean => {

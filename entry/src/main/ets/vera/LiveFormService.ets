@@ -4,7 +4,7 @@ import { util } from '@kit.ArkTS'
 import { systemDateTime } from '@kit.BasicServicesKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { WidgetSnapshotReader } from '../runtime/WidgetSnapshotStore'
-import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame,
+import { buildWidgetFrame, prepareWidgetFrame, createWidgetFrameBudget, placeholderFrame, removedAppFrame,
   WidgetFrameProgram, WidgetFrameError, LIVE_MAX_JSON } from '../runtime/WidgetFrameBuilder'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { cardJsonBytes } from '../widget/CardModel'
@@ -116,7 +116,7 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
     if (projectId.length === 0) { fallback.status = 'Tap to choose an app' }
     else {
       let project = store.getProject(projectId)
-      if (project === null) { fallback.title = 'App removed'; fallback.projectId = '' }
+      if (project === null) { frame = removedAppFrame(dimension) }
       else {
         fallback.title = project.name
         let version = store.getLatestVersion(projectId)

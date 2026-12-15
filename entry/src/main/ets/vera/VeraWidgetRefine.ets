@@ -5,6 +5,9 @@ import { appMovingPart, coloursOf, pointsOf, IDENTITY, MovingPart } from './Vera
 import { pictureCovers, pictureBare, CARD_PADDING } from '../widget/CardModel'
 import { VirtualMachine, deserializeVbc2, decodeRuntimeValue } from './VeraInterpreter'
 import { decodeVeraUi, UiHostEnvironment, VeraUiNode } from './VeraUi'
+import { prepareWidgetFrame, buildWidgetFrame, WidgetFrameError, AMBIENT_TIME_ERROR } from '../runtime/WidgetFrameBuilder'
+import { stateDigestOf } from '../runtime/WidgetFrameDigest'
+import { veraStateStamp } from './VeraStateStamp'
 import { WidgetSession, CardNode, LiveFrame, SourceRequest, LIVE_MAX_DEPTH, LIVE_MAX_TEXT, LIVE_MAX_COMMANDS, CARD_MOTIONS, CARD_DIMENSIONS, LIVE_MAX_MOTIONS, LIVE_MAX_SURFACES, LIVE_MAX_SHAPES, PICTURE_SIDE_MIN, pictureRoom, widgetHeight, cardSize, LIVE_MAX_JSON, LIVE_MAX_STEPS, SETTLE_MAX_STEPS, SETTLE_STEP_MS } from './VeraLiveWidget'
 
 /** The card a widget is written for first: a widget with one parameter is drawn at this size on every card. */
@@ -242,6 +245,37 @@ export function checkWidget(vbc2: string, saved: string = ''): string {
   } catch (e) { return 'Widget validation: ' + (e as Error).message }
 }
 
+/** Looser than the card's own 100 ms: a check may run on a slow device or in a worker; the step limit is the same. */
+const PRODUCTION_DRAW_DEADLINE_MS: number = 1000
+
+/**
+ * The widget drawn by the builder the card uses, from the state it starts with, on every size it is drawn at. WidgetSession
+ * runs it with the app's host and lets it read the clock; the card does not, so what only the card refuses (ambient time,
+ * effects, its limits) must fail here, before the person saves or publishes, and not on the home screen.
+ */
+function productionDrawError(vbc2: string, state: string, dimensions: number[]): string {
+  try {
+    let prepared = prepareWidgetFrame({ appId: 'validation/check', projectId: 'validation', versionId: 'check', title: 'App',
+      icon: '', vbc2: vbc2 }, state, { vmGeneration: 0, revision: 0, stamp: veraStateStamp(vbc2) },
+      stateDigestOf, { deadlineMs: PRODUCTION_DRAW_DEADLINE_MS })
+    for (let dimension of dimensions) {
+      buildWidgetFrame(prepared, dimension, { deadlineMs: PRODUCTION_DRAW_DEADLINE_MS })
+    }
+    return ''
+  } catch (error) {
+    if (!(error instanceof WidgetFrameError)) { return 'Widget validation: ' + (error as Error).message }
+    if (error.message === AMBIENT_TIME_ERROR) {
+      return 'The widget reads the clock (std/time), directly or through a helper, and the card draws it from the saved state alone: ' +
+        'it cannot read ambient time. Take the clock out of widget() and everything it calls; if a figure depends on the time, ' +
+        'work it out in widgetRefresh or a handler and keep it in the state.'
+    }
+    if (error.result === 'OVERRUN') {
+      return 'The card cannot draw the widget within its step or time limit: make widget() do less work (fewer loops and lists).'
+    }
+    return 'The card cannot draw the widget: ' + (error.message !== error.result ? error.message : 'it is refused (' + error.result + ')') + '.'
+  }
+}
+
 /**
  * The widget's first problem over `saved`, '' for none: it runs, its refresh and its taps work on every size it draws, and, with `glance`,
  * each size holds no more than a glance. One session, and one frame for each size, serve all of it.
@@ -253,6 +287,8 @@ function widgetProblem(vbc2: string, saved: string, glance: boolean): string {
   let frames = session.dimensions().map((dimension: number): LiveFrame => session.frame('project', 'App', '', dimension))
   if (!frames[0].live) { return 'Missing function widget(state): ui.View' }
   let state = session.encodedState()
+  let drawError = productionDrawError(vbc2, state, session.dimensions())
+  if (drawError.length > 0) { return drawError }
   let refreshError = checkRefresh(vbc2, state)
   if (refreshError.length > 0) { return refreshError }
   for (let frame of frames) {

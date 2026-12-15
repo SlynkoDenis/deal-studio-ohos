@@ -11,7 +11,7 @@ import { formBindings, refreshFormBindings, setFormRegistryChanged } from './For
 import { strictFormRefresh, formRenderNow, FORM_RENDER_BUDGET_MS } from './LiveFormService'
 import { AbilityContext } from './VeraPermissions'
 import { CardReadIdentity, CardSourceUnavailableError, setCardFrameCommittedReader, frameNow,
-  invalidateCardReads, forgetCardSources, trimPreparedSources, purgeWidgetSnapshots, prepareMainBinding, sourceCurrent,
+  invalidateCardReads, forgetCardSources, trimPreparedSources, purgeWidgetSnapshots, prepareMainBinding, removedAppBinding, sourceCurrent,
   cacheDelivered, markPendingCardProgram, matchPendingCardProgram, clearPendingCardProgram, newBatch,
   cardRefreshDiagnostic, track, pendingSnapshotWrites, hasPendingSnapshotWrites } from './FormCardFrames'
 import type { CardRefreshCommittedReader, CardBatch, MainCardBinding } from './FormCardFrames'
@@ -78,6 +78,11 @@ export function removeWidgetState(projectId: string, versionId?: string): void {
   if (versionId === undefined) { pendingProjects.delete(projectId) }
   trimPreparedSources()
   purgeWidgetSnapshots(projectId, versionId)
+  if (versionId === undefined && store.getProject(projectId) === null) {
+    refreshBoundProject(projectId, '', true, false, undefined, 'delete').catch((error: Error): void => {
+      console.warn('VERA-FORM project removal refresh: ' + error.message)
+    })
+  }
 }
 
 function pruneWidgetCaches(): void {
@@ -305,7 +310,9 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
       let data: MainCardBinding | null = null
       let formStarted = !mainProcess && live ? formRenderNow() : 0
       let binding: formBindingData.FormBindingData
-      if (live && mainProcess) {
+      if (live && mainProcess && projectId.length > 0 && !identity.projectExists) {
+        binding = removedAppBinding(identity)
+      } else if (live && mainProcess) {
         const pending = batch.reconcile ? null : matchPendingCardProgram(projectId, identity, current)
         let allowAbsent = pending !== null && await pending
         data = await prepareMainBinding(identity, current, batch, resetUnavailableCard, false, allowAbsent)
@@ -316,6 +323,7 @@ async function updateCardById(formId: string, live: boolean, projectId: string, 
         binding = refreshed.binding
       } else { binding = buildFormBinding() }
       await ready
+      if (mainProcess && live && current()) { await refreshMainBindings() }
       if (!current() || data !== null && !sourceCurrent(identity, data.source)) { return }
       if (!forceDelivery && data !== null && alreadyDelivered(identity, data.frame)) { return }
       if (!mainProcess && live && formRenderNow() - formStarted >= FORM_RENDER_BUDGET_MS) { return }
