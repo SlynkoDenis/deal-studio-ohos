@@ -8,6 +8,7 @@ import { decodeVeraUi, UiHostEnvironment, VeraUiNode } from './VeraUi'
 import { prepareWidgetFrame, buildWidgetFrame, WidgetFrameError, AMBIENT_TIME_ERROR } from '../runtime/WidgetFrameBuilder'
 import { stateDigestOf } from '../runtime/WidgetFrameDigest'
 import { veraStateStamp } from './VeraStateStamp'
+import { widgetReadsClock } from './WidgetClock'
 import { WidgetSession, CardNode, LiveFrame, SourceRequest, LIVE_MAX_DEPTH, LIVE_MAX_TEXT, LIVE_MAX_COMMANDS, CARD_MOTIONS, CARD_DIMENSIONS, LIVE_MAX_MOTIONS, LIVE_MAX_SURFACES, LIVE_MAX_SHAPES, PICTURE_SIDE_MIN, pictureRoom, widgetHeight, cardSize, LIVE_MAX_JSON, LIVE_MAX_STEPS, SETTLE_MAX_STEPS, SETTLE_STEP_MS } from './VeraLiveWidget'
 
 /** The card a widget is written for first: a widget with one parameter is drawn at this size on every card. */
@@ -238,11 +239,22 @@ function phoneCallMessage(handler: string): string {
     'out the vibration -- and give the widget that handler.'
 }
 
+function tooManySourcesMessage(handler: string): string {
+  return 'The handler "' + handler + '" makes more than one Vera.Source.fetch call in one widget turn, and the card ' +
+    'refuses a turn with more than one. Combine them into one fetch, or move the second one into the app.'
+}
+
 /** Also used by smokeRun for any program that declares widget. Never executes phone effects. */
 export function checkWidget(vbc2: string, saved: string = ''): string {
   try {
     return widgetProblem(vbc2, saved, false)
   } catch (e) { return 'Widget validation: ' + (e as Error).message }
+}
+
+function clockReadError(): string {
+  return 'The widget reads the clock (std/time), directly or through a helper, and the card draws it from the saved state alone: ' +
+    'it cannot read ambient time. Take the clock out of widget() and everything it calls; if a figure depends on the time, ' +
+    'work it out in widgetRefresh or a handler and keep it in the state.'
 }
 
 /** Looser than the card's own 100 ms: a check may run on a slow device or in a worker; the step limit is the same. */
@@ -264,11 +276,7 @@ function productionDrawError(vbc2: string, state: string, dimensions: number[]):
     return ''
   } catch (error) {
     if (!(error instanceof WidgetFrameError)) { return 'Widget validation: ' + (error as Error).message }
-    if (error.message === AMBIENT_TIME_ERROR) {
-      return 'The widget reads the clock (std/time), directly or through a helper, and the card draws it from the saved state alone: ' +
-        'it cannot read ambient time. Take the clock out of widget() and everything it calls; if a figure depends on the time, ' +
-        'work it out in widgetRefresh or a handler and keep it in the state.'
-    }
+    if (error.message === AMBIENT_TIME_ERROR) { return clockReadError() }
     if (error.result === 'OVERRUN') {
       return 'The card cannot draw the widget within its step or time limit: make widget() do less work (fewer loops and lists).'
     }
@@ -281,6 +289,7 @@ function productionDrawError(vbc2: string, state: string, dimensions: number[]):
  * each size holds no more than a glance. One session, and one frame for each size, serve all of it.
  */
 function widgetProblem(vbc2: string, saved: string, glance: boolean): string {
+  if (widgetReadsClock(vbc2)) { return clockReadError() }
   let session = new WidgetSession(vbc2, 'validation', saved)
   let memo = new TapMemo()
   // Every size the widget draws differently is a card of its own (2x2 first): what can be tapped on it is tapped there.
@@ -556,6 +565,7 @@ function checkTaps(vbc2: string, state: string, nodes: CardNode[], dimension: nu
       requests = run()
     } catch (e) {
       if (/phone action required/.test((e as Error).message)) { return phoneCallMessage(handler) }
+      if (/at most one Vera\.Source\.fetch call/.test((e as Error).message)) { return tooManySourcesMessage(handler) }
       throw (e as Error)
     }
     // A Refresh button's live source is not fetched here: its handler is given a failure, which it must take and still draw.
@@ -664,6 +674,7 @@ function unseenTouch(vbc2: string, state: string, frame: LiveFrame, memo: TapMem
         memo.tap(touchKey(picture.pointer, x, y), branch,
           (): SourceRequest[] => branch.tapSurface(before, before.token, picture.pointer, x, y))
       } catch (e) {
+        if (/at most one Vera\.Source\.fetch call/.test((e as Error).message)) { return tooManySourcesMessage(picture.pointer) }
         shows = true
         break
       }
@@ -731,7 +742,17 @@ function checkRefresh(vbc2: string, saved: string): string {
   let states: string[] = []
   for (let run = 0; run < 2; run++) {
     // A live source is not fetched here: its handler is given a failure, which it must take and still draw.
-    for (let request of session.refresh()) { session.answer(request.handler, 'error: the source is not reached while checking') }
+    let requests: SourceRequest[] = []
+    try {
+      requests = session.refresh()
+    } catch (e) {
+      if (/at most one Vera\.Source\.fetch call/.test((e as Error).message)) {
+        return 'widgetRefresh makes more than one Vera.Source.fetch call in one refresh, and the card refuses a turn ' +
+          'with more than one. Combine them into one fetch, or move the second one into the app.'
+      }
+      throw (e as Error)
+    }
+    for (let request of requests) { session.answer(request.handler, 'error: the source is not reached while checking') }
     session.frame('project', 'App', '')
     let host = new UiHostEnvironment()
     let vm = new VirtualMachine(deserializeVbc2(vbc2), host, LIVE_MAX_STEPS)

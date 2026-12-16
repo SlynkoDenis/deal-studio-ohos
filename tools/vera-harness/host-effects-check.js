@@ -76,6 +76,9 @@ function load(file) {
     if (name === '@kit.BasicServicesKit') return { systemDateTime: {
       TimeType: { STARTUP: 0 }, getUptime: () => now
     } }
+    if (name === '@kit.BackgroundTasksKit') return { backgroundTaskManager: {
+      requestSuspendDelay: () => ({ requestId: 1, actualDelayTime: 30000 }), cancelSuspendDelay() {}
+    } }
     if (name === '@kit.PerformanceAnalysisKit') return { hilog: forbidden('hilog') }
     if (name.startsWith('@kit.') || name === 'libllama.so') return forbidden(name)
     if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name + '.ets'))
@@ -361,6 +364,36 @@ test('real sdk.call buffers initial widgetRefresh until actual acquired handle, 
   assert.deepEqual(unpack(saved.value), state)
   assert.deepEqual(p.errors, [])
   assert.deepEqual(p.failures, [])
+})
+
+test('failed headless APP refresh forces one UI resume refresh despite card coverage', async () => {
+  const p = harness()
+  const appId = 'project/version', options = config('LIVE_PERSISTENT', appId)
+  const warnings = [], warn = console.warn
+  console.warn = message => warnings.push(message)
+  try {
+    p.host.postAppRefresh('project', async () => ({ appId, program: programs.refresh, options,
+      current: () => true }), () => true)
+    await finish(p.host.whenAppRefreshSettled('project'))
+  } finally { console.warn = warn }
+  assert.deepEqual(warnings.filter(message => message.startsWith('VERA-FORM APP refresh failed:')),
+    ['VERA-FORM APP refresh failed: EFFECT_UNAVAILABLE'])
+  assert.deepEqual(traces.filter(record => record.event === 'APP_REFRESH_FAILED').map(record => record.attributes.reason),
+    ['EFFECT_UNAVAILABLE'])
+  assert.deepEqual(calls, [])
+
+  now += 5000
+  await pump()
+  assert.equal(p.host.registry.has(appId), false)
+  await p.acquire(programs.refresh, options)
+  await pump()
+  const before = (await p.snapshot()).refreshes
+  p.host.configureAppRefreshCoverage(async () => true)
+  for (let i = 0; i < 2; i++) {
+    accepted(p.host.postRefresh(p.handle, 'APP'))
+    await pump()
+    assert.equal((await p.snapshot()).refreshes, before + 1)
+  }
 })
 
 test('real SDK dotted target and explicit foreground intent use actual executeEffect routing', async () => {
@@ -2432,7 +2465,10 @@ const hostBodyBaseline = {
     return node
   }`
 }
+const hostCanonicalCache = new Map()
 function hostCanonical(text) {
+  const cached = hostCanonicalCache.get(text)
+  if (cached !== undefined) return cached
   const source = ts.createSourceFile('host-site.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const tokens = []
   function visit(node) {
@@ -2446,13 +2482,25 @@ function hostCanonical(text) {
     result += text.slice(end, start).replace(/\s+/g, ' ') + text.slice(start, token.end)
     end = token.end
   }
-  return (result + text.slice(end).replace(/\s+/g, ' ')).trim()
+  const canonical = (result + text.slice(end).replace(/\s+/g, ' ')).trim()
+  hostCanonicalCache.set(text, canonical)
+  return canonical
+}
+// Negative probes rebuild the source map with one file changed; every other file is the same instance. Parsing each
+// unchanged file again for every probe was thousands of parses.
+const hostParsedSources = new Map()
+function hostParsedSource(file, text) {
+  const cached = hostParsedSources.get(file)
+  if (cached !== undefined && cached.text === text) return cached.source
+  const source = ts.createSourceFile(file.replace(/\.ets$/, '.ts'), text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  hostParsedSources.set(file, { text: text, source: source })
+  return source
 }
 function hostInventory(sources) {
   const inventory = {}
   const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed })
   for (const [file, text] of [...sources].sort(([a], [b]) => a.localeCompare(b))) {
-    const source = ts.createSourceFile(file.replace(/\.ets$/, '.ts'), text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const source = hostParsedSource(file, text)
     const nodes = []
     function visit(node) { nodes.push(node); ts.forEachChild(node, visit) }
     visit(source)
@@ -2573,7 +2621,7 @@ function checkHostBodies(sources) {
   const actual = {}, expected = {}
   for (const file of files) {
     assert(sources.has(file), 'missing pinned host source: ' + file)
-    const source = ts.createSourceFile(file, sources.get(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const source = hostParsedSource(file, sources.get(file))
     function visit(node) {
       let name = ''
       if (node.parent && ts.isClassDeclaration(node.parent)) {

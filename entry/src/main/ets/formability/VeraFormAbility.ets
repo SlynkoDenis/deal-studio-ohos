@@ -29,9 +29,9 @@ export default class VeraFormAbility extends FormExtensionAbility {
     let dimension = formBindings.dimensionFor(formId)
     let refreshed = await strictFormRefresh(formId, started)
     if (!refreshed.publish) { return }
-    await this.publishBinding(formId, refreshed.binding, (): boolean => current() &&
+    await this.publishBinding(formId, refreshed.binding, (): boolean => current() && withinFormRenderBudget(started) &&
       formBindings.projectFor(formId) === projectId && formBindings.dimensionFor(formId) === dimension &&
-      withinFormRenderBudget(started))
+      refreshed.current(projectId) && withinFormRenderBudget(started))
   }
 
   private async publishBinding(formId: string, binding: formBindingData.FormBindingData,

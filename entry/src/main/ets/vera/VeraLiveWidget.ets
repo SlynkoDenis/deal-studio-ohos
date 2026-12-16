@@ -248,6 +248,11 @@ export class WidgetSession {
       if (effect.rawTarget !== SOURCE_TARGET || effect.resultHandler.length === 0) { throw new Error(refused) }
       requests.push(new SourceRequest(effect.values, effect.resultHandler))
     }
+    // The card refuses a turn with more than one pending effect (AppActor.runWidgetTurn's precommit). tapSurface adds
+    // the down and up calls together here, so a pointer handler that fetches once yields two and is refused too.
+    if (requests.length > 1) {
+      throw new Error('a widget turn may make at most one Vera.Source.fetch call')
+    }
     return requests
   }
 }

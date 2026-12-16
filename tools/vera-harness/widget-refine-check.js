@@ -20,6 +20,17 @@ for (const [from,to,name] of [['count: number','count: string','AppState'],['cou
 assert.match(widgetRefinementError(base,base),/add function widget/)
 assert.equal(validateWidgetRefinement(base,candidate,compiled.vbc2), '')
 assert.equal(smokeRun(compiled),'')
+const timed = spliceWidget(base, `import * as time from "std/time"
+function cardClock(): number { return time.nowSeconds(); }
+function widget(state: AppState): ui.View {
+  if (state.count > 10) { return ui.NumberText("metric", cardClock(), "", "", 1); }
+  return compact(state);
+}`)
+const timedCompiled = compileVeraSource(timed)
+const {widgetStatus, WIDGET_NEEDS_UPDATE} = loadVera('WidgetStatus')
+assert.equal(widgetStatus(timed, timedCompiled.vbc2, 0).kind, WIDGET_NEEDS_UPDATE)
+assert.match(validateWidgetRefinement(base, timed, timedCompiled.vbc2), /reads the clock.*widgetRefresh/)
+assert.match(smokeRun(timedCompiled), /home-screen widget.*reads the clock/)
 
 // What a tap starts the card finishes (it runs the app's frames after a tap): a wheel's Spin passes. One that takes longer than the card
 // runs them leaves its button off for good, and the reason asks for a handler that finishes at once. A picture that does nothing on the
@@ -344,6 +355,27 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     'function widgetRefresh(state: AppState): AppState { sdk.call("ohos.vibrator.startVibration", ["duration", "100"], "onSource"); return state; }')
   assert.notEqual(other, live)
   assert.match(checkWidget(compileVeraSource(other).vbc2), /phone action/)
+  const twice = live.replace('"asof", "marketdata.data[0][3]"], "onSource");',
+    '"asof", "marketdata.data[0][3]"], "onSource");\n  ' +
+    'sdk.call("Vera.Source.fetch", ["url", "https://example.com/second.json", "paths", "value"], "onSource");')
+  assert.notEqual(twice, live)
+  assert.match(checkWidget(compileVeraSource(twice).vbc2), /more than one Vera\.Source\.fetch call in one refresh/)
+  // A picture's handler runs for down and up in one turn: one fetch in the handler is two in the turn.
+  const panda = readText(path.join(__dirname, 'examples/widget-panda.vera'), 'utf8')
+  const pandaTouch = 'function pandaTouch(state: AppState, p: gfx.Pointer): AppState {\n' +
+    '  if (p.phase === "down") { return { hops: state.hops + 1 }; }\n  return state;\n}'
+  const fetchedTouch = 'function pandaTouch(state: AppState, p: gfx.Pointer): AppState {\n' +
+    '  sdk.call("Vera.Source.fetch", ["url", "https://example.com/panda.json", "paths", "hops"], "onSource");\n' +
+    '  return state;\n}\nfunction onSource(state: AppState, answer: string): AppState { return state; }'
+  const fetched = 'import * as sdk from "std/sdk"\n' + panda.replace(pandaTouch, fetchedTouch)
+  assert.notEqual(fetched, panda)
+  const centerError = checkWidget(compileVeraSource(fetched).vbc2)
+  assert.match(centerError, /more than one Vera\.Source\.fetch call in one widget turn/)
+  const offCenter = fetched.replace('  sdk.call("Vera.Source.fetch",', '  if (p.x >= 40) { return state; }\n  sdk.call("Vera.Source.fetch",')
+    .replace(/function widget\([\s\S]*$/, 'function widget(state: AppState): ui.View { return ui.Surface("default", 100, 100, "panda", "", "pandaTouch"); }')
+  const offCenterCode = compileVeraSource(offCenter).vbc2
+  assert.equal(checkWidget(offCenterCode), '', 'the center tap makes no fetches')
+  assert.equal(validateWidgetRefinement(withoutWidget(offCenter), offCenter, offCenterCode), centerError)
   const built = live.replace('["url", "https://iss.moex.com', '["url", state.note + "https://iss.moex.com')
   assert.throws(() => compileVeraSource(built), /E2114/)
   assert.match(widgetRefinementPrompt(false), /Vera\.Source\.fetch/)

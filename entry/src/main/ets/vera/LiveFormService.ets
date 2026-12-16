@@ -88,8 +88,25 @@ export function unboundLiveBinding(formId: string, dimension: number = 2): formB
   return bindingForFrame(frame, formId)
 }
 
+class FormRefreshSource {
+  projectId: string
+  projectExists: boolean = false
+  versionId: string = ''
+
+  constructor(projectId: string) { this.projectId = projectId }
+
+  current(): boolean {
+    if (this.projectId.length === 0) { return true }
+    let exists = store.getProject(this.projectId) !== null
+    if (exists !== this.projectExists) { return false }
+    if (!exists) { return true }
+    let latest = store.getLatestVersion(this.projectId)
+    return (latest === null ? '' : latest.id) === this.versionId
+  }
+}
+
 function strictFormBinding(projectId: string, formId: string, update: boolean,
-    started: number): formBindingData.FormBindingData | null {
+    started: number, source: FormRefreshSource | null = null): formBindingData.FormBindingData | null {
   let dimension: number
   try { dimension = formId.length > 0 ? formBindings.dimensionFor(formId) : 2 }
   catch (_error) {
@@ -124,11 +141,13 @@ function strictFormBinding(projectId: string, formId: string, update: boolean,
     if (projectId.length === 0) { fallback.status = 'Tap to choose an app' }
     else {
       let project = store.getProject(projectId)
+      if (source !== null) { source.projectExists = project !== null }
       if (project === null) { frame = removedAppFrame(dimension) }
       else {
         fallback.title = project.name
         fallback.icon = project.icon
         let version = store.getLatestVersion(projectId)
+        if (source !== null) { source.versionId = version === null ? '' : version.id }
         if (version !== null && version.vbc2.length > 0) {
           appId = projectId + '/' + version.id
           fallback.versionId = version.id
@@ -192,7 +211,17 @@ export function liveBinding(projectId: string, formId: string = '',
 export class LiveRefresh {
   binding: formBindingData.FormBindingData
   publish: boolean = true
-  constructor(binding: formBindingData.FormBindingData) { this.binding = binding }
+  private source: FormRefreshSource | null
+
+  constructor(binding: formBindingData.FormBindingData, source: FormRefreshSource | null = null) {
+    this.binding = binding
+    this.source = source
+  }
+
+  current(projectId: string): boolean {
+    let source = this.source
+    return source !== null && source.projectId === projectId && source.current()
+  }
 }
 
 function suppressedRefresh(): LiveRefresh {
@@ -208,6 +237,8 @@ export async function strictFormRefresh(formId: string, started: number = formRe
     console.warn('VERA-FORM binding unavailable')
     return suppressedRefresh()
   }
-  let binding = strictFormBinding(projectId, formId, true, started)
-  return binding === null ? suppressedRefresh() : new LiveRefresh(binding)
+  let source = new FormRefreshSource(projectId)
+  let binding = strictFormBinding(projectId, formId, true, started, source)
+  if (binding === null || !withinFormRenderBudget(started) || !source.current()) { return suppressedRefresh() }
+  return new LiveRefresh(binding, source)
 }

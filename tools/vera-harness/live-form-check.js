@@ -362,6 +362,20 @@ async function bindingChecks() {
     f.clean()
   }
   {
+    const f = bindingFixture(); f.seed()
+    assert.equal(await f.bindings.boundProject(f.ctx, '101'), 'target')
+    const infos = f.provider.infos
+    let release
+    f.provider.getPublishedRunningFormInfos = () => new Promise(resolve => { release = () => resolve(infos) })
+    const pending = f.bindings.boundProject(f.ctx, '101')
+    await f.settle()
+    try { f.writer.bindForm(f.ctx, '101', 'other', 4) }
+    finally { release() }
+    assert.equal(await pending, 'other', 'a rebind during the Form manager wait must be visible to Main')
+    assert.equal(f.reader.dimensionFor('101'), 4)
+    f.clean()
+  }
+  {
     const f = bindingFixture()
     f.seed({'101': 'target', '102': 'target', '103': 'other'}, {'101': 2, '102': 4})
     f.provider.infos = [f.info('101'), f.info('102'), f.info('103'), f.info('104', {bundleName: 'foreign.bundle'}),
@@ -854,8 +868,8 @@ async function bindingProtocolChecks() {
       '../vera/ProjectStore': {},
       '../vera/FormUpdater': {},
       '../vera/FormBindings': {formBindings: {projectFor: () => 'target', dimensionFor}},
-      '../vera/LiveFormService': {formRenderNow: () => 10000, withinFormRenderBudget: () => true,
-        async strictFormRefresh(id) { return {publish: true, binding: {subtype: dimensionFor(id)}} }},
+       '../vera/LiveFormService': {formRenderNow: () => 10000, withinFormRenderBudget: () => true,
+        async strictFormRefresh(id) { return {publish: true, binding: {subtype: dimensionFor(id)}, current: () => true} }},
       '../runtime/trace/StageTrace': {},
       '../vera/FormBindingWriter': {setFormDimension(context, id, dimension) {
         calls.push(['persist', id, dimension])
@@ -1194,7 +1208,8 @@ async function bindingProtocolChecks() {
       '../vera/ProjectStore': {store: {getProject: id => id === 'target' ? {id} : null}},
       '../vera/FormUpdater': {},
       '../vera/FormBindings': {formBindings: formReader},
-      '../vera/LiveFormService': {formRenderNow: () => 10000, liveBinding: (projectId, formId) => ({projectId, formId}),
+       '../vera/LiveFormService': {formRenderNow: () => 10000,
+         liveBinding: (projectId, formId) => ({projectId, formId}),
         unboundLiveBinding: (formId, dimension) => ({projectId: '', formId, dimension})},
       '../runtime/trace/StageTrace': {StateLifecycleDiag: {emit() {}}},
       '../vera/FormBindingReceiver': {FormBindingReceiver: class {
@@ -1554,20 +1569,22 @@ async function updaterChecks(version, saved) {
   }
   {
     const f = timedFixture(2), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    f.entries['102'].dimension = 4
     const hold = f.updater.holdSourceCard('101')
     f.snapshot = actorState('FORMAT2', saved, 2)
     f.updater.scheduleCardRefresh('target', 'action')
-    assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [5000])
+    await settle()
+    assert.deepEqual(f.sent.map(item => [item.id, item.data.dimension, item.data.sourceVersion.revision]),
+      [['102', 4, 2]], 'the 4x4 sibling receives the committed revision without waiting for the timer')
     assert.equal(await f.updater.respondToSourceCard('101', 'committed', () => true, hold, action), 'delivered')
     hold.release()
     f.fire(5000)
     await settle()
     await f.updater.flushCardRefreshes()
-    assert.deepEqual(f.sent.map(item => item.id), ['101', '102'],
-      'the late five-second debounce cannot redraw the source version already answered')
+    assert.deepEqual(f.sent.map(item => item.id), ['102', '101'], 'catch-up does not resend either updated card')
     await f.updater.refreshProjectCards('target', '', true)
     assert.equal(f.sent.length, 2, 'ordinary successful deliveries are remembered independently for both forms')
-    const first = f.sent[0].data
+    const first = f.sent[1].data
     f.snapshot = actorState('FORMAT2', saved, 3)
     await f.updater.refreshProjectCards('target', '', true)
     await f.updater.flushCardRefreshes()
@@ -1707,9 +1724,8 @@ async function updaterChecks(version, saved) {
     const first = f.updater.holdSourceCard('101'), last = f.updater.holdSourceCard('101')
     f.snapshot = actorState('FORMAT2', saved, 2)
     f.updater.scheduleCardRefresh('target', 'action')
-    f.fire(5000)
     await settle()
-    assert.deepEqual(f.sent.slice(2).map(item => item.id), ['102'], 'debounce skips the held source card')
+    assert.deepEqual(f.sent.slice(2).map(item => item.id), ['102'], 'immediate publication skips the held source card')
     first.release(); first.release()
     assert.equal(f.timers.size, 0, 'only the last hold release schedules compensation')
     last.release()
@@ -1843,6 +1859,21 @@ async function updaterChecks(version, saved) {
     assert.equal(await f.updater.respondToSourceCard('101', response, () => true, undefined, action), 'failed')
     assert.equal(f.sent.length, 1, 'unavailable response preserves the previously delivered frame')
     assert.equal(f.cached.length, 1)
+  }
+  for (const response of ['touch', 'committed', 'stale']) {
+    const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
+    let release
+    f.refreshing = async () => {
+      if (f.refreshes !== 2) return
+      await new Promise(resolve => { release = resolve })
+      f.entries['101'].projectId = 'other'
+    }
+    const pending = f.updater.respondToSourceCard('101', response, () => true, undefined, action)
+    await settle()
+    assert.equal(f.sent.length, 0, 'action response waits for the final registry refresh before sending')
+    release()
+    assert.equal(await pending, 'superseded', 'the final registry refresh sees the rebind')
+    assert.equal(f.sent.length + f.cached.length, 0, 'a stale response neither sends nor caches the old frame')
   }
   for (const boundary of ['registry', 'read', 'send', 'cache-context']) {
     const f = timedFixture(), action = actionFor(await f.updater.prepareInitialLiveBinding('target'))
@@ -2795,19 +2826,26 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
   const sent = []
   const formContext = {...context, createModuleContext: () => ({cacheDir: '/fixture/el1-cache'})}
   let now = 10000, charged = '', serializations = 0
+  let latestOverride = null, holdNextDelivery = false, releaseDelivery
   const formRegistry = {dimensionFor: id => formBindings.dimensionFor(id),
     initForm() { if (charged === 'setup') now += 2000 },
     projectFor(id) {
       if (charged === 'registry') now += 2000
-      return formBindings.projectFor(id)
+      return id === '103' ? 'missing' : formBindings.projectFor(id)
     }}
   const overrides = {
     '@kit.BasicServicesKit': {systemDateTime: {TimeType: {STARTUP: 0}, getUptime: () => now}},
     '@kit.AbilityKit': {contextConstant: {AreaMode: {EL1: 0}}},
     '@kit.FormKit': {FormExtensionAbility: class {}, formProvider: {
-      async getPublishedRunningFormInfoById() { return {formName: 'live'} },
-      async updateForm(id, binding) { sent.push({id, binding}) }
-    }, formBindingData: {createFormBindingData(binding) {
+       async getPublishedRunningFormInfoById() { return {formName: 'live'} },
+       async updateForm(id, binding) {
+         sent.push({id, binding})
+         if (holdNextDelivery) {
+           holdNextDelivery = false
+           await new Promise(resolve => { releaseDelivery = resolve })
+         }
+       }
+     }, formBindingData: {createFormBindingData(binding) {
       if (binding === '{}') return {}
       serializations++
       if (charged === 'serialization') now += 2000
@@ -2815,7 +2853,10 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
       return binding
     }}},
     '../vera/ProjectStore': {store: {init() {}}},
-    './ProjectStore': load('ProjectStore'),
+    './ProjectStore': {STATE_MAX_BYTES: load('ProjectStore').STATE_MAX_BYTES, store: {
+      getProject: id => store.getProject(id), stateRoot: () => store.stateRoot(),
+      getLatestVersion: id => id === project.id && latestOverride !== null ? latestOverride : store.getLatestVersion(id)
+    }},
     '../vera/FormUpdater': {},
     '../vera/FormBindings': {formBindings: formRegistry},
     './FormBindings': {formBindings: formRegistry},
@@ -2832,6 +2873,29 @@ assert(![...disk.keys()].some(file=>file.endsWith('.tmp')))
   assert.equal(strict.liveFormRefresh, undefined)
   await readOnly(() => ability.onUpdateForm('101'))
   assert.deepEqual(sent.splice(0).map(({id, binding}) => [id, binding.live, binding.token]), [['101', true, initial.token]])
+  await readOnly(async () => {
+    await ability.onUpdateForm('999')
+    await ability.onUpdateForm('103')
+    assert.deepEqual(sent.splice(0).map(({id, binding}) => [id, binding.title, binding.status]), [
+      ['999', 'Choose app', 'Tap to choose an app'], ['103', 'App removed', 'Tap to choose an app']
+    ])
+
+    holdNextDelivery = true
+    const first = ability.onUpdateForm('101')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(typeof releaseDelivery, 'function')
+    const queued = ability.onUpdateForm('101')
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(sent.length, 1, 'the second frame waits for the provider')
+      latestOverride = {...version, id: 'new-version'}
+    } finally { releaseDelivery() }
+    await Promise.all([first, queued])
+    assert.deepEqual(sent.splice(0).map(({binding}) => binding.versionId), [version.id], 'the queued old frame is dropped')
+    await ability.onUpdateForm('101')
+    assert.equal(sent.shift()?.binding.versionId, latestOverride.id, 'a new redraw can publish the current version')
+    latestOverride = null
+  })
   for (charged of ['setup', 'registry', 'serialization', 'publication']) {
     await readOnly(() => ability.onUpdateForm('101'))
     assert.deepEqual(sent, [], `refresh is not published after ${charged} exhausts the budget`)

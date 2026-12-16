@@ -111,6 +111,8 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private widgetEvents: HostWidgetEvents
   private appRefreshCoverage: (appId: string) => Promise<boolean> =
     (): Promise<boolean> => Promise.resolve(false)
+  /** Actors whose last background APP refresh failed; their next UI resume refreshes itself instead of trusting a card. */
+  private appRefreshFailed: Set<string> = new Set<string>()
   private readonly publication: HostPublication
 
   constructor(now: () => number = () => Date.now(), actorFactory: HostActorFactory | null = null,
@@ -542,10 +544,14 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
   private async resumeActor(record: ActorRecord, entry: MailboxEntry): Promise<void> {
     let refresh = record.options.mode !== 'LIVE_PERSISTENT'
     if (!refresh && entry.lease.ui) {
-      try {
-        refresh = !(await this.appRefreshCoverage(record.appId))
-      } catch (_) {
+      if (this.appRefreshFailed.delete(record.appId)) {
         refresh = true
+      } else {
+        try {
+          refresh = !(await this.appRefreshCoverage(record.appId))
+        } catch (_) {
+          refresh = true
+        }
       }
     }
     return record.actor!.resume(refresh)
@@ -1108,7 +1114,7 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     if (widget instanceof AppRefreshChain) {
       let context: WidgetEntryContext = { actor: record.actor!, alive: alive, enqueue: enqueue }
       return this.widgetEvents.runAppRefreshEntry(widget, kind === 'WIDGET_EFFECT' ? kind : 'APP_REFRESH',
-        context, (reason: string): void => this.appRefreshFailure(record, reason))
+        context, (reason: string): void => this.appRefreshFailure(record, widget, reason))
     }
     if (widget instanceof WidgetActionChain) {
       let context: WidgetActionEntryContext = { actor: record.actor!, alive: alive, enqueue: enqueue,
@@ -1119,7 +1125,12 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     }
   }
 
-  private appRefreshFailure(record: ActorRecord, reason: string): void {
+  private appRefreshFailure(record: ActorRecord, widget: AppRefreshChain, reason: string): void {
+    if (widget.failed) { return }
+    widget.failed = true
+    // The background refresh did not complete, so a bound card no longer proves the actor is up to date: the next UI
+    // resume runs widgetRefresh itself. (An EFFECT_UNAVAILABLE refresh never marks itself completed, so it never throttles.)
+    this.appRefreshFailed.add(record.appId)
     StageTrace.emit(record, 'APP_REFRESH_FAILED', { reason: reason })
     safe(() => console.warn('VERA-FORM APP refresh failed: ' + reason))
   }
@@ -1717,9 +1728,8 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
           if (widget instanceof WidgetActionChain) {
             // Committed already: widgetCommitted answers the card and reports the dropped effect.
             widget.effectRejected = true
-          } else {
-            widget.failed = true
-            this.widgetEvents.widgetDiagnostic(widget, 'failed', 'EFFECT_UNAVAILABLE')
+          } else if (widget instanceof AppRefreshChain) {
+            this.appRefreshFailure(record, widget, 'EFFECT_UNAVAILABLE')
           }
           return
         }
@@ -1789,8 +1799,13 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
     let widget = current === null ? null : current.lease.widget
     if (widget !== null && this.initializingUiLease(record, current!) === null) {
       if (current!.kind === 'WIDGET_SETTLE') { return }
-      widget.failed = true
-      this.widgetEvents.widgetDiagnostic(widget, 'failed', message)
+      if (widget instanceof AppRefreshChain && message !== 'EXPIRED' &&
+          (current!.kind === 'APP_REFRESH' || current!.kind === 'WIDGET_EFFECT')) {
+        this.appRefreshFailure(record, widget, message)
+      } else {
+        widget.failed = true
+        this.widgetEvents.widgetDiagnostic(widget, 'failed', message)
+      }
       return
     }
     let normalized: string = kind.toLowerCase()

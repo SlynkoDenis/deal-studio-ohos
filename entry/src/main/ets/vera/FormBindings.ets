@@ -75,6 +75,8 @@ export async function refreshFormBindings(context: common.Context,
   let root: string = formRegistryRoot(context.filesDir)
   let view: FormRegistryView = viewFor(root)
   let pending: Promise<void> = view.tail.then(async (): Promise<void> => {
+    // Ask Form first, then read the registry: a rebind while Form was being asked must be visible to the final check.
+    let infos: formInfo.RunningFormInfo[] = await formProvider.getPublishedRunningFormInfos()
     let request: FormRegistryReadRequest = {
       requestId: util.generateRandomUUID(),
       formsStatToken: appliedOperation === 'BIND' || appliedOperation === 'UNBIND' ? null : view.formsStatToken,
@@ -95,7 +97,6 @@ export async function refreshFormBindings(context: common.Context,
       copyValidatedFormRegistry(reply.forms)
     let nextSizes: Record<string, number> = reply.sizes === null ? view.sizes :
       copyValidatedFormSizes(reply.sizes)
-    let infos: formInfo.RunningFormInfo[] = await formProvider.getPublishedRunningFormInfos()
     let owned = infos.filter((info: formInfo.RunningFormInfo): boolean =>
       info.bundleName === context.applicationInfo.name && info.moduleName === 'entry' &&
       info.abilityName === 'VeraFormAbility' &&

@@ -295,6 +295,8 @@ export function respondToSourceCard(formId: string, response: 'touch' | 'committ
         let data = await prepareMainBinding(target, current, batch, resetUnavailableCard, true, false, false)
         if (!current()) { return 'superseded' }
         await ready
+        if (!current()) { return 'superseded' }
+        await refreshMainBindings()
         if (!current() || !sourceCurrent(target, data.source)) { return 'superseded' }
         if (response !== 'stale' && (!data.frame.live || data.frame.sourceVersion === undefined)) { return 'failed' }
         if (response === 'touch') {
@@ -439,7 +441,7 @@ function refreshRunningForms(excludeFormId: string, includeLive: boolean, source
  * Startup reconciliation is requested twice in quick succession on a normal launch (runtime init in onCreate, then
  * onForeground) and each request re-sends every bound card. A request that arrives while a full run is in flight
  * joins it, and one that arrives right after a successful run is dropped: the run already sent the committed
- * state, and later commits reach the cards through the debounced push. Runs with an excluded form are never merged.
+ * state, and later commits schedule their own pushes. Runs with an excluded form are never merged.
  */
 const FULL_RECONCILE_COALESCE_MS: number = 2000
 let fullReconcile: Promise<void> | null = null
@@ -564,15 +566,16 @@ function armRefreshTimer(): void {
   }, CARD_REFRESH_MS)
 }
 
-/** What explains a coalesced refresh best: a widget action over an app refresh over a plain save. */
-function refreshReasonRank(reason: CardRefreshSaveReason): number {
-  return reason === 'action' ? 2 : reason === 'app' ? 1 : 0
-}
-
 export function scheduleCardRefresh(projectId: string, reason: CardRefreshSaveReason = 'save'): void {
   if (projectId.length === 0) { return }
-  const known = pendingProjects.get(projectId)
-  pendingProjects.set(projectId, known !== undefined && refreshReasonRank(known) > refreshReasonRank(reason) ? known : reason)
+  if (reason === 'action') {
+    pendingProjects.delete(projectId)
+    refreshBoundProject(projectId, '', true, false, undefined, reason).catch((error: Error): void => {
+      console.warn('VERA-FORM scheduled refresh: ' + error.message)
+    })
+    return
+  }
+  pendingProjects.set(projectId, pendingProjects.get(projectId) === 'app' ? 'app' : reason)
   armRefreshTimer()
 }
 
