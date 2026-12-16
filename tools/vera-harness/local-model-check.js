@@ -105,6 +105,68 @@ const run = async () => {
   assert.equal(native.params.at(-1).temperature, 0.2)
   assert.equal(native.inits, 1, 'the model is loaded once')
   console.log('local-model: a DeepSeekEngine side call is answered on the phone')
+  {
+    const {ProgramEditRequest}=loadVera('codewriter/routing/CodeRequestRouter')
+    const {LlamaChatInferenceServer}=loadVera('codewriter/inference/implementations/LlamaChatInferenceServer')
+    const {InferenceOptions,inferencePrompt}=loadVera('codewriter/inference/InferenceServer')
+    const req=new ProgramEditRequest(300,true)
+    req.language='LANGUAGE';req.source='class AppState { count: number; }';req.prompt='counter';req.change='increase count (repair this error)';req.plain=true
+    native.replies.push({text:'<cannot>not available</cannot>'})
+    const result=await deepseek.codeRequestHandler()(req)
+    assert.equal(result.text,'<cannot>not available</cannot>')
+    assert.equal(native.params.at(-1).adapter,'refine')
+    assert.ok(native.prompts.at(-1).includes('You change a VERA-L program as the person asks.'))
+    assert.ok(!native.prompts.at(-1).includes('\nLANGUAGE'))
+    assert.equal(result.metadata.provider,'local-code-v2')
+    assert.equal(result.metadata.inputTokens,100)
+    assert.equal(deepseek.getSideCalls().at(-1).onPhone,true)
+    const {ProgramInitialRequest}=loadVera('codewriter/routing/CodeRequestRouter')
+    const initial=new ProgramInitialRequest(300,true)
+    initial.prompt='The change asked for now: repair this error'
+    native.replies.push({text:'candidate'})
+    await deepseek.codeRequestHandler()(initial)
+    assert.equal(native.params.at(-1).adapter,'','typed initial operation does not select a LoRA from prompt wording')
+    const {ConversationTurnRequest}=loadVera('codewriter/routing/CodeRequestRouter')
+    const conversation=new ConversationTurnRequest(200)
+    conversation.conversation.language='BASE LANGUAGE'
+    conversation.conversation.messages=[{role:'system',content:'BASE LANGUAGE\nOwn rules'},{role:'user',content:'write a program'}]
+    native.replies.push({text:'candidate'})
+    await deepseek.codeRequestHandler()(conversation)
+    assert.ok(native.prompts.at(-1).includes('system\nOwn rules'))
+    assert.ok(!native.prompts.at(-1).includes('BASE LANGUAGE'))
+    const {GenerateRequest}=loadVera('LlamaEngine')
+    const generation=new GenerateRequest()
+    generation.baseLanguage='BASE LANGUAGE'
+    generation.systemPrompt='BASE LANGUAGE\nKeep widget and screen instructions'
+    generation.userPrompt='write a program'
+    generation.toolsOff=true;generation.maxTokens=30
+    native.replies.push({text:'candidate'})
+    await deepseek.runCodeWorkflow(generation,()=>{})
+    assert.ok(native.prompts.at(-1).includes('Keep widget and screen instructions'),native.prompts.at(-1))
+    assert.ok(!native.prompts.at(-1).includes('BASE LANGUAGE'))
+    const opts=new InferenceOptions(25);opts.modelAdapter='repair'
+    const prompt=inferencePrompt('ALREADY PREPARED','repair request')
+    native.replies.push({text:'candidate'})
+    const nativeSuffix=await new LlamaChatInferenceServer().complete(prompt,opts)
+    let hostBody
+    const host=require('./trained-local-inference').trainedLocalInference({endpoint:'http://127.0.0.1:1/v1',contextTokens:16384,adapters:{refine:0,repair:1},
+      post:async(url,body)=>{if(url.endsWith('/tokenize')){assert.equal(body.content,native.prompts.at(-1));return {tokens:[1,2]}}hostBody=body;return {content:'candidate',stop_type:'eos',tokens_evaluated:100,tokens_predicted:7,tokens_cached:40,timings:{prompt_ms:5,predicted_ms:6}}}})
+    assert.deepEqual(await host.complete(prompt,opts),nativeSuffix)
+    assert.deepEqual(hostBody.lora,[{id:0,scale:0},{id:1,scale:1}])
+    const stray='<tool_call>\n<function=web_search>\n<parameter=query>\nrate\n</parameter>\n</function>\n</tool_call>'
+    native.replies.push({text:stray})
+    const noTools=new InferenceOptions(100)
+    const nativeStray=await new LlamaChatInferenceServer().complete(prompt,noTools)
+    assert.equal(nativeStray.toolCalls.length,0)
+    assert.equal(nativeStray.text,stray)
+    const hostStray=require('./trained-local-inference').trainedLocalInference({endpoint:'http://127.0.0.1:1/v1',contextTokens:16384,adapters:{refine:0,repair:1},
+      post:async(url,body)=>url.endsWith('/tokenize')?{tokens:[1,2]}:{content:stray,stop_type:'eos'}})
+    const hostNoTools=await hostStray.complete(prompt,noTools)
+    assert.equal(hostNoTools.toolCalls.length,0)
+    assert.equal(hostNoTools.text,stray)
+  }
+  console.log('local-model: typed local pipeline and native/host inference framing and adapter parity')
+
 
   // A reply that runs out of tokens says so, as the cloud's does.
   native.replies.push({text: 'partial', finish: 'length'})

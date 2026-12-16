@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const {loadVera} = require('./source-loader')
+const {loadVera} = require('./codeask-test-loader')
 const np = loadVera('NeedsPlan')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest} = loadVera('agent/VeraAgent')
@@ -67,7 +67,13 @@ async function main() {
   const full = parse(multiple); assert.equal(full.needs.filter(n => n.type === 'entries').length, 2); assert.equal(np.planningSketch(full).list, null); checks++
   const withExtra = plan(); withExtra.needs.push({id: 'extra', type: 'content', what: 'Unasked advice', from: 'a quote nobody asked for'}); withExtra.screens[0].needs.push('extra'); withExtra.needs[1].uses.push('extra')
   const filtered = parse(withExtra); assert.equal(np.dropUnasked(filtered, 'Notes with an editor').length, 1); assert.ok(!filtered.screens[0].needs.includes('extra')); assert.deepEqual(filtered.needs[1].uses, ['notes']); checks++
-  const {host, seen} = hostFor(); const built = await run(host); assert.equal(built.kind, 'agent', built.reason); assert.ok(built.agent.vbc2, built.agent.errors); assert.equal(seen.plans.length, 1); assert.equal(seen.code.length, 1); assert.equal(seen.holes, 1); assert.equal(seen.fills, 0); assert.equal(built.agent.record, null); assert.equal(built.agent.composed.parsed, null); assert.equal(built.agent.blocks.length, 0); assert.equal(built.agent.composed.appPlan.screens.length, 3); checks++
+  const {host, seen} = hostFor()
+  const statuses = []
+  host.status = status => statuses.push(status)
+  host.prepareBlocks = host.resumeBlocks = async () => { throw Error('app must bypass block filling') }
+  const built = await run(host)
+  assert.equal(statuses.filter(status => status === 'Writing the shared app...').length, 1)
+  assert.equal(built.kind, 'agent', built.reason); assert.ok(built.agent.vbc2, built.agent.errors); assert.equal(seen.plans.length, 1); assert.equal(seen.code.length, 1); assert.equal(seen.holes, 1); assert.equal(seen.fills, 0); assert.equal(built.agent.record, null); assert.equal(built.agent.composed.parsed, null); assert.equal(built.agent.blocks.length, 0); assert.equal(built.agent.composed.appPlan.screens.length, 3); checks++
   assert.match(seen.code[0].system, /Declaring a handler is not enough/); assert.match(seen.code[0].system, /Screen\(/); assert.match(seen.code[0].system, /BackHandler/); assert.match(seen.code[0].user, /"uses":\["notes"\]/); assert.doesNotMatch(seen.code[0].system, /no second view/); assert.ok(seen.code[0].budget < 3 * 8000); checks++
   assert.match(seen.code[0].system, /date drafts start at time\.daysSinceEpoch\(\)/)
   assert.match(seen.code[0].system, /reset to time\.daysSinceEpoch\(\) after Add\/Save\/reset/)

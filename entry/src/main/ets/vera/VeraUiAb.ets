@@ -14,6 +14,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit'
 import { resourceManager } from '@kit.LocalizationKit'
 import { loadRawfileText, GenerateRequest, GenerateResult } from './LlamaEngine'
 import { deepseek } from './DeepSeekEngine'
+import { CodeRequestHandler } from './codewriter/routing/CodeRequestRouter'
 import { compileVeraSource } from './VeraCompiler'
 import { describeCatalogForPrompt, componentsUsedIn } from './VeraUiCatalog'
 import { UI_TOOL_NOTE } from './VeraUiSelect'
@@ -37,7 +38,7 @@ export function uiAbRequested(): boolean {
   return was
 }
 
-export async function runUiAb(mgr: resourceManager.ResourceManager): Promise<void> {
+export async function runUiAb(mgr: resourceManager.ResourceManager, handleCodeRequest?: CodeRequestHandler): Promise<void> {
   let skill = await loadRawfileText(mgr, 'vera-skill.txt')
   let legacy = await loadRawfileText(mgr, 'vera-skill-legacy.txt')
   let gold = JSON.parse(await loadRawfileText(mgr, 'ui-gold.json')) as Record<string, Object>[]
@@ -65,7 +66,7 @@ export async function runUiAb(mgr: resourceManager.ResourceManager): Promise<voi
         request.maxTokens = 8192
         request.temperature = 0.2
         deepseek.setThinking(false)
-        let result: GenerateResult = await deepseek.generate(request, (_t: string): void => {})
+        let result: GenerateResult = await deepseek.runCodeWorkflow(request, (_t: string): void => {}, undefined, undefined, handleCodeRequest)
         row['promptChars'] = request.systemPrompt.length
         row['rounds'] = result.toolRounds
         row['inTokens'] = result.inputTokens

@@ -6,7 +6,7 @@
  *
  * The program itself is never stored this way: it is collapsed when it is shown to the model and filled out before it is
  * compiled, run or kept, by the same fillPassthrough the sections are composed with. Filling adds no lines, so a
- * diagnostic's line is the same line of what the model is shown. Only with the model on the phone (AgentHost.collapse).
+ * diagnostic's line is the same line of what the model is shown. Only in the trained local program pipelines.
  */
 
 import { fillPassthrough, PASSTHROUGH } from './VeraSectionCompose'

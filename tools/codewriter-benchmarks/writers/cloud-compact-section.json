@@ -1,0 +1,8 @@
+{
+  "id": "cloud-compact-section",
+  "transport": "cloud",
+  "model": "deepseek-flash",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "pipelines": "compact-section",
+  "timeoutMs": 120000
+}

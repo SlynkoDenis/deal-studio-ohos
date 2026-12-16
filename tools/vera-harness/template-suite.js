@@ -785,7 +785,13 @@ function trendChart() {
 
 async function timer() {
   const {markedHole} = require('./source-loader').loadVera('VeraSectionCompose')
-  const {holesOf, holeValues, fillHoles, buildHolePrompt} = require('./source-loader').loadVera('VeraHoles')
+  const holesCore = require('./source-loader').loadVera('VeraHoles')
+  const {holesOf, holeValues} = holesCore
+  const {buildFunctionHolePrompt}=require('./expected-function-hole-prompt')
+  const {functionHoleFixtureWriter} = require('./function-hole-fixture')
+
+  const fillHoles = (prompt, kinds, ask, ...args) => holesCore.fillHoles(prompt, kinds, functionHoleFixtureWriter(ask), ...args)
+  const buildHolePrompt = (prompt, holes, sdk = '') => buildFunctionHolePrompt(holesCore.holeRequest(prompt, holes, sdk))
   const EGGS = [['Soft', '360'], ['Medium', '420'], ['Hard', '600']]
   const FINISH = '__FINISH_ACTION_IDX__'
   const VIBRATE = '  sdk.call("SensorServiceKit.vibrator.vibrate", ["duration", "1500"], "onFinishedAnswerIDX");\n  return 0;'

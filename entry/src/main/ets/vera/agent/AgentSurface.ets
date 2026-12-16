@@ -13,14 +13,17 @@
  */
 
 import { AgentHost, checkAgent, agentCancellation } from './AgentHost'
+import { ProgramEditContext, SurfaceRequest } from '../codewriter/routing/CodeRequestRouter'
 import { repairProgram } from './AgentRepair'
+import { surfaceLanguage, worldLanguage } from '../codewriter/pipelines/program/ProgramLanguage'
 import { compileVeraSource, CompileError } from '../VeraCompiler'
 import { smokeRun } from '../VeraSmoke'
 import { playSurface } from '../VeraSurfacePlay'
 import { playWorld, TRAVEL_KINDS } from '../VeraWorldPlay'
-import { describeCatalogForPrompt } from '../VeraUiCatalog'
 import { asksFor3D } from '../Asks3D'
 
+export { surfaceLanguage, worldLanguage, WORLD_COMPONENTS } from '../codewriter/pipelines/program/ProgramLanguage'
+export { languageWith } from '../codewriter/pipelines/CatalogueLanguage'
 export { asksFor3D } from '../Asks3D'
 
 /** Room for a whole game: its records, its frame, its fingers and its drawing. */
@@ -171,39 +174,6 @@ export function parseSurfaceBrief(text: string): SurfaceBrief | null {
   }
 }
 
-/** The components a full-canvas program is shown: the surface, the frame around it, and a few controls for outside it. */
-const SURFACE_COMPONENTS: string[] = ['AppTheme', 'Surface', 'Column', 'Row', 'Text', 'Header', 'Button', 'ActionBar']
-
-/** The components a 3D program is shown: the world, the frame around it, and the few controls and texts beside it. */
-export const WORLD_COMPONENTS: string[] = ['AppTheme', 'World', 'Column', 'Row', 'Text', 'Header', 'Button', 'ActionBar']
-
-/**
- * The language for writing a full-canvas program: the generation prompt with its catalogue replaced by the surface's
- * components and std/gfx, and its advice on composing screens of sections replaced by the surface guide and example.
- * `language` is the generation prompt as a host holds it, with the catalogue spliced in or not.
- */
-export function surfaceLanguage(language: string, guide: string): string {
-  return languageWith(language, SURFACE_COMPONENTS, guide)
-}
-
-/** The language for writing a 3D program: the World's components and std/scene, with the world guide and its example. */
-export function worldLanguage(language: string, guide: string): string {
-  return languageWith(language, WORLD_COMPONENTS, guide)
-}
-
-/**
- * The generation prompt with its catalogue cut to `kinds` and its advice on composing screens of sections replaced by
- * `guide`: for a program, or a part of one, that may use only those components.
- */
-export function languageWith(language: string, kinds: string[], guide: string): string {
-  let catalogue = describeCatalogForPrompt(new Set<string>(kinds))
-  let start = language.indexOf('{{UI_CATALOG}}')
-  if (start < 0) { start = language.indexOf('UI constructors (all return ui.View):') }
-  let end = language.indexOf('Clock -- time.')
-  if (start < 0 || end <= start) { return language + '\n\n' + catalogue + '\n\n' + guide }
-  return language.substring(0, start) + catalogue + '\n\n' + guide + '\n\n' + language.substring(end)
-}
-
 /** The source in a reply: inside the first fenced block when there is one, else the reply itself. */
 export function sourceIn(reply: string): string {
   let fence = reply.indexOf('```')
@@ -266,7 +236,7 @@ export class SurfaceResult {
  */
 export async function briefSurface(prompt: string, host: AgentHost): Promise<SurfaceBrief | null> {
   checkAgent(host)
-  if (!surfaceRoute || host.surfaceGuide.length === 0 || host.askCode === null || !looksLikeSurface(prompt)) { return null }
+  if (!surfaceRoute || host.surfaceGuide.length === 0 || host.handleCodeRequest === null || !looksLikeSurface(prompt)) { return null }
   host.status('Is this a game?')
   checkAgent(host)
   let threeD = asksFor3D(prompt) && host.worldGuide.length > 0
@@ -292,13 +262,8 @@ export async function writeSurfaceApp(prompt: string, brief: SurfaceBrief, host:
   let world = brief.engine === ENGINE_WORLD
   let system = world ? worldLanguage(host.language, host.worldGuide) : surfaceLanguage(host.language, host.surfaceGuide)
   let travel = brief.travel
+  let handleCodeRequest = host.handleCodeRequest!
   let check: (source: string) => string = world ? (source: string): string => checkWorldProgram(source, travel) : checkSurfaceProgram
-  let design = brief.design.length > 0 ? brief.design : 'None given: design the scene yourself from the request.'
-  let moves = !world || travel === 'none' ? '' : travel === 'self' ? '\nSomething in it travels by itself (scene.path or scene.wander).' :
-    travel === 'steered' ? '\nThe person steers something in it (scene.player).' :
-    '\nSomething in it travels by itself (scene.path or scene.wander), and the person steers something (scene.player).'
-  let user = 'Request: ' + prompt + '\n\nDesign (' + brief.title + '):\n' + design + moves +
-    '\n\nWrite the complete program for it on one ' + (world ? 'ui.World' : 'ui.Surface') + '. Output the source only.'
   for (let attempt = 0; attempt < 2 && out.source.length === 0; attempt++) {
     checkAgent(host)
     let think = attempt > 0
@@ -306,7 +271,17 @@ export async function writeSurfaceApp(prompt: string, brief: SurfaceBrief, host:
     out.attempts = attempt + 1
     let writeStart = Date.now()
     checkAgent(host)
-    let reply = await host.askCode!(system, user, SURFACE_TOKENS, think)
+    let request = new SurfaceRequest(SURFACE_TOKENS, think)
+    request.language = host.language
+    request.guide = host.surfaceGuide
+    request.worldGuide = host.worldGuide
+    request.world = world
+    request.travel = travel
+    request.prompt = prompt
+    request.title = brief.title
+    request.design = brief.design
+    request.attempt = attempt
+    let reply = (await handleCodeRequest(request)).text
     checkAgent(host)
     out.writeMs += Date.now() - writeStart
     if (reply === null || reply.trim().length === 0) { out.failed = 'no program came back'; continue }
@@ -317,7 +292,10 @@ export async function writeSurfaceApp(prompt: string, brief: SurfaceBrief, host:
     if (problem.length > 0 && !host.cancelled()) {
       host.status('Playing it and fixing what broke...')
       checkAgent(host)
-      let repaired = await repairProgram(source, problem, prompt, system, host.askCode!, check, agentCancellation(host))
+      let context = new ProgramEditContext()
+      context.language = host.language
+      context.source = source
+      let repaired = await repairProgram(source, problem, prompt, system, handleCodeRequest, check, agentCancellation(host), context, 'standard')
       checkAgent(host)
       out.rounds += repaired.rounds
       if (repaired.source.length > 0) {

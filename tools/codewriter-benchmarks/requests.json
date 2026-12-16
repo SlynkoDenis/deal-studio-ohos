@@ -1,0 +1,212 @@
+[
+  {
+    "id": "hf-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Track my glasses of water against a daily goal."
+    }
+  },
+  {
+    "id": "hf-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "I want to enter each workout's date, activity, and minutes, then compare activity totals in a chart and see total exercise time."
+    }
+  },
+  {
+    "id": "hf-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "I take one tablet a day. Let me tick the days I took it, correct missed ticks, and see consecutive completed days through today."
+    }
+  },
+  {
+    "id": "pf-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Log my spending and chart it by category."
+    }
+  },
+  {
+    "id": "pf-03-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Work out who owes whom after our shared expenses."
+    }
+  },
+  {
+    "id": "pf-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Let me record cash put into or taken out of named envelopes, and show each envelope's balance and the total cash left."
+    }
+  },
+  {
+    "id": "pt-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Move my work tasks from planned to doing to finished."
+    }
+  },
+  {
+    "id": "pt-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "I'll give each task a benefit score and estimated minutes. Put the highest benefit per minute first so I can choose worthwhile quick wins."
+    }
+  },
+  {
+    "id": "pt-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Let me say which tasks must finish before others. Suggest a valid work order and flag circular dependencies instead of pretending they're possible."
+    }
+  },
+  {
+    "id": "hc-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "I'll enter the original serving count and ingredient quantities. Let me choose a new serving count and see proportionally adjusted amounts in the same units."
+    }
+  },
+  {
+    "id": "hc-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Save dated electricity meter readings and a price per kWh. Show the usage between consecutive readings and its cost, without connecting to the meter."
+    }
+  },
+  {
+    "id": "hc-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Enter housemates and cleaning jobs with estimated minutes. Assign whole jobs to keep each person's total workload as even as practical, then show assignments."
+    }
+  },
+  {
+    "id": "tp-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Save places I want to visit and search my notes about them."
+    }
+  },
+  {
+    "id": "tp-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "I'll enter the places and visit times for a day out. Show them in time order, let me mark each visited, and show progress without routing."
+    }
+  },
+  {
+    "id": "tp-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Save my odometer and litres at each full-tank refill. From the second refill onward, show distance since the previous fill and litres per 100 km."
+    }
+  },
+  {
+    "id": "el-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Track books I plan to read, am reading, or have finished."
+    }
+  },
+  {
+    "id": "el-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Use a small vocabulary deck, one word at a time. Reveal its meaning, let me mark knew it or didn't know it, and show my score before restarting."
+    }
+  },
+  {
+    "id": "el-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Save a topic and its learning date. Schedule reviews one, three, and seven days later, and show upcoming reviews in date order without sending notifications."
+    }
+  },
+  {
+    "id": "gs-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Keep two players' darts scores as we count down from 301."
+    }
+  },
+  {
+    "id": "gs-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Enter player names and produce rounds where each pair meets exactly once and nobody plays twice in one round. Include byes for odd numbers."
+    }
+  },
+  {
+    "id": "gs-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Let me choose how many sides each of two fair dice has. Show every possible sum with its number of outcomes and probability, without simulation."
+    }
+  },
+  {
+    "id": "sc-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Keep a searchable directory of my club members."
+    }
+  },
+  {
+    "id": "sc-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Keep gifts with recipient, occasion, date, description, and cost. Let me revisit each entry and see total spending per person so I don't forget past gifts."
+    }
+  },
+  {
+    "id": "sc-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Record who hosted each group dinner. Recommend the next host by fewest past turns, breaking ties by who hosted least recently, with never-hosted people first."
+    }
+  },
+  {
+    "id": "si-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Make a grocery list I can tick off at the shop."
+    }
+  },
+  {
+    "id": "si-02-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Give each pantry product a quantity. Let me add purchases, subtract what I use, correct mistakes, and see quantities per product and total units."
+    }
+  },
+  {
+    "id": "si-05-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "For my stall, log incoming and sold T-shirts by size as positive and negative quantities. Show each size's balance, a size comparison chart, and total stock."
+    }
+  },
+  {
+    "id": "ts-01-terse",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Alternate focus and break countdowns for a set number of rounds."
+    }
+  },
+  {
+    "id": "ts-04-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Enter each shift's start and end date and time, unpaid break minutes, and hourly rate. Show paid hours and earnings, including overnight shifts, without tax calculations."
+    }
+  },
+  {
+    "id": "ts-06-descriptive",
+    "input": {
+      "entry": "buildScreen",
+      "prompt": "Let me enter appointment start and end times for one day. List conflicting pairs and overlapping minutes; appointments that merely touch at an endpoint aren't conflicts."
+    }
+  }
+]

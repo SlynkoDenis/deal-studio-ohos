@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path')
-const {loadVera, sourceRoot} = require('./source-loader')
+const {loadVera, sourceRoot} = require('./codeask-test-loader')
 const {compileVeraSource, widgetRefinementError, spliceWidget, withoutWidget, appUsesWidgetError} = loadVera('VeraCompiler')
 const {smokeRun} = loadVera('VeraSmoke')
 const {widgetRefinementPrompt, validateWidgetRefinement, widgetRepairNote, checkWidget, CARD_KINDS} = loadVera('VeraWidgetRefine')
@@ -390,7 +390,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   assert.match(widgetRefinementPrompt(), /Every touch on the picture plays the movement by itself/)
   assert.match(widgetRefinementPrompt(), /MOVING PARTS[\s\S]*gfx\.moving\(style, 0, pivotX, pivotY/)
   assert.match(widgetRefinementPrompt(), /Do NOT add a counter to the state/)
-  for (const preset of require('./source-loader').loadVera('VeraMotion').MOTION_PRESETS) assert.ok(widgetRefinementPrompt().includes(preset), 'the prompt names ' + preset)
+  for (const preset of require('./codeask-test-loader').loadVera('VeraMotion').MOTION_PRESETS) assert.ok(widgetRefinementPrompt().includes(preset), 'the prompt names ' + preset)
   assert.match(widgetRefinementPrompt(), /cannot loop/)
   assert.equal(checkWidget(compileVeraSource(motion.replace('"pop"', '"spin"')).vbc2), '', 'a turning preset plays on a card')
 }
@@ -469,7 +469,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   assert.match(prompt, /a 2x4 has room for up to 4 buttons and 12 texts, a 4x4 has room for up to 6 buttons and 24 texts/)
   assert.match(prompt, /5 pictures \(ui\.Surface or ui\.Sparkline\) in all/)
   assert.match(prompt, /one of the two buttons/)
-  const surface = require('./source-loader').loadVera('VeraUiCatalog').CATALOG.find(c => c.name === 'Surface').guidance
+  const surface = require('./codeask-test-loader').loadVera('VeraUiCatalog').CATALOG.find(c => c.name === 'Surface').guidance
   assert.doesNotMatch(surface, /One Surface at most/); assert.match(surface, /Up to 5 pictures on a card/)
   const badParam = sized.replace('function widget(state: AppState, size: number)', 'function widget(state: AppState, size: string)')
   assert.throws(() => compileVeraSource(badParam), /E2115/)
@@ -513,6 +513,15 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     compilerOptions: {target: ts.ScriptTarget.ES2020}, reportDiagnostics: true
   })
   assert.deepEqual((transpiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [])
+  // This fixture also runs against the explicit pre-refactor source snapshot.
+  const operationRequests = pageSource.includes('ProgramInitialRequest')
+  const programDependencies = operationRequests ? {
+    ...loadVera('codewriter/routing/CodeRequestRouter'),
+    ...loadVera('codewriter/routing/CodeRequestRouter'),
+    ...loadVera('codewriter/routing/CodeRequestRouter'),
+    ...loadVera('codewriter/routing/implementations/ReplacementProgramRouter'),
+    ...loadVera('codewriter/inference/implementations/LlamaPrefixInferenceServer')
+  } : {}
   async function fixture(original, fresh = true) {
     const initial = {id: 'v1', source: original, vbc2: compileVeraSource(original).vbc2,
       prompt: 'A counter\n\nRefinement:\n' + WIDGET_ASK + 'Old widget', composition: '', origin: '', lastPrompt: '', note: ''}
@@ -548,8 +557,13 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
       MAX_RETRIES: 3, GenerateRequest, GenerateResult, throwIfCancelled,
       CompileError: loadVera('VeraCompiler').CompileError, widgetRepairNote,
       logStep() {}, logMark() {}, traceCompile() {},
-      engine: {stop() {}, async generate(request) {
-        localRequests.push(request)
+      ...programDependencies,
+      engine: {stop() {}, completePrefix(prefix) {
+        localRequests.push({prefix})
+        return Object.assign(new GenerateResult(), {text: localResponse})
+      }, async generate(request) {
+        // Historical snapshot only: inspect the same literal framing as the new execution seam.
+        localRequests.push({prefix: loadVera('LlamaEngine').engine.buildPrompt(request)})
         return Object.assign(new GenerateResult(), {text: localResponse})
       }},
       initTrace() {}, trace() {}, refreshForms() {}, appAgentHost: () => ({}),
@@ -766,18 +780,25 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     assert.equal(p.widgetBase, good, 'only Save advances the server Redo baseline')
     assert.equal(p.baseVersionId, 'v2')
   }
+  function assertFreshPrefix(prefix, baseline, ask) {
+    const assistant = '<|im_start|>assistant\n'
+    const start = prefix.indexOf(assistant) + assistant.length
+    const end = prefix.indexOf('\n<|im_end|>\n', start)
+    const user = prefix.slice(end + '\n<|im_end|>\n<|im_start|>user\n'.length)
+    assertFreshRequest(prefix.slice(start, end), user, baseline, ask)
+  }
   for (const original of oldPrograms) {
     const f = await fixture(original), p = f.page, baseline = withoutWidget(original)
     const ask = WIDGET_ASK + 'New local widget'
     await submit(p, 'New local widget', 'Local')
-    assertFreshRequest(f.localRequests[0].previousSource, f.localRequests[0].userPrompt, baseline, ask)
+    assertFreshPrefix(f.localRequests[0].prefix, baseline, ask)
     assert.equal(p.widgetFresh, true, 'empty local output must keep Redo fresh')
     assert.equal(p.compiledSource, original)
     assert.equal(p.requestHistory, f.initial.prompt)
     const reply = 'function widget(state: AppState): ui.View { return compact(state); }'
     f.setLocalResponse(reply)
     await submit(p, 'New local widget', 'Local')
-    assertFreshRequest(f.localRequests[1].previousSource, f.localRequests[1].userPrompt, baseline, ask)
+    assertFreshPrefix(f.localRequests[1].prefix, baseline, ask)
     const good = spliceWidget(baseline, reply).trim()
     assert.equal(p.compiledSource, good)
     assert.equal(p.widgetFresh, false)
@@ -786,12 +807,12 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     assert.equal((await saveWidget(p)), true)
     assert.equal(p.widgetBase, good)
     await submit(p, 'Refine local widget', 'Local')
-    assert.equal(f.localRequests[2].previousSource, good, 'later refinements must see the replacement widget')
-    assert(f.localRequests[2].userPrompt.includes(ask), 'later refinements keep the replacement widget history')
+    assert(f.localRequests[2].prefix.includes(good), 'later refinements must see the replacement widget')
+    assert(f.localRequests[2].prefix.includes(ask), 'later refinements keep the replacement widget history')
     const refine = await fixture(original, false)
     await submit(refine.page, 'Change old widget', 'Local')
-    assert.equal(refine.localRequests[0].previousSource, original, 'ordinary refinement keeps its widget')
-    assert.match(refine.localRequests[0].userPrompt, /Old widget/)
+    assert(refine.localRequests[0].prefix.includes(original), 'ordinary refinement keeps its widget')
+    assert.match(refine.localRequests[0].prefix, /Old widget/)
   }
   console.log('PASS GeneratePage Redo dispatch: Server/local outbound source/history stripped, failures retry fresh, ordinary refinements retain context')
   console.log('PASS GeneratePage server Redo: failures retain fresh state, success reveals widget/actions, baseline preserved until Save')

@@ -8,7 +8,7 @@
  * Shared by the Generate screen and the chat widget builder.
  */
 
-import { extractVeraSource } from './DeepSeekEngine'
+import { extractVeraSource } from './codewriter/pipelines/SourceText'
 
 export const SEARCH_MARK: string = '<<<<<<< SEARCH'
 export const SPLIT_MARK: string = '======='

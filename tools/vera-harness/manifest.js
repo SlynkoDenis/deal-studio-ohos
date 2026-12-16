@@ -74,6 +74,12 @@ const families = [
 ]
 
 const overrides = {
+  'writer-parity-check.js': {
+    args: process.env.VERA_UPSTREAM_ETS_ROOT ? [process.env.VERA_UPSTREAM_ETS_ROOT] : [],
+    env: ['VERA_UPSTREAM_ETS_ROOT'],
+    family: 'agent',
+    timeout: 600000,
+  },
   'prompt-check.js': {
     args: [root, path.join(os.tmpdir(), 'vera-prompt-verification.json')],
     family: 'prompt',

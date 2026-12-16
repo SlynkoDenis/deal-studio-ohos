@@ -32,6 +32,7 @@ import { InProcessHost } from '../runtime/InProcessHost'
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
 import { initLocalModel, localModelPresent, downloadLocalModel, releaseLocalModel } from '../vera/LocalModel'
 import { loadLocalModelConfig } from '../vera/LocalModelConfig'
+import { runCodewriterBenchmarksDevice } from '../vera/benchmarks/DeviceBenchmarkAdapter'
 
 const DOMAIN = 0x0000
 
@@ -205,6 +206,12 @@ export default class EntryAbility extends UIAbility {
     this.extractProof(want)
     this.extractWorldFloorGain(want)
     this.extractTrace(want)
+    let codewriterRelay = (want.parameters as Record<string, Object>)['codewriterBenchmarks']
+    if (typeof codewriterRelay === 'string') {
+      runCodewriterBenchmarksDevice(codewriterRelay, this.context.resourceManager).catch((e: Error): void => {
+        hilog.error(DOMAIN, 'VERA', 'Codewriter benchmarks launch failed: ' + e.message)
+      })
+    }
   }
 
   /**

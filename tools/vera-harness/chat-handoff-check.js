@@ -138,7 +138,7 @@ await check('Widget generation forwards owned cancellation fourth and uses retur
   const c=page(),calls=heldReplies(),engine=vera('DeepSeekEngine').deepseek,GenerateResult=vera('LlamaEngine').GenerateResult,done=gate(),generated=[],noGlobalStop=forbidGlobalStop();
   const metadata=[{inputTokens:101,outputTokens:17,prefillMs:23,thinkMs:29,cacheHitTokens:31,finishReason:'length'},{inputTokens:203,outputTokens:37,prefillMs:41,thinkMs:43,cacheHitTokens:47,finishReason:'stop'}];let aborted=0;
   for(const name of ['lastInputTokens','lastPrefillMs','lastThinkMs','lastCacheHitTokens','lastFinishReason'])patch(engine,name,()=>{assert.fail('Widget must use returned GenerateResult metadata, not '+name)});
-  patch(engine,'generate',async(request,onToken,onProgress,token)=>{generated.push({request,onToken,onProgress,token});assert.equal(token,c.activeRuns[0]);assert(token,'Generation must receive the ChatRunContext as argument four');const index=generated.length-1;if(index<2)return Object.assign(new GenerateResult(),metadata[index],{text:index===0?'function broken(':source});token.onCancel(()=>aborted++);return done.promise});
+  patch(engine,'runCodeWorkflow',async(request,onToken,onProgress,token)=>{generated.push({request,onToken,onProgress,token});assert.equal(token,c.activeRuns[0]);assert(token,'Generation must receive the ChatRunContext as argument four');const index=generated.length-1;if(index<2)return Object.assign(new GenerateResult(),metadata[index],{text:index===0?'function broken(':source});token.onCancel(()=>aborted++);return done.promise});
   c.draft='Build a repaired widget';let sending=c.send();await tick();calls[0].resolve(marker());await sending;await c.buildQueue;const msg=c.messages.at(-1);
   assert.equal(generated.length,2);assert.equal(generated[0].token,generated[1].token);assert.equal(generated[1].request.previousSource,'function broken(');assert.equal(generated[1].request.repairByEdit,false);assert.match(generated[1].request.userPrompt,/cut off at the output token limit/);assert.equal(msg.appState,'ready');assert.equal(msg.source,source);assert.equal(msg.attempts.length,2);
   for(let i=0;i<2;i++){const stat=msg.attempts[i],meta=metadata[i];assert.deepEqual([stat.inputTokens,stat.outputTokens,stat.ttftMs,stat.thinkMs,stat.cachedTokens],[meta.inputTokens,meta.outputTokens,meta.prefillMs,meta.thinkMs,meta.cacheHitTokens])}
@@ -209,9 +209,9 @@ await check('Chat offers shared discovery schemas without Exa and reassembles st
   responses.push({toolDeltas:[{content:'Checking. ',tool_calls:[call('find_intent_function','intent','',0),call('find_sdk_function','sdk','',1)].map(c=>({...c,function:{...c.function,arguments:'{"need":"calendar'}}))},{tool_calls:[0,1].map(index=>({index,function:{arguments:' manager 187.40 USD"}'}}))}]},'Ready.');
   const answer=await reply('Calendar manager',s=>status.push(s),s=>verified.push(s));
   assert.equal(answer.result,'Checking. \n\nReady.');assert.equal(answer.streamed.at(-1),answer.result);
-  assert.equal(requests.length,2);assert.deepEqual(requests[0].tools,vera('DeepSeekEngine').toolSchemas(false));
+  assert.equal(requests.length,2);assert.deepEqual(requests[0].tools,vera('codewriter/tools/AppToolDeclarations').toolSchemas(false));
   assert.deepEqual(toolNames(requests[0]),['find_intent_function','find_sdk_function']);
-  assert.deepEqual(vera('DeepSeekEngine').toolSchemas(true).map(t=>t.function.name).sort(),['find_intent_function','find_sdk_function','find_ui_component']);
+  assert.deepEqual(vera('codewriter/tools/AppToolDeclarations').toolSchemas(true).map(t=>t.function.name).sort(),['find_intent_function','find_sdk_function','find_ui_component']);
   for(const tool of requests[0].tools){assert.equal(tool.type,'function');assert.deepEqual(tool.function.parameters.required,['need']);assert.equal(tool.function.parameters.properties.need.type,'string')}
   assert.equal(webRequests.length,0);assert.deepEqual(verified,[]);assert.equal(answer.metrics.searches,0);
   assert.equal(answer.metrics.inputTokens,2);assert.equal(answer.metrics.outputTokens,2);
@@ -269,7 +269,7 @@ await check('Each discovery tool searches its own kind only',async()=>{
   assert.deepEqual(asked,[['intent',16]]);assert.deepEqual(Object.keys(intents),['results']);assert.equal(intents.results.length,1);
   asked.length=0;const sdk=JSON.parse(await deep.discoveryToolResult('find_sdk_function','add an event to the phone calendar'));
   assert.deepEqual(asked,[['sdk',16]]);assert.deepEqual(sdk,{results:[]});
-  assert.match(deep.toolSchemas(false).find(t=>t.function.name==='find_intent_function').function.description,/Returns intents only/);
+  assert.match(vera('codewriter/tools/AppToolDeclarations').toolSchemas(false).find(t=>t.function.name==='find_intent_function').function.description,/Returns intents only/);
 });
 await check('Malformed discovery arguments and unknown tools receive correlated replies',async()=>{
   const seen=discoveryFixture('empty');

@@ -7,10 +7,11 @@
  */
 
 import { AgentHost } from './AgentHost'
-import { languageWith, sourceIn } from './AgentSurface'
+import { sourceIn } from './AgentSurface'
 import { compileVeraSource, CompileError, spliceWidget, parseErrorOf } from '../VeraCompiler'
 import { smokeRun } from '../VeraSmoke'
-import { CARD_KINDS, widgetRefinementPrompt, validateWidgetRefinement, widgetRepairNote } from '../VeraWidgetRefine'
+import { CodeResponse, WidgetInitialRequest, WidgetRepairRequest } from '../codewriter/routing/CodeRequestRouter'
+import { validateWidgetRefinement } from '../VeraWidgetRefine'
 
 /** Room for a widget, its refresh and a helper or two: a fraction of a whole program's. */
 export const WIDGET_TOKENS: number = 3000
@@ -73,20 +74,38 @@ async function checkProgram(host: AgentHost, base: string, source: string, saved
 export async function writeWidget(source: string, ask: string, prompt: string, saved: string, host: AgentHost): Promise<WidgetWrite> {
   let out = new WidgetWrite()
   let started = Date.now()
-  if (host.askCode === null || host.language.length === 0) {
+  if (host.handleCodeRequest === null || host.language.length === 0) {
     out.failed = 'no model to write the widget with'
     return out
   }
-  let system = languageWith(host.language, CARD_KINDS, widgetRefinementPrompt(false))
-  let asked = 'The program:\n' + source + '\n\nIt was made for: ' + prompt + '\n\n' + WIDGET_ASK + ask
-  let feedback = ''
+  let handleCodeRequest = host.handleCodeRequest!
+  let previous = ''
+  let lastProblem = ''
   for (let attempt = 0; attempt < WIDGET_ATTEMPTS && out.source.length === 0; attempt++) {
     if (host.cancelled()) { out.failed = 'cancelled'; break }
     let think = attempt === WIDGET_ATTEMPTS - 1
     out.attempts = attempt + 1
     host.status(attempt === 0 ? 'Making the widget...' : 'Adjusting the widget...')
-    let reply = await host.askCode!(system, asked + feedback, think ? WIDGET_THINKING_TOKENS : WIDGET_TOKENS, think)
-    let cut = host.lastCodeFinish === 'length'
+    let allowance = think ? WIDGET_THINKING_TOKENS : WIDGET_TOKENS
+    let request = previous.length > 0 || lastProblem.length > 0 ?
+      new WidgetRepairRequest(allowance, think) : new WidgetInitialRequest(allowance, think)
+    request.language = host.language
+    request.source = source
+    request.prompt = prompt
+    request.change = ask
+    if (request instanceof WidgetRepairRequest) {
+      request.previous = previous
+      request.problem = lastProblem
+    }
+    request.attempt = attempt
+    let generated: CodeResponse
+    if (request instanceof WidgetRepairRequest) {
+      generated = await handleCodeRequest(request)
+    } else {
+      generated = await handleCodeRequest(request)
+    }
+    let reply = generated.text
+    let cut = generated.finishReason === 'length'
     if (reply === null || reply.trim().length === 0) {
       console.info('VERA-WIDGET attempt ' + (attempt + 1).toString() + ' failed: no answer')
       out.failed = 'no answer for the widget'
@@ -108,8 +127,8 @@ export async function writeWidget(source: string, ask: string, prompt: string, s
       (problem.length > 0 ? ' failed: ' + problem.split('\n')[0].substring(0, 300) : ' served'))
     if (problem.length > 0) {
       out.failed = problem.split('\n')[0]
-      feedback = '\n\nYour previous answer:\n' + out.written + '\n\nIt does not work: ' + widgetRepairNote(problem) +
-        '\nWrite the widget again.'
+      previous = out.written
+      lastProblem = problem
       continue
     }
     out.source = program

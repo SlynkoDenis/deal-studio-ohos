@@ -1,0 +1,8 @@
+{
+  "id": "cloud-production",
+  "transport": "cloud",
+  "model": "deepseek-flash",
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "pipelines": "default",
+  "timeoutMs": 120000
+}

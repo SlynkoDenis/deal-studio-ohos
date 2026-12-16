@@ -1,0 +1,44 @@
+{
+  "schema": "codewriter-benchmarks-planning-checkpoint",
+  "id": "sc-01-terse",
+  "controls": "true,true,true,true,true,true,true,true",
+  "input": {
+    "entry": "buildScreen",
+    "prompt": "Keep a searchable directory of my club members.",
+    "source": "",
+    "change": "",
+    "saved": "",
+    "widget": false,
+    "composition": null,
+    "generation": null,
+    "program": null,
+    "thinking": false
+  },
+  "responses": [
+    {
+      "role": "plan",
+      "key": "14862:3e3f50fa:-1c77828c",
+      "value": "{\"title\": \"Club Directory\", \"eyebrow\": \"MEMBER DIRECTORY\", \"subtitle\": \"Keep your club's members in one searchable list\", \"inputs\": [], \"constants\": [], \"needs\": [{\"type\": \"entries\", \"id\": \"members\", \"label\": \"Members\", \"fields\": [{\"id\": \"name\", \"label\": \"Name\", \"kind\": \"text\", \"value\": \"\"}, {\"id\": \"phone\", \"label\": \"Phone\", \"kind\": \"text\", \"value\": \"\"}, {\"id\": \"email\", \"label\": \"Email\", \"kind\": \"text\", \"value\": \"\"}, {\"id\": \"notes\", \"label\": \"Notes\", \"kind\": \"text\", \"value\": \"\"}]}, {\"type\": \"content\", \"id\": \"searchDirectory\", \"what\": \"A search box above the member list that filters the members as the person types, matching against name, phone, email and notes, and shows how many members match the current search.\", \"from\": \"searchable directory\"}], \"questions\": []}"
+    },
+    {
+      "role": "selector",
+      "key": "8151:-6b8ea7e8:4a73a76",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"list.part\":{\"type\":\"choice\",\"choice\":\"part\",\"confidence\":1,\"probabilities\":{\"part\":1,\"record_log\":0,\"reminders\":0,\"quick_log\":0,\"dose_schedule\":0,\"due_items\":0,\"points_ledger\":0,\"reading_status\":0}},\"ready.0\":{\"type\":\"choice\",\"choice\":\"search_list\",\"confidence\":0.92,\"probabilities\":{\"checklist\":0,\"key_facts\":0,\"trend_chart\":0,\"spotlight\":0,\"search_list\":0.93,\"data_table\":0,\"timeline\":0,\"bar_chart\":0,\"itinerary\":0,\"idea_deck\":0,\"none\":0.07}},\"whose.0\":{\"type\":\"choice\",\"choice\":\"own\",\"confidence\":0.92,\"probabilities\":{\"own\":0.96,\"written\":0.04}},\"real_data\":{\"type\":\"choice\",\"choice\":\"false\",\"confidence\":0.34,\"probabilities\":{\"true\":0.33,\"false\":0.67}}},\"usage\":{\"input_tokens\":2277,\"output_tokens\":248}}"
+    },
+    {
+      "role": "selector",
+      "key": "1908:-7fe13ce:-368f203a",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"clean\",\"confidence\":0.91,\"probabilities\":{\"clean\":0.93,\"soft\":0.03,\"expressive\":0,\"technical\":0.04,\"playful\":0}},\"asked.field.name\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.46,\"probabilities\":{\"asked\":0.73,\"added\":0.27}},\"asked.field.phone\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.02,\"probabilities\":{\"asked\":0.49,\"added\":0.51}},\"asked.field.email\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.18,\"probabilities\":{\"asked\":0.59,\"added\":0.41}},\"asked.field.notes\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.54,\"probabilities\":{\"asked\":0.23,\"added\":0.77}}},\"usage\":{\"input_tokens\":798,\"output_tokens\":185}}"
+    },
+    {
+      "role": "selector",
+      "key": "6038:35e570b7:53ba9365",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"does.0\":{\"type\":\"choice\",\"choice\":\"no\",\"confidence\":1,\"probabilities\":{\"yes\":0,\"no\":1}}},\"usage\":{\"input_tokens\":1946,\"output_tokens\":33}}"
+    },
+    {
+      "role": "lookup",
+      "key": "309:1c150a89:642d01d1",
+      "value": ""
+    }
+  ]
+}

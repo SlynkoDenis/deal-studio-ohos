@@ -72,12 +72,41 @@ export class SectionEdit {
  * The screen of `c` with its written section changed as `change` asks; `prompt` is what the screen was made for (with the
  * refinements so far). Null when the screen has no written section.
  */
+export class PreparedSectionEdit {
+  schema: string = 'vera-prepared-section-edit-v1'
+  composition: Composition = new Composition()
+  change: string = ''
+  prompt: string = ''
+  phone: string = ''
+}
+export async function prepareSectionEdit(c: Composition, change: string, prompt: string, host: AgentHost): Promise<PreparedSectionEdit> {
+  checkAgent(host)
+  let out = new PreparedSectionEdit()
+  out.composition = c
+  out.change = change
+  out.prompt = prompt
+  if (writtenSectionAt(c) >= 0 && host.handleCodeRequest !== null && host.language.length > 0) {
+    out.phone = await host.lookup(change)
+    checkAgent(host)
+  }
+  return out
+}
 export async function editSection(c: Composition, change: string, prompt: string, host: AgentHost): Promise<SectionEdit | null> {
+  return resumeSectionEdit(await prepareSectionEdit(c, change, prompt, host), host)
+}
+export async function resumeSectionEdit(prepared: PreparedSectionEdit, host: AgentHost): Promise<SectionEdit | null> {
+  let c = new Composition()
+  c.layout = prepared.composition.layout
+  c.prompt = prepared.composition.prompt
+  c.globals = prepared.composition.globals
+  c.blocks = prepared.composition.blocks
+  let change = prepared.change
+  let prompt = prepared.prompt
   checkAgent(host)
   let at = writtenSectionAt(c)
   if (at < 0) { return null }
   let out = new SectionEdit()
-  if (host.askCode === null || host.language.length === 0) {
+  if (host.handleCodeRequest === null || host.language.length === 0) {
     out.written.failed = 'no model to change the section with'
     return out
   }
@@ -95,10 +124,10 @@ export async function editSection(c: Composition, change: string, prompt: string
   asked.verify = host.askJev
   // The phone functions the change may need: looked up for the change as for a need.
   checkAgent(host)
-  let found = await host.lookup(change)
+  let found = prepared.phone
   checkAgent(host)
   asked.phone = found.length > 0 ? 'For "' + change + '":\n' + found : ''
-  out.written = await writeSection(asked, host.language, host.askCode!, agentCancellation(host), (): string => host.lastCodeFinish)
+  out.written = await writeSection(asked, host.language, host.handleCodeRequest!, agentCancellation(host))
   checkAgent(host)
   let section = out.written.section
   if (section === null || out.written.missed.length > 0) {

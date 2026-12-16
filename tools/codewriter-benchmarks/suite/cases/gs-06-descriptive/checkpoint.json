@@ -1,0 +1,44 @@
+{
+  "schema": "codewriter-benchmarks-planning-checkpoint",
+  "id": "gs-06-descriptive",
+  "controls": "true,true,true,true,true,true,true,true",
+  "input": {
+    "entry": "buildScreen",
+    "prompt": "Let me choose how many sides each of two fair dice has. Show every possible sum with its number of outcomes and probability, without simulation.",
+    "source": "",
+    "change": "",
+    "saved": "",
+    "widget": false,
+    "composition": null,
+    "generation": null,
+    "program": null,
+    "thinking": false
+  },
+  "responses": [
+    {
+      "role": "plan",
+      "key": "6421:6bf21474:-798f0da",
+      "value": "{\"surface\":\"none\",\"engine\":\"flat\",\"travel\":\"none\",\"title\":\"\",\"design\":\"\",\"scene\":\"\"}"
+    },
+    {
+      "role": "plan",
+      "key": "14959:-2150a65f:-4b3925b",
+      "value": "{\"title\": \"Dice Sum Odds\", \"eyebrow\": \"DICE ODDS\", \"subtitle\": \"Every sum, its outcomes and its chance\", \"inputs\": [{\"id\": \"sidesA\", \"label\": \"Sides on die A\", \"kind\": \"count\", \"measure\": \"count\", \"min\": 2, \"max\": 20, \"value\": 6, \"unit\": \"sides\"}, {\"id\": \"sidesB\", \"label\": \"Sides on die B\", \"kind\": \"count\", \"measure\": \"count\", \"min\": 2, \"max\": 20, \"value\": 6, \"unit\": \"sides\"}], \"constants\": [], \"needs\": [{\"type\": \"figure\", \"id\": \"totalOutcomes\", \"label\": \"Total outcomes\", \"means\": \"All equally likely pairs of faces, one from each die\", \"format\": \"count\", \"unit\": \"outcomes\", \"shown\": false, \"formula\": \"sidesA * sidesB\", \"example\": {\"given\": {\"sidesA\": 6, \"sidesB\": 6}, \"result\": 36}}, {\"type\": \"content\", \"what\": \"A table of every possible sum from 2 up to the largest sum, one row per sum, each row showing the sum, how many face pairs give it, and that count as a percentage of all outcomes. The rows are worked out from the two side counts, not simulated, and the table updates as either die's side count changes.\", \"from\": \"Show every possible sum with its number of outcomes and probability, without simulation.\"}], \"questions\": []}"
+    },
+    {
+      "role": "selector",
+      "key": "4410:-71596147:18faa1c1",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"ready.0\":{\"type\":\"choice\",\"choice\":\"data_table\",\"confidence\":0.98,\"probabilities\":{\"checklist\":0,\"key_facts\":0,\"trend_chart\":0,\"spotlight\":0,\"search_list\":0,\"data_table\":0.98,\"timeline\":0,\"bar_chart\":0,\"itinerary\":0,\"idea_deck\":0,\"none\":0.02}},\"whose.0\":{\"type\":\"choice\",\"choice\":\"written\",\"confidence\":1,\"probabilities\":{\"own\":0,\"written\":1}},\"real_data\":{\"type\":\"choice\",\"choice\":\"false\",\"confidence\":1,\"probabilities\":{\"true\":0,\"false\":1}}},\"usage\":{\"input_tokens\":1381,\"output_tokens\":169}}"
+    },
+    {
+      "role": "selector",
+      "key": "6659:5354d3a1:540feae7",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"technical\",\"confidence\":0.94,\"probabilities\":{\"clean\":0.03,\"soft\":0,\"expressive\":0,\"technical\":0.95,\"playful\":0.02}},\"widget.sidesA\":{\"type\":\"choice\",\"choice\":\"stepper\",\"confidence\":0.58,\"probabilities\":{\"typed_number\":0.27,\"stepper\":0.72,\"slider\":0.01}},\"asked.sidesA\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.92,\"probabilities\":{\"asked\":0.96,\"added\":0.04}},\"widget.sidesB\":{\"type\":\"choice\",\"choice\":\"stepper\",\"confidence\":0.64,\"probabilities\":{\"typed_number\":0.23,\"stepper\":0.76,\"slider\":0.01}},\"asked.sidesB\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.94,\"probabilities\":{\"asked\":0.97,\"added\":0.03}},\"asked.value.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.18,\"probabilities\":{\"asked\":0.41,\"added\":0.59}},\"written.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"right\",\"confidence\":0.96,\"probabilities\":{\"right\":0.98,\"wrong\":0.02}},\"expr.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"multiply:sidesA:sidesB\",\"confidence\":1,\"probabilities\":{\"copy:sidesA:\":0,\"copy:sidesB:\":0,\"add:sidesA:sidesB\":0,\"subtract:sidesA:sidesB\":0,\"subtract:sidesB:sidesA\":0,\"multiply:sidesA:sidesA\":0,\"multiply:sidesA:sidesB\":1,\"multiply:sidesB:sidesB\":0,\"divide:sidesA:sidesB\":0,\"divide:sidesB:sidesA\":0,\"divide_up:sidesA:sidesB\":0,\"divide_up:sidesB:sidesA\":0,\"round_up:sidesA:\":0,\"round_up:sidesB:\":0,\"unavailable\":0}},\"steps.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"one\",\"confidence\":0.94,\"probabilities\":{\"one\":0.97,\"more\":0.03}},\"show.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"hero\",\"confidence\":0.44,\"probabilities\":{\"stat\":0.36,\"hero\":0.63,\"progress\":0.01}},\"within.input.sidesA\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":0.54,\"probabilities\":{\"ready.0\":0.23,\"none\":0.77}},\"within.input.sidesB\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":0.14,\"probabilities\":{\"ready.0\":0.43,\"none\":0.57}},\"within.value.totalOutcomes\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":0.52,\"probabilities\":{\"ready.0\":0.24,\"none\":0.76}}},\"usage\":{\"input_tokens\":2252,\"output_tokens\":658}}"
+    },
+    {
+      "role": "content",
+      "key": "2109:-47071a46:-2009219c",
+      "value": "{\"title\": \"Dice Sum Odds\", \"eyebrow\": \"\", \"supporting\": \"\", \"section1_h1\": \"Sum\", \"section1_h2\": \"Outcomes\", \"section1_h3\": \"Probability\", \"section1_rows\": [[\"2\", \"1\", \"2.8%\"], [\"3\", \"2\", \"5.6%\"], [\"4\", \"3\", \"8.3%\"], [\"5\", \"4\", \"11.1%\"], [\"6\", \"5\", \"13.9%\"], [\"7\", \"6\", \"16.7%\"], [\"8\", \"5\", \"13.9%\"], [\"9\", \"4\", \"11.1%\"]]}"
+    }
+  ]
+}

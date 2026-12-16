@@ -212,7 +212,8 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     editProgram:async()=>{throw Error('No program edit set')},askJev:async()=>''};
   function notBuilt(){return Object.assign(new route.RouteOutcome(),{kind:route.OUTCOME_NOT_BUILT,reason:'test'});}
   async function settle(c){for(let i=0;i<5;i++)await new Promise(r=>setTimeout(r,0));if(c.pending)await c.pending;}
-  function page(localEngine={stop(){},generate(request){return {text:example,inputTokens:1,outputTokens:1,request}}}){
+  const {ProgramInitialRequest} = load(path.join(base,'codewriter/routing/CodeRequestRouter.ets'));
+  function page(localEngine={stop(){},completePrefix(){return {text:example,inputTokens:1,outputTokens:1}}}){
     const src=read('entry/src/main/ets/pages/GeneratePage.ets');
     const icons=read('entry/src/main/ets/components/IconPicker.ets');
     const preview=ts.createSourceFile('VeraPreview.ts',read('entry/src/main/ets/components/VeraPreview.ets'),ts.ScriptTarget.Latest,true);
@@ -245,6 +246,11 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       ...(({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds})=>({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds}))(load(path.join(base,'VeraAppRefine.ets'))),
       LOCAL_MODEL:{rewrites:false},rewriteProgram:async()=>{throw Error('No local rewrite expected')},
 
+      ProgramInitialRequest,
+      ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
+      ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
+      ...load(path.join(base,'codewriter/routing/implementations/ReplacementProgramRouter.ets')),
+      ...load(path.join(base,'codewriter/inference/implementations/LlamaPrefixInferenceServer.ets')),
       engine:localEngine};
     const mod={exports:{}};new Function('module',...Object.keys(globals),compiled.outputText)(mod,...Object.values(globals));
     const c=new mod.exports();
@@ -388,7 +394,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     try{
       for(const action of ['stopGeneration','aboutToDisappear']){
         for(const mode of ['local','deepseek','server']){
-          const c=page({stop(){localStops++;},generate(){c[action]();return new llama.GenerateResult();}});
+          const c=page({stop(){localStops++;},completePrefix(){c[action]();return new llama.GenerateResult();}});
           c.mode=mode;c.runId=7;c.metricPendingRuns.add(7);
           const owner=c.activeOperation;owner.onCancel(()=>{ownerCancels++;});
           let local;
@@ -397,7 +403,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
           c.keyboardListener=()=>{};
           c.keyboardWindow={off(event,listener){assert.equal(event,'keyboardHeightChange');assert.equal(listener,c.keyboardListener);detached++;}};
           const before=[localStops,cloudStops,serverAborts,ownerCancels];
-          if(mode==='local')local=c.callModel(new llama.GenerateRequest(),()=>{});else c[action]();
+          if(mode==='local')local=c.callModel(new ProgramInitialRequest(2048),()=>{});else c[action]();
           const expected=[before[0]+(mode==='local'?1:0),before[1],before[2]+(mode==='server'?1:0),before[3]+1];
           assert.deepEqual([localStops,cloudStops,serverAborts,ownerCancels],expected);
           assert.equal(owner.isCancelled(),true);assert.equal(c.cancelRequested,true);assert.equal(c.generating,false);
@@ -405,7 +411,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
           assert.equal(answer,null);assert.equal(c.activeServerAbort,null);
           c.aboutToDisappear();c.aboutToDisappear();assert.equal(detached,1);assert.equal(c.keyboardWindow,null);
           assert.deepEqual([localStops,cloudStops,serverAborts,ownerCancels],expected);
-          if(local)await local;
+          if(local)await assert.rejects(local,/cancelled/);
         }
       }
       for(const mode of ['local','deepseek','server']){
@@ -793,13 +799,37 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     return {requests:5,finalToolChoice:'none'};
   });
   await runAsync('Local generation keeps its original token budget',async()=>{
-    reset();const c=page();c.mode='local';const request=new llama.GenerateRequest();request.maxTokens=2048;
-    const result=await c.callModel(request,()=>{});assert.equal(result.request.maxTokens,2048);assert.equal(requests.length,0);
+    reset();let allowance;
+    const c=page({stop(){},completePrefix(prefix,grammar,maxTokens){allowance=maxTokens;return {text:example};}});
+    c.mode='local';const request=new ProgramInitialRequest(2048);
+    const result=await c.callModel(request,()=>{});assert.equal(allowance,2048);assert.equal(result.text,example);assert.equal(requests.length,0);
     return {maxTokens:2048,httpRequests:0};
+  });
+  await runAsync('Local Generate constructs operation requests and keeps one router through repair',async()=>{
+    reset();const sent=[],c=page({stop(){},completePrefix(prefix){sent.push(prefix);return {text:sent.length===1?'function broken(':example,inputTokens:1,outputTokens:1};}});
+    c.mode='local';await c.runAttempt('A counter.','');
+    assert.equal(c.compiled,true);assert.equal(sent.length,2);
+    assert(sent[1].includes('function broken('));assert(sent[1].includes('Return the complete replacement program'));
+    assert(!sent[1].includes('<<<<<<< SEARCH'));assert.equal(c.programWriterOwner,c.activeOperation);
+    const writer=c.programWriter;
+    await c.callModel(new ProgramInitialRequest(2048),()=>{});assert.equal(c.programWriter,writer);
+    c.beginOperation();await c.callModel(new ProgramInitialRequest(2048),()=>{});assert.notEqual(c.programWriter,writer);
+    return {repairUsesFailedCandidate:true,replacementRepair:true,oneRouterPerOperation:true};
+  });
+  await runAsync('Local Generate uses injected operation writer and applies declared edits outside the pipeline',async()=>{
+    reset();const c=page({stop(){},completePrefix(){throw Error('Unexpected native fallback');}});
+    const {ProgramEditRequest,ProgramEditResponse}=load(path.join(base,'codewriter/routing/CodeRequestRouter.ets'));
+    c.mode='local';const seen=[];
+    c.handleCodeRequest=async request=>{seen.push(request);return Object.assign(new ProgramEditResponse(),{text:'<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE',format:'edits'});};
+    const edit=new ProgramEditRequest(2048);edit.source='old';edit.change='new';
+    assert.equal((await c.callModel(edit,()=>{})).text,'new');assert.strictEqual(seen[0],edit);
+    c.handleCodeRequest=async()=>{throw Error('replacement writer must not be selected during repair');};
+    assert.equal((await c.callModel(edit,()=>{})).text,'new');assert.equal(seen.length,2);
+    return {selectedWriterRetained:true,editsAppliedByWorkflow:true,nativeCalls:0};
   });
   await runAsync('Cloud and local refinement transport preserve source and request',async()=>{
     const request=new llama.GenerateRequest();request.systemPrompt=skill;request.previousSource=example;request.userPrompt='Change the amount to 30.';
-    responses.push(example);const result=await deep.deepseek.generate(request,()=>{});
+    responses.push(example);const result=await deep.deepseek.runCodeWorkflow(request,()=>{});
     const sent=requests.at(-1).messages;
     assert.equal(sent[0].role,'system');assert.equal(sent[1].content,example);assert(sent[2].content.includes(request.userPrompt));
     assert.equal(result.text,example);

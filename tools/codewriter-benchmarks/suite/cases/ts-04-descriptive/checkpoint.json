@@ -1,0 +1,54 @@
+{
+  "schema": "codewriter-benchmarks-planning-checkpoint",
+  "id": "ts-04-descriptive",
+  "controls": "true,true,true,true,true,true,true,true",
+  "input": {
+    "entry": "buildScreen",
+    "prompt": "Enter each shift's start and end date and time, unpaid break minutes, and hourly rate. Show paid hours and earnings, including overnight shifts, without tax calculations.",
+    "source": "",
+    "change": "",
+    "saved": "",
+    "widget": false,
+    "composition": null,
+    "generation": null,
+    "program": null,
+    "thinking": false
+  },
+  "responses": [
+    {
+      "role": "plan",
+      "key": "6447:1fd33a83:-35e1689d",
+      "value": "{\"surface\":\"none\",\"engine\":\"flat\",\"travel\":\"none\",\"title\":\"\",\"design\":\"\",\"scene\":\"\"}"
+    },
+    {
+      "role": "plan",
+      "key": "14985:-d289864:-62d5b240",
+      "value": "{\"title\": \"Shift Pay Tracker\", \"eyebrow\": \"SHIFT PAY\", \"subtitle\": \"Log shifts and see paid hours and earnings\", \"inputs\": [], \"constants\": [], \"needs\": [{\"type\": \"entries\", \"id\": \"shifts\", \"label\": \"Shifts\", \"fields\": [{\"id\": \"startDate\", \"label\": \"Start date\", \"kind\": \"date\", \"value\": 0}, {\"id\": \"startTime\", \"label\": \"Start time\", \"kind\": \"time\", \"value\": 540}, {\"id\": \"endDate\", \"label\": \"End date\", \"kind\": \"date\", \"value\": 0}, {\"id\": \"endTime\", \"label\": \"End time\", \"kind\": \"time\", \"value\": 1020}, {\"id\": \"breakMinutes\", \"label\": \"Unpaid break (minutes)\", \"kind\": \"number\", \"measure\": \"minutes\", \"unit\": \"minutes\", \"value\": 0}, {\"id\": \"hourlyRate\", \"label\": \"Hourly rate\", \"kind\": \"number\", \"measure\": \"money\", \"unit\": \"\", \"value\": 0, \"decimals\": 2}]}, {\"type\": \"figure\", \"id\": \"grossMinutes\", \"label\": \"Gross minutes\", \"means\": \"Minutes from the shift's start to its end, counting overnight shifts across midnight\", \"format\": \"minutes\", \"unit\": \"minutes\", \"shown\": false, \"formula\": \"((endDate - startDate) * 1440 + endTime - startTime)\", \"example\": {\"given\": {\"startDate\": 0, \"startTime\": 1320, \"endDate\": 1, \"endTime\": 360}, \"result\": 480}}, {\"type\": \"figure\", \"id\": \"paidMinutes\", \"label\": \"Paid minutes\", \"means\": \"Gross shift minutes minus the unpaid break\", \"format\": \"minutes\", \"unit\": \"minutes\", \"shown\": false, \"formula\": \"max(0, grossMinutes - breakMinutes)\", \"example\": {\"given\": {\"grossMinutes\": 480, \"breakMinutes\": 30}, \"result\": 450}}, {\"type\": \"figure\", \"id\": \"paidHours\", \"label\": \"Paid hours\", \"means\": \"Paid minutes converted to hours\", \"format\": \"plain\", \"unit\": \"hours\", \"decimals\": 2, \"formula\": \"paidMinutes / 60\", \"example\": {\"given\": {\"paidMinutes\": 450}, \"result\": 7.5}}, {\"type\": \"figure\", \"id\": \"earnings\", \"label\": \"Earnings\", \"means\": \"Paid hours multiplied by the hourly rate, before tax\", \"format\": \"money\", \"unit\": \"\", \"formula\": \"paidHours * hourlyRate\", \"example\": {\"given\": {\"paidHours\": 7.5, \"hourlyRate\": 20}, \"result\": 150}}], \"questions\": []}"
+    },
+    {
+      "role": "selector",
+      "key": "5077:7be6ced6:-1f2caa96",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"list.part\":{\"type\":\"choice\",\"choice\":\"part\",\"confidence\":0.95,\"probabilities\":{\"part\":0.96,\"record_log\":0.04,\"reminders\":0,\"quick_log\":0,\"dose_schedule\":0,\"due_items\":0,\"points_ledger\":0,\"reading_status\":0}}},\"usage\":{\"input_tokens\":1464,\"output_tokens\":82}}"
+    },
+    {
+      "role": "selector",
+      "key": "6529:-29a4aa46:-30cef9c4",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"technical\",\"confidence\":0.94,\"probabilities\":{\"clean\":0.05,\"soft\":0,\"expressive\":0,\"technical\":0.95,\"playful\":0}},\"asked.value.grossMinutes\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.54,\"probabilities\":{\"asked\":0.23,\"added\":0.77}},\"asked.value.paidMinutes\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.02,\"probabilities\":{\"asked\":0.49,\"added\":0.51}},\"expr.paidMinutes\":{\"type\":\"choice\",\"choice\":\"unavailable\",\"confidence\":0.99,\"probabilities\":{\"copy:grossMinutes:\":0.01,\"multiply:grossMinutes:entryCount\":0,\"divide:grossMinutes:entryCount\":0,\"divide_up:grossMinutes:entryCount\":0,\"round_up:grossMinutes:\":0,\"unavailable\":0.99}},\"steps.paidMinutes\":{\"type\":\"choice\",\"choice\":\"one\",\"confidence\":0.52,\"probabilities\":{\"one\":0.76,\"more\":0.24}},\"show.paidMinutes\":{\"type\":\"choice\",\"choice\":\"stat\",\"confidence\":0.97,\"probabilities\":{\"stat\":0.98,\"hero\":0.02,\"progress\":0}},\"asked.value.paidHours\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"written.paidHours\":{\"type\":\"choice\",\"choice\":\"right\",\"confidence\":1,\"probabilities\":{\"right\":1,\"wrong\":0}},\"expr.paidHours\":{\"type\":\"choice\",\"choice\":\"unavailable\",\"confidence\":0.99,\"probabilities\":{\"copy:entryCount:\":0,\"multiply:entryCount:entryCount\":0,\"divide:grossMinutes:paidMinutes\":0,\"divide:paidMinutes:grossMinutes\":0.01,\"unavailable\":0.99}},\"steps.paidHours\":{\"type\":\"choice\",\"choice\":\"one\",\"confidence\":0.86,\"probabilities\":{\"one\":0.93,\"more\":0.07}},\"show.paidHours\":{\"type\":\"choice\",\"choice\":\"stat\",\"confidence\":0.97,\"probabilities\":{\"stat\":0.98,\"hero\":0.02,\"progress\":0}},\"asked.value.earnings\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"asked.field.startDate\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"asked.field.startTime\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"asked.field.endDate\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"asked.field.endTime\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}}},\"usage\":{\"input_tokens\":2158,\"output_tokens\":704}}"
+    },
+    {
+      "role": "lookup",
+      "key": "275:-5a08b2f1:3959f3ab",
+      "value": ""
+    },
+    {
+      "role": "lookup",
+      "key": "228:7e6741e0:7ac437f4",
+      "value": ""
+    },
+    {
+      "role": "lookup",
+      "key": "148:338e0846:37e9afc8",
+      "value": ""
+    }
+  ]
+}

@@ -16,6 +16,7 @@ import { http } from '@kit.NetworkKit'
 import { isModelUnreachable } from './ModelUnreachable'
 import { util } from '@kit.ArkTS'
 import { GenerateRequest } from './LlamaEngine'
+import { CodeRequestHandler } from './codewriter/routing/CodeRequestRouter'
 import { compileVeraSource, CompileError } from './VeraCompiler'
 import { applyRepair, repairPrompt, RepairOutcome } from './VeraRepair'
 import { smokeRun } from './VeraSmoke'
@@ -23,7 +24,9 @@ import { smokeRefinement, appRefinementNote } from './VeraAppRefine'
 import { composeEnabled, ComposeResult } from './VeraCompose'
 import { AgentRequest, AgentResult, runAgent } from './agent/VeraAgent'
 import { appAgentHost } from './agent/AgentAppHost'
-import { deepseek, extractVeraSource, DEEPSEEK_GENERATION_MAX_TOKENS, toolSchemas, discoveryToolResult, traceTool, GenerateProgress } from './DeepSeekEngine'
+import { deepseek, DEEPSEEK_GENERATION_MAX_TOKENS, discoveryToolResult, traceTool, GenerateProgress } from './DeepSeekEngine'
+import { extractVeraSource } from './codewriter/pipelines/SourceText'
+import { toolSchemas } from './codewriter/tools/AppToolDeclarations'
 import { WidgetPreviewTracker } from './VeraWidgetPreview'
 import { TurnTiming, logTurn, logStep, trace, traceTurn, traceCompile } from './VeraTiming'
 import { settings } from './SettingsStore'
@@ -811,14 +814,14 @@ export function recordChatAgent(agent: AgentResult, context: WidgetBuildContext,
 
 async function composeInto(context: WidgetBuildContext, result: MiniApp, onStatus: (status: string) => void,
     onPreview: (vbc2: string) => void, language: string,
-    cancellation?: OperationCancellation): Promise<boolean> {
+    cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler): Promise<boolean> {
   throwIfCancelled(cancellation)
   let request = chatAgentRequest(context)
   if (request === null) { return false }
   let agent: AgentResult
   try {
     agent = await runAgent(request, appAgentHost(onStatus, onPreview,
-      (): boolean => isCancelled(cancellation), language, '', cancellation))
+      (): boolean => isCancelled(cancellation), language, '', cancellation, handleCodeRequest))
   } catch (e) {
     throwIfCancelled(cancellation)
     if (!isModelUnreachable(e as Error)) { throw (e as Error) }
@@ -839,7 +842,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
     personRequestOrStatus: string | ((status: string) => void), baseSource: string = '',
     legacyStatus: (status: string) => void = (_status: string): void => {},
     onPreview: (vbc2: string) => void = (_vbc2: string): void => {},
-    cancellation?: OperationCancellation): Promise<MiniApp> {
+    cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler): Promise<MiniApp> {
   throwIfCancelled(cancellation)
   let result = new MiniApp()
   if (systemPrompt.trim().length === 0) { result.error = 'Widget resources are not ready.'; return result }
@@ -853,7 +856,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
   // on search results, or one the composer cannot serve, is generated as before. Skipped when the chat already
   // tried it (the route, agent/VeraBuildRoute.ets) before the blocks.
   if (typeof description !== 'string' && !description.composeTried) {
-    let composed = await composeInto(description, result, onStatus, onPreview, systemPrompt, cancellation)
+    let composed = await composeInto(description, result, onStatus, onPreview, systemPrompt, cancellation, handleCodeRequest)
     throwIfCancelled(cancellation)
     if (composed) { return result }
   }
@@ -867,6 +870,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
     if (!isCancelled(cancellation)) { onStatus(doing + '...') }
     let request = new GenerateRequest()
     request.systemPrompt = systemPrompt + appRefinementNote(previousSource)
+    request.baseLanguage = systemPrompt
     request.uiTool = false
     request.temperature = 0.2
     request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
@@ -890,7 +894,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
     let genStart = Date.now()
     let tracker = new WidgetPreviewTracker()
     try {
-      let gen = await deepseek.generate(request, (token: string): void => {
+      let gen = await deepseek.runCodeWorkflow(request, (token: string): void => {
         if (isCancelled(cancellation) || editing) { return }  // edit blocks are not a program to preview
         let step = tracker.feed(token)
         if (step.vbc2.length > 0) {
@@ -903,7 +907,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
         // A tool round's text is not part of the program the final round writes.
         if (p.phase === 'request' && p.round > 1) { tracker = new WidgetPreviewTracker() }
         onStatus(progressStatus(doing, p))
-      }, cancellation)
+      }, cancellation, handleCodeRequest)
       throwIfCancelled(cancellation)
       reply = gen.text
       text = extractVeraSource(gen.text)

@@ -1,0 +1,11 @@
+{
+  "id": "host-local-model",
+  "transport": "local",
+  "model": "vera-v2-qwen3.5-0.8b-base",
+  "endpoint": "http://127.0.0.1:18966/v1",
+  "contextTokens": 16384,
+  "pipelines": "trained-model",
+  "templateName": "qwen3.5",
+  "adapters": {"refine": 0, "repair": 1},
+  "timeoutMs": 300000
+}

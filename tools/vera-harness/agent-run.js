@@ -39,6 +39,14 @@ const flag = name => { const i = args.indexOf(name); if (i < 0) return false; ar
 const out = option('-o', path.join(require('node:os').tmpdir(), 'agent-run'))
 const promptFile = option('-p', path.join(__dirname, '../vera-bench/prompts.tsv'))
 const inputFile = option('-i', '')
+const writer = option('--coder', process.env.VERA_CODER_PROVIDER || 'cloud')
+const writerBase = option('--coder-base', process.env.VERA_CODER_BASE)
+const writerModel = option('--coder-model', process.env.VERA_CODER_MODEL)
+if (!['cloud', 'local'].includes(writer)) throw Error('--coder must be cloud or local')
+if (args.includes('--coder-mode') || (process.env.VERA_CODER_MODE && process.env.VERA_CODER_MODE !== 'production')) {
+  throw Error('Only the production-equivalent local writer configuration is supported; experimental coder modes are not agent-run options')
+}
+const localWriter = writer === 'local' ? require('./writer-transport').localInferenceServer({base: writerBase, model: writerModel}) : null
 const capturePlan = option('--capture-plan', '')
 const sharedPlanFile = option('--shared-plan', '')
 const jobs = Number(option('-j', '4'))
@@ -128,13 +136,19 @@ const prompts = inputFile ? [['request', JSON.parse(fs.readFileSync(inputFile, '
 
 // The last reply's finish reason and token counts, for the record of each hole call (asks.jsonl).
 async function deepseek(system, user, maxTokens, json, think = false, temperature = 0, meta = null) {
+  return deepseekMessages([{role: 'system', content: system}, {role: 'user', content: user}],
+    maxTokens, json, think, temperature, meta)
+}
+async function deepseekMessages(messages, maxTokens, json, think = false, temperature = 0, meta = null, cancellation) {
   requireTransport()
+  const controller = new AbortController()
+  const unsubscribe = cancellation?.onCancel(() => controller.abort()) || (() => {})
   try {
     const res = await fetch('https://api.deepseek.com/chat/completions', {method: 'POST',
-      signal: selector ? AbortSignal.timeout(120000) : undefined,
+      signal: selector ? AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) : controller.signal,
       headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.ARKESTR_API_KEY},
       body: JSON.stringify(Object.assign({model: 'deepseek-flash', stream: false, temperature, max_tokens: maxTokens,
-        thinking: {type: think ? 'enabled' : 'disabled'}, messages: [{role: 'system', content: system}, {role: 'user', content: user}]},
+        thinking: {type: think ? 'enabled' : 'disabled'}, messages},
         think ? {reasoning_effort: 'low'} : {}, json ? {response_format: {type: 'json_object'}} : {}))})
     if (!res.ok) {
       if (selector) throw providerFailure('DeepSeek HTTP ' + res.status)
@@ -146,6 +160,7 @@ async function deepseek(system, user, maxTokens, json, think = false, temperatur
     if (meta) Object.assign(meta, {model: body.model, finish: body.choices[0].finish_reason, usage: body.usage})
     return content
   } catch (error) { if (!selector) throw error; throw providerFailure(/^DeepSeek HTTP \d+$/.test(error.message) ? error.message : 'DeepSeek transport or response failure') }
+  finally { unsubscribe() }
 }
 
 async function search(query, chars = 400) {
@@ -177,7 +192,11 @@ function liveBlocks() {
   // answers when --lookups gives them.
   // With --host-lookup the app's own discoveryToolResult answers (host-lookup.js calls it): replacing it would loop.
   if (!hostLookup) ds.discoveryToolResult = async (name, query) => cachedLookup(requestLog.getStore(), name, query)
-  ds.deepseek.extractTemplateContent = async (system, user, maxTokens) => ds.extractVeraSource(await deepseek(system, user, maxTokens, false))
+  ds.deepseek.extractTemplateContent = async (system, user, maxTokens, purpose = '', think = false) => {
+    const task = purpose === 'Function bodies for the blocks' ? 'catalogue-hole' : 'content'
+    const answer = await asked(requestLog.getStore(), task, system, user, maxTokens, think)
+    return answer === null ? null : loadVera('codewriter/pipelines/SourceText').extractVeraSource(answer)
+  }
 }
 if (wholeRoute) liveBlocks()
 const route = loadVera('agent/VeraBuildRoute')
@@ -231,9 +250,17 @@ async function localAsk(system, user, budget, meta) {
 async function asked(log, task, system, user, budget, think) {
   const meta = {}
   const t = Date.now()
-  const entry = {kind: 'ask', task, seq: log.seq++, temperature: holeTemperature, budget, think, system, user}
+  const entry = {kind: 'ask', task, seq: log.seq++, temperature: holeTemperature, budget, think, system, user,
+    }
   try {
-    entry.reply = localUrl ? await localAsk(system, user, budget, meta) : await deepseek(system, user, budget, false, think, holeTemperature, meta)
+    if (localUrl) entry.reply = await localAsk(system, user, budget, meta)
+    else if (task !== 'content' && localWriter) {
+      const {inferencePrompt: chatPrefix, InferenceOptions} = loadVera('codewriter/inference/InferenceServer')
+      const answer = await localWriter.complete(chatPrefix(system, user),
+        Object.assign(new InferenceOptions(budget, think), {temperature: holeTemperature}))
+      entry.reply = answer.text
+      Object.assign(meta, {model: answer.model, finish: answer.finishReason, usage: answer.usage, provider: 'local'})
+    } else entry.reply = await deepseek(system, user, budget, false, think, holeTemperature, meta)
     return entry.reply
   } catch (e) {
     entry.error = e.message
@@ -316,7 +343,6 @@ function host(log, dir) {
   if (process.env.EXA_API_KEY) calls.search = search
   // The text of the catalogue's sections (VeraTemplateContent.ets), recorded like the holes: 18% of b05-b07's requests ask it.
   calls.content = (system, user, budget) => asked(log, 'content', system, user, budget, false)
-  calls.hole = (system, user) => asked(log, 'catalogue-hole', system, user, 500, false)
   // As the phone asks them (SectionFillApp.ets, AgentAppHost.ets).
   calls.sdkContext = async prompt => (await cachedLookup(log, 'find_sdk_function', prompt.substring(0, 300))).substring(0, 2500)
   if (lookups !== null || hostLookup) {
@@ -335,7 +361,6 @@ function host(log, dir) {
   }
   h.language = language
   // As AgentAppHost: the model on the phone edits a program's collapsed form when it was trained to.
-  h.collapse = requestsV2
   h.surfaceGuide = surfaceGuide
   h.worldGuide = worldGuide
   if (selector) h.cancelled = () => Boolean(requestLog.getStore().transport.failure)
@@ -346,7 +371,34 @@ function host(log, dir) {
   }
   // AGENT_ANSWER=other picks an answer other than the suggested one, to exercise drawing the plan again; else the default.
   h.ask = async q => process.env.AGENT_ANSWER === 'other' ? (q.fallback === 0 ? 1 : 0) : null
-  h.askCode = async (system, user, budget, think) => { const reply = await asked(log, log.task || 'section', system, user, budget, think); (log.code = log.code || []).push(reply); return reply }
+  const {HttpInferenceServer} = loadVera('codewriter/inference/implementations/HttpInferenceServer')
+  const {InferenceSuffix} = loadVera('codewriter/inference/InferenceServer')
+  const {requirePlainChatCompletion} = loadVera('codewriter/inference/implementations/ChatCompletionsProtocol')
+  const trained = localUrl ? require('./trained-local-inference').trainedLocalInference({
+    endpoint: localUrl, contextTokens: LOCAL_CONTEXT, template: 'qwen3.5',
+    adapters: JSON.parse(process.env.VERA_LOCAL_ADAPTERS || '{}'),
+    post: async (url,body,cancellation) => {
+      const controller=new AbortController(),off=cancellation?.onCancel(()=>controller.abort())||(()=>{})
+      try{const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});const result=await response.json();if(!response.ok)throw Error('llama-server HTTP '+response.status);return result}finally{off()}
+    }
+  }) : null
+  const server = trained || localWriter || new HttpInferenceServer(async (prefix, options, cancellation) => {
+    requirePlainChatCompletion(prefix, options)
+    if (options.tools.length > 0) throw Error('Host cloud writer does not support tool offerings')
+    const meta = {}
+    const text = await deepseekMessages(prefix.messages, options.maxOutputTokens, false,
+      options.thinking, options.temperature, meta, cancellation)
+    return Object.assign(new InferenceSuffix(), {text, finishReason: meta.finish || '',
+      ...(meta.model === undefined ? {} : {model: meta.model}), ...(meta.usage === undefined ? {} : {usage: meta.usage}),
+      inputTokens: meta.usage?.prompt_tokens || 0, outputTokens: meta.usage?.completion_tokens || 0})
+  })
+  h.handleCodeRequest = require('./observed-codewriter').observedCodewriter({
+    id: trained ? 'local-trained' : localWriter ? 'local-code-v1' : 'cloud-code-v1', server, log, temperature: holeTemperature,
+    ...(trained ? {pipelines:loadVera('codewriter/routing/implementations/TrainedModelRouter').trainedModelPipelines(
+      requestsV2,Object.keys(JSON.parse(process.env.VERA_LOCAL_ADAPTERS||'{}')),true)} : {})
+  })
+  calls.handleCodeRequest = h.handleCodeRequest
+
   return h
 }
 
@@ -381,10 +433,7 @@ const {checkPlainProgram, CHANGE_TOKENS} = loadVera('agent/AgentSurfaceEdit')
 const {repairProgram} = loadVera('agent/AgentRepair')
 const {sourceIn} = loadVera('agent/AgentSurface')
 
-const REWRITE_RULES = 'Edits of this program could not make the change. Write the whole program again with the change made, and ' +
-  'nothing else changed: keep every other behaviour, the look, and the names and types of the state fields that stay. Call ' +
-  'only phone targets the program already calls or that are among the phone functions found. Answer with the whole program ' +
-  'and nothing before or after it.'
+const {ProgramRewriteRequest} = loadVera('codewriter/routing/CodeRequestRouter')
 
 /**
  * The refine's last resort when neither its edits nor its section changed it: the whole program written again
@@ -396,18 +445,18 @@ async function rewriteProgram(source, change, history, log, dir) {
   const h = host(log, dir)
   const out = {source: '', written: '', attempts: 0, rounds: 0, failed: '', does: false}
   const found = h.lookup ? await h.lookup(change) : ''
-  const asked = 'The program:\n' + source + '\n\nIt was made for: ' + history + '\n\nThe change asked for now: ' + change +
-    (found ? '\n\nPhone functions found (the only targets the program may call besides those it calls):\n' + found : '') +
-    '\n\n' + REWRITE_RULES
+  const handleCodeRequest = h.handleCodeRequest
   for (let attempt = 0; attempt < 2 && !out.source; attempt++) {
     out.attempts = attempt + 1
-    const reply = await h.askCode(h.language, asked, CHANGE_TOKENS, attempt > 0)
+    const request = Object.assign(new ProgramRewriteRequest(CHANGE_TOKENS, attempt > 0),
+      {language: h.language, source, prompt: history, change, phone: found, attempt})
+    const reply = (await handleCodeRequest(request)).text
     if (!reply || !reply.trim()) { out.failed = 'no answer'; continue }
     let current = sourceIn(reply)
     if (attempt === 0 || !out.written) out.written = current
     let problem = checkPlainProgram(current)
     if (problem) {
-      const repaired = await repairProgram(current, problem, history + '\n\nThe change: ' + change, h.language, h.askCode, checkPlainProgram)
+      const repaired = await repairProgram(current, problem, history + '\n\nThe change: ' + change, h.language, handleCodeRequest, checkPlainProgram)
       out.rounds += repaired.rounds
       if (repaired.source) { current = repaired.source; problem = '' } else problem = repaired.failed
     }

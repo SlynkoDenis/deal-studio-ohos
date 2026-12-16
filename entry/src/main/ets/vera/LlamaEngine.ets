@@ -24,6 +24,8 @@ export class LlamaConfig {
 
 export class GenerateRequest {
   systemPrompt: string = ''
+  /** Base code language, not appended widget or refinement rules. */
+  baseLanguage: string = ''
   userPrompt: string = ''
   grammar: string = ''
   maxTokens: number = 2048
@@ -160,18 +162,24 @@ export class LlamaEngine {
   }
 
   generate(request: GenerateRequest, onToken: TokenCallback): GenerateResult {
+    return this.completePrefix(this.buildPrompt(request), request.grammar, request.maxTokens,
+      request.temperature, request.topP, request.seed, onToken)
+  }
+
+  /** Raw model execution. Formatting and application repair policy belong to the caller. */
+  completePrefix(prefix: string, grammar: string, maxTokens: number, temperature: number,
+      topP: number, seed: number, onToken: TokenCallback): GenerateResult {
     let gr = new GenerateResult()
     if (!this.initialized) { return gr }
     this.generating = true
     try {
-      let prompt = this.buildPrompt(request)
       let paramsObj: Record<string, Object> = {}
-      paramsObj['prompt'] = prompt
-      paramsObj['grammar'] = request.grammar
-      paramsObj['max_tokens'] = request.maxTokens
-      paramsObj['temperature'] = request.temperature
-      paramsObj['top_p'] = request.topP
-      paramsObj['seed'] = request.seed
+      paramsObj['prompt'] = prefix
+      paramsObj['grammar'] = grammar
+      paramsObj['max_tokens'] = maxTokens
+      paramsObj['temperature'] = temperature
+      paramsObj['top_p'] = topP
+      paramsObj['seed'] = seed
       let native: GenerateResult = nativeLlama.llamaGenerate(JSON.stringify(paramsObj), onToken) as GenerateResult
       gr.text = native.text
       gr.inputTokens = native.inputTokens
@@ -180,9 +188,7 @@ export class LlamaEngine {
     } catch (e) {
       console.error('LlamaEngine generate failed: ' + (e as Error).message)
       return gr
-    } finally {
-      this.generating = false
-    }
+    } finally { this.generating = false }
   }
 
   stop(): void {

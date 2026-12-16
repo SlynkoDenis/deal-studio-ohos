@@ -1,3 +1,4 @@
+import { emptyCodeResponse } from './codewriter/EmptyCodeResponse'
 /**
  * Filling the catalogue's sections for a screen, the one way the agent (agent/VeraAgent.ets) and the host harness do it: a search when the content has to be real, the content call, the checks on what the
  * search said, then the holes, settled against the whole program.
@@ -7,7 +8,8 @@
 
 import { OperationCancellation, PredicateCancellation, throwIfCancelled } from './OperationCancellation'
 import { fillSectionsContent, blockDefaults, ContentAsk } from './VeraTemplateContent'
-import { fillHoles, holesOf, holeValues, HoleInstance, HoleAsk, HoleFill } from './VeraHoles'
+import { fillHoles, holesOf, holeValues, HoleInstance, HoleFill } from './VeraHoles'
+import { CodeRequest, CodeRequestHandler, CodeResponse } from './codewriter/routing/CodeRequestRouter'
 import { SEARCH_CHARS, SEARCH_CHARS_DATA } from './VeraWebSearch'
 import { SketchLive } from './VeraCompose'
 import { SourceFound } from './VeraSourceFind'
@@ -81,7 +83,7 @@ export class BlockCalls {
   /** The content model. */
   content: ContentAsk = async (_system: string, _user: string, _budget: number): Promise<string | null> => null
   /** The model that writes hole bodies. */
-  hole: HoleAsk = async (_system: string, _user: string): Promise<string | null> => null
+  handleCodeRequest: CodeRequestHandler | null = null
   /** The phone functions found for the request, for a hole that may call the phone. */
   sdkContext: (prompt: string) => Promise<string> = async (_prompt: string): Promise<string> => ''
   /** One line for the person: what is being done now. */
@@ -117,15 +119,33 @@ function searchFound(text: string): boolean {
  * Real data with no search to ground it is refused: a screen of invented places, prices or figures is not what was
  * asked for. Never throws on its own account; the calls given are expected not to.
  */
+export class PreparedSections {
+  schema: string = 'vera-prepared-sections-v1'
+  fill: BlockFill = new BlockFill()
+  values: Map<string, string>[] = []
+  kinds: string[] = []
+  padded: Map<string, string>[] = []
+  sdkContext: string = ''
+  work: string = ''
+  ready: boolean = false
+  writes: boolean = false
+}
+
 export async function fillSections(request: BlockRequest, calls: BlockCalls): Promise<BlockFill> {
-  let fill = new BlockFill()
+  return resumeSections(await prepareSections(request, calls), request, calls)
+}
+
+/** Complete content, source and SDK preparation before any function-body writing. compose is reconstructed by the caller. */
+export async function prepareSections(request: BlockRequest, calls: BlockCalls): Promise<PreparedSections> {
+  let prepared = new PreparedSections()
+  let fill = prepared.fill
   throwIfCancelled(calls.cancellation)
-  if (calls.cancelled()) { fill.cancelled = true; return fill }
+  if (calls.cancelled()) { fill.cancelled = true; return prepared }
   let cancellation: OperationCancellation = new PredicateCancellation((): boolean => calls.cancelled(), calls.cancellation)
   let work = request.work.length > 0 ? request.work : request.prompt
   let searchText = ''
   let grounding = needsGrounding(request.kinds, request.realData)
-  if (grounding && calls.search === null) { fill.failed = 'sections need real data and no search is available'; return fill }
+  if (grounding && calls.search === null) { fill.failed = 'sections need real data and no search is available'; return prepared }
 
   // The live section's call, from a source checked now and written by the host. It needs nothing the grounding search finds, so the
   // two run together and the slower one alone sets the wait.
@@ -155,7 +175,7 @@ export async function fillSections(request: BlockRequest, calls: BlockCalls): Pr
     throwIfCancelled(cancellation)
     fill.liveMs = live.ms
     fill.liveNote = live.note
-    if (live.failed.length > 0) { fill.failed = live.failed; fill.note = 'live: ' + live.note; return fill }
+    if (live.failed.length > 0) { fill.failed = live.failed; fill.note = 'live: ' + live.note; return prepared }
     liveValues = live.values
   }
 
@@ -189,6 +209,28 @@ export async function fillSections(request: BlockRequest, calls: BlockCalls): Pr
   kinds = kinds.concat(request.kinds)
   padded = padded.concat(values)
   let holes = holesOf(kinds, padded)
+  prepared.writes = request.mode === 'deepseek' && holes.some((h: HoleInstance): boolean => h.spec.byModel)
+  prepared.work = work
+  prepared.kinds = kinds
+  prepared.padded = padded
+  prepared.values = values
+  if (request.mode === 'deepseek' && holes.some((h: HoleInstance): boolean => h.spec.byModel && h.spec.usesSdk)) {
+    prepared.sdkContext = await calls.sdkContext(request.prompt)
+    throwIfCancelled(cancellation)
+  }
+  prepared.ready = true
+  return prepared
+}
+
+export async function resumeSections(prepared: PreparedSections, request: BlockRequest, calls: BlockCalls): Promise<BlockFill> {
+  let fill = prepared.fill
+  if (!prepared.ready) { return fill }
+  let cancellation: OperationCancellation = new PredicateCancellation((): boolean => calls.cancelled(), calls.cancellation)
+  throwIfCancelled(cancellation)
+  let values = prepared.values
+  let kinds = prepared.kinds
+  let padded = prepared.padded
+  let holes = holesOf(kinds, padded)
   if (holes.some((h: HoleInstance): boolean => h.spec.byModel)) {
     if (request.mode !== 'deepseek') {
       fill.holesNote = 'holes=default(' + request.mode + ')'
@@ -196,9 +238,9 @@ export async function fillSections(request: BlockRequest, calls: BlockCalls): Pr
       calls.status('Writing the details...')
       let holesStart = Date.now()
       throwIfCancelled(cancellation)
-      let sdkContext = holes.some((h: HoleInstance): boolean => h.spec.usesSdk) ? await calls.sdkContext(request.prompt) : ''
+      let sdkContext = prepared.sdkContext
       throwIfCancelled(cancellation)
-      let filled: HoleFill = await fillHoles(work, kinds, calls.hole,
+      let filled: HoleFill = await fillHoles(prepared.work, kinds, calls.handleCodeRequest === null ? async <R extends CodeResponse>(_request: CodeRequest<R>): Promise<R> => emptyCodeResponse(_request) : calls.handleCodeRequest,
         (bodies: Map<string, string>): string =>
           request.compose(mergedValues(values, holeValues(kinds, bodies).slice(request.offset)), fill.globals),
         padded, sdkContext, cancellation)

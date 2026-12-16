@@ -5,7 +5,8 @@
  */
 
 import { AgentHost, HoleRecord, checkAgent, agentCancellation } from './AgentHost'
-import { CustomRequest, CustomResult, writeSection, stillWorks } from './AgentCustom'
+import { CustomRequest, CustomResult, writeSection, stillWorks, sectionWriterRequest } from './AgentCustom'
+import { SectionWriterRequest } from '../codewriter/routing/CodeRequestRouter'
 import { FragmentSpec, StateFieldSpec, cameraCaptureFragment } from '../VeraTemplates'
 import { ScreenPlan, PlanComponent, PlanSlot, assemblePlan, FILL_HOLE, FILL_REPORTED, NOTICE_SPLIT, NOTICE_INSTEAD_TITLE } from '../ScreenPlan'
 import { PartsContract } from '../VeraCompose'
@@ -107,12 +108,37 @@ function withSection(plan: ScreenPlan, section: FragmentSpec | null): string {
  * what writing did, with `failed` saying why the slots are still open. `hints` are lines the writer is told about the
  * screen (inputs nothing else reads, and where they are in the state).
  */
+export class PreparedHole {
+  schema: string = 'vera-prepared-hole-v1'
+  plan: ScreenPlan = new ScreenPlan()
+  prompt: string = ''
+  hints: string[] = []
+  facts: string[] = []
+  contract: PartsContract | null = null
+  slots: PlanSlot[] = []
+  texts: string[] = []
+  asked: SectionWriterRequest | null = null
+  result: CustomResult | null = null
+}
+
 export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[], host: AgentHost,
     facts: string[] = [], contract: PartsContract | null = null): Promise<CustomResult | null> {
+  let prepared = await prepareHole(plan, prompt, hints, host, facts, contract)
+  return resumeHole(prepared, host)
+}
+
+export async function prepareHole(plan: ScreenPlan, prompt: string, hints: string[], host: AgentHost,
+    facts: string[] = [], contract: PartsContract | null = null): Promise<PreparedHole> {
+  let prepared = new PreparedHole()
+  prepared.plan = plan
+  prepared.prompt = prompt
+  prepared.hints = hints
+  prepared.facts = facts
+  prepared.contract = contract
   checkAgent(host)
   let cancellation = agentCancellation(host)
   let slots: PlanSlot[] = plan.toWrite()
-  if (slots.length === 0) { return null }
+  if (slots.length === 0) { return prepared }
   // A camera view is ready-made: the live preview, its shutter and the photos it kept.
   // It is filled here, not written by the model, so a camera need never competes with
   // the screen's own list or clock (measured: Exam Prep's writer duplicated its list
@@ -127,7 +153,8 @@ export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[
     if (slots.length === 0) {
       let done = new CustomResult()
       done.section = cameraSpec
-      return done
+      prepared.result = done
+      return prepared
     }
   }
   // Phone needs an earlier hole of this request already found nothing can do are reported as it said, not asked again.
@@ -137,7 +164,8 @@ export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[
     let nothing = new CustomResult()
     nothing.cannot = host.cannot.get(known[0].need)!
     nothing.failed = 'custom section cannot: ' + nothing.cannot + ' (known from an earlier hole)'
-    return nothing
+    prepared.result = nothing
+    return prepared
   }
   if (known.length > 0) {
     let why = host.cannot.get(known[0].need)!
@@ -151,13 +179,15 @@ export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[
       host.onHole(recordOf(plan, prompt, known, reported, OUTCOME_KNOWN))
       checkAgent(host)
       quietSubtitle(plan)
-      return reported
+      prepared.result = reported
+      return prepared
     }
   }
-  if (host.askCode === null || host.language.length === 0) {
+  if (host.handleCodeRequest === null || host.language.length === 0) {
     let none = new CustomResult()
     none.failed = 'no model to write a custom section'
-    return none
+    prepared.result = none
+    return prepared
   }
   let asked = new CustomRequest()
   asked.appPlan = plan.appPlan
@@ -188,7 +218,40 @@ export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[
   }
   asked.phone = found.join('\n\n')
   checkAgent(host)
-  let written = await writeSection(asked, host.language, host.askCode!, cancellation, (): string => host.lastCodeFinish)
+  prepared.asked = sectionWriterRequest(asked, host.language)
+  prepared.slots = slots
+  prepared.texts = texts
+  return prepared
+}
+
+export async function resumeHole(prepared: PreparedHole, host: AgentHost): Promise<CustomResult | null> {
+  checkAgent(host)
+  if (prepared.asked === null) { return prepared.result }
+  let plan = prepared.plan
+  let prompt = prepared.prompt
+  let hints = prepared.hints
+  let facts = prepared.facts
+  let contract = prepared.contract
+  // Preserve slot identity after a JSON round trip: settle mutates the plan's actual slots.
+  let slots = prepared.slots.map((slot: PlanSlot): PlanSlot => plan.slots.find((s: PlanSlot): boolean => s.id === slot.id)!)
+  let texts = prepared.texts
+  let cancellation = agentCancellation(host)
+  let asked = new CustomRequest()
+  let snapshot = prepared.asked
+  asked.appPlan = snapshot.appPlan
+  asked.needs = snapshot.needs
+  asked.prompt = snapshot.prompt
+  asked.inputs = snapshot.inputs
+  asked.facts = snapshot.facts
+  asked.parts = snapshot.parts
+  asked.ownsClock = snapshot.ownsClock
+  asked.ownsList = snapshot.ownsList
+  asked.phone = snapshot.phone
+  asked.whole = snapshot.whole
+  asked.previous = snapshot.previous
+  asked.compose = (section: FragmentSpec | null): string => withSection(plan, section)
+  asked.verify = host.askJev
+  let written = await writeSection(asked, host.language, host.handleCodeRequest!, cancellation)
   checkAgent(host)
   // A refusal of several needs at once says nothing of each: a need the phone can do is not lost with one it cannot. Each is
   // then written on its own, with only the functions found for it.
@@ -205,7 +268,7 @@ export async function writeHole(plan: ScreenPlan, prompt: string, hints: string[
       one.compose = asked.compose
       one.verify = host.askJev
       one.phone = texts[i].length > 0 ? 'For "' + slots[i].need + '":\n' + texts[i] : ''
-      let single = await writeSection(one, host.language, host.askCode!, cancellation, (): string => host.lastCodeFinish)
+      let single = await writeSection(one, host.language, host.handleCodeRequest!, cancellation)
       checkAgent(host)
       settle(plan, prompt, [slots[i]], one, single, host)
     }

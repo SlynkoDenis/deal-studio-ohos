@@ -1,0 +1,7 @@
+{
+  "id": "device-local-model",
+  "transport": "device-native",
+  "model": "vera-v2-qwen3.5-0.8b-base",
+  "pipelines": "trained-model",
+  "timeoutMs": 300000
+}

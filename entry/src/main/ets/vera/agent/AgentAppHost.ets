@@ -1,5 +1,6 @@
+import { CodeRequest, CodeRequestHandler, CodeResponse } from '../codewriter/routing/CodeRequestRouter'
 import { AgentHost, HoleRecord, checkAgent, agentCancellation, lookupText } from './AgentHost'
-import { BlockRequest, BlockFill, fillSections } from '../SectionFill'
+import { BlockRequest, BlockFill, PreparedSections, fillSections, prepareSections, resumeSections } from '../SectionFill'
 import { appBlockCalls } from '../SectionFillApp'
 import { askJev } from '../VeraCompose'
 import { deepseek, discoveryToolResult } from '../DeepSeekEngine'
@@ -8,11 +9,10 @@ import { trace, traceLookup } from '../VeraTiming'
 import { OperationCancellation } from '../OperationCancellation'
 import { checkWidgetProgramOffMain } from './WidgetCheckTask'
 import { noteLocalLanguage } from '../LocalPrompt'
-import { LOCAL_MODEL } from '../LocalModelConfig'
 
 export function appAgentHost(status: (text: string) => void, preview: (vbc2: string) => void,
     cancelled: () => boolean = (): boolean => false, language: string = '', surfaceGuide: string = '',
-    cancellation?: OperationCancellation): AgentHost {
+    cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler): AgentHost {
   let host = new AgentHost()
   /** The route's own status line, put back after a search has waited for its model. */
   let shown = ''
@@ -40,28 +40,25 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.fillBlocks = async (request: BlockRequest): Promise<BlockFill> => {
     checkAgent(host)
     try {
-      return await fillSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation))
+      return await fillSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
     } finally {
       checkAgent(host)
     }
   }
+  host.prepareBlocks = (request: BlockRequest): Promise<PreparedSections> =>
+    prepareSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
+  host.resumeBlocks = (prepared: PreparedSections, request: BlockRequest): Promise<BlockFill> =>
+    resumeSections(prepared, request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
   host.language = language
-  host.collapse = settings.useLocalModel() && LOCAL_MODEL.requestsV2
   // The on-device model was trained with the language cut out of the hole writers' system prompts (LocalPrompt.ets).
   noteLocalLanguage(language)
   // Make widget plays the app's clock to check the card: off the UI thread, or a game that never rests freezes the app.
   host.checkWidget = checkWidgetProgramOffMain
   host.surfaceGuide = surfaceGuide
-  host.askCode = async (system: string, user: string, budget: number, think: boolean): Promise<string | null> => {
+  let writer = handleCodeRequest !== undefined ? handleCodeRequest : deepseek.codeRequestHandler(operation)
+  host.handleCodeRequest = async <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> => {
     checkAgent(host)
-    try {
-      let answer = await deepseek.extractTemplateAnswer(system, user, budget,
-        think ? 'A section of its own, thinking' : 'A section of its own', think, operation)
-      host.lastCodeFinish = answer.finishReason
-      return answer.text
-    } finally {
-      checkAgent(host)
-    }
+    try { return await writer(request) } finally { checkAgent(host) }
   }
   host.lookup = async (need: string): Promise<string> => {
     checkAgent(host)

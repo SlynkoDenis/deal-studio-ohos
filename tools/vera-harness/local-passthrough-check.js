@@ -12,6 +12,13 @@ const {compileVeraSource} = loadVera('VeraCompiler')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {editProgram, checkPlainProgram} = loadVera('agent/AgentSurfaceEdit')
 const {repairProgram} = loadVera('agent/AgentRepair')
+const {CodeRequestRouter}=loadVera('codewriter/routing/CodeRequestRouter')
+const {trainedModelPipelines}=loadVera('codewriter/routing/implementations/TrainedModelRouter')
+const {promptCodeRequestPipelines}=loadVera('codewriter/routing/implementations/DefaultCodeRequestRouter')
+const {ProgramEditContext}=loadVera('codewriter/routing/CodeRequestRouter')
+const {InferenceSuffix}=loadVera('codewriter/inference/InferenceServer')
+const handler=(collapse,reply)=>new CodeRequestRouter({complete:async (prefix,options)=>Object.assign(new InferenceSuffix(),{text:await reply(prefix.messages[0].content,prefix.messages[1].content,options)})},
+  collapse?trainedModelPipelines(true,['refine','repair']):promptCodeRequestPipelines()).handleCodeRequest
 let checks = 0
 const check = async (what, body) => { await body(); checks++ }
 
@@ -70,8 +77,7 @@ function view(state: AppState): ui.View {
   const host = (collapse, reply) => {
     const h = new AgentHost()
     h.language = 'LANGUAGE'
-    h.collapse = collapse
-    h.askCode = async (system, user) => { asked.push(user); return reply }
+    h.handleCodeRequest = handler(collapse,async (system,user)=>{asked.push(user);return reply})
     return h
   }
   const edit = `<<<<<<< SEARCH
@@ -112,10 +118,12 @@ function init(): AppState { return {count: 0, label: "a", items: [], total: 0}; 
     let problem = checkPlainProgram(broken)
     assert.ok(/E20/.test(problem))
     let user = ''
-    const repaired = await repairProgram(broken, problem, 'Request', 'LANGUAGE', async (_s, u) => {
+    const context=new ProgramEditContext();context.plain=true;context.language='LANGUAGE';context.source=broken
+    const repaired = await repairProgram(broken, problem, 'Request', 'LANGUAGE', handler(true,async (_s, u, options) => {
+      assert.equal(options.modelAdapter,'repair')
       user = u
       return '<<<<<<< SEARCH\n  return {count: state.count + "1"__PASSTHROUGH__};\n=======\n  return {count: state.count + 1__PASSTHROUGH__};\n>>>>>>> REPLACE'
-    }, checkPlainProgram, undefined, true)
+    }), checkPlainProgram, undefined, context, 'standard')
     assert.equal(repaired.failed, '')
     assert.ok(user.includes('return {count: state.count + "1"__PASSTHROUGH__};\n'))
     assert.equal(checkPlainProgram(repaired.source), '')
