@@ -7,10 +7,8 @@
  * .loadSdkIndex() already use.
  *
  * Model: EmbeddingGemma-300M, Q4_K_M GGUF (~236MB), downloaded once from
- * Hugging Face, at a pinned revision, to {filesDir}/models/ (VeraCapabilities.ets) -- no
- * vera-server dependency, unlike the generation model
- * (LlamaEngine.defaultModelPath), because this one is small and public
- * enough to fetch directly over the INTERNET permission the app already has.
+ * Hugging Face, at a pinned revision, to {filesDir}/models/ (VeraCapabilities.ets),
+ * over the INTERNET permission the app already has.
  *
  * Supersedes an earlier attempt at @ohos.data.intelligence
  * (getTextEmbeddingModel): that API exists on real devices (canIUse is true)
@@ -38,8 +36,7 @@ const DOMAIN = 0x0000
  * exact model, not just the corpus -- one string, not two copies to drift. */
 export const MODEL_FILE = 'embeddinggemma-300m-q4_k_m.gguf'
 
-/** Where VeraCapabilities.ets's downloader fetches the model from -- small and
- * public, unlike the generation model, so no vera-server hop is needed. */
+/** Where VeraCapabilities.ets's downloader fetches the model from. */
 export const EMBED_MODEL_URL = 'https://huggingface.co/second-state/embeddinggemma-300m-GGUF/resolve/' +
   'e22086a58b257f2dd537979bc44822d7f97a0fdb/embeddinggemma-300m-Q4_K_M.gguf'
 

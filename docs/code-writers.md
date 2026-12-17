@@ -46,7 +46,7 @@ The application's on-device model setting selects the trained composition with
 the queued llama.cpp chat executor. The cloud uses the default composition.
 The legacy native prefix path remains distinct from trained chat inference.
 
-HTTP, llama prefix and llama chat inference implementations consume logical
+HTTP and llama chat inference implementations consume logical
 messages and return suffixes, tool calls and execution measurements. A provider
 does not choose workflow operations, execute tools or rewrite the pipeline's
 logical messages. Unsupported controls reject explicitly.

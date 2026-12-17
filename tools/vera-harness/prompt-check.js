@@ -162,7 +162,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   const deep=load(path.join(base,'DeepSeekEngine.ets'));
   const chat=load(path.join(base,'VeraChat.ets'));
   const repairMod=load(path.join(base,'VeraRepair.ets'));
-  const {settings,MODE_DEEPSEEK,MODE_SERVER,MODE_LOCAL}=load(path.join(base,'SettingsStore.ets'));
+  const {settings,MODE_DEEPSEEK,MODE_SERVER}=load(path.join(base,'SettingsStore.ets'));
   const {OperationController,throwIfCancelled,cancellationError}=load(path.join(base,'OperationCancellation.ets'));
   settings.getApiKey=()=> 'host-test-key';settings.hasApiKey=()=>true;
   settings.getModel=()=> 'test-model';settings.getBaseUrl=()=> 'https://host-test.invalid';settings.isDeepSeek=()=>true;
@@ -216,8 +216,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     editProgram:async()=>{throw Error('No program edit set')},askJev:async()=>''};
   function notBuilt(){return Object.assign(new route.RouteOutcome(),{kind:route.OUTCOME_NOT_BUILT,reason:'test'});}
   async function settle(c){for(let i=0;i<5;i++)await new Promise(r=>setTimeout(r,0));if(c.pending)await c.pending;}
-  const {ProgramInitialRequest} = load(path.join(base,'codewriter/routing/CodeRequestRouter.ets'));
-  function page(localEngine={stop(){},completePrefix(){return {text:example,inputTokens:1,outputTokens:1}}}){
+  function page(){
     const src=read('entry/src/main/ets/pages/GeneratePage.ets');
     const icons=read('entry/src/main/ets/components/IconPicker.ets');
     const preview=ts.createSourceFile('VeraPreview.ts',read('entry/src/main/ets/components/VeraPreview.ets'),ts.ScriptTarget.Latest,true);
@@ -240,7 +239,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       OperationController,throwIfCancelled,http,surfaceRouteEnabled:()=>false,refineEditEnabled:()=>false,drawsSurface:()=>false,
       composeEnabled:()=>side.compose,composePlanEnabled:()=>false,templateSelectEnabled:()=>true,
       buildScreen:(...a)=>tpl.build(...a),RouteRequest:route.RouteRequest,OUTCOME_AGENT:route.OUTCOME_AGENT,OUTCOME_CANCELLED:route.OUTCOME_CANCELLED,
-      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,MODE_DEEPSEEK,MODE_SERVER,MODE_LOCAL,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
+      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,MODE_DEEPSEEK,MODE_SERVER,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
       GenerateRequest:llama.GenerateRequest,GenerateResult:llama.GenerateResult,compileVeraSource:compiler.compileVeraSource,CompileError:compiler.CompileError,appUsesWidgetError:compiler.appUsesWidgetError,
       repairPrompt:repairMod.repairPrompt,applyRepair:repairMod.applyRepair,smokeRun:load(path.join(base,'VeraSmoke.ets')).smokeRun,
       spliceWidget:compiler.spliceWidget,carryWidget:compiler.carryWidget,widgetRepairNote:load(path.join(base,'VeraWidgetRefine.ets')).widgetRepairNote,validateWidgetOffMain:load(path.join(base,'agent/WidgetCheckTask.ets')).validateWidgetOffMain,
@@ -250,12 +249,9 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       ...(({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds})=>({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds}))(load(path.join(base,'VeraAppRefine.ets'))),
       LOCAL_MODEL:{rewrites:false},rewriteProgram:async()=>{throw Error('No local rewrite expected')},
 
-      ProgramInitialRequest,
       ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
       ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
-      ...load(path.join(base,'codewriter/routing/implementations/ReplacementProgramRouter.ets')),
-      ...load(path.join(base,'codewriter/inference/implementations/LlamaPrefixInferenceServer.ets')),
-      engine:localEngine};
+      };
     const mod={exports:{}};new Function('module',...Object.keys(globals),compiled.outputText)(mod,...Object.values(globals));
     const c=new mod.exports();
     c.previewController.attach(async()=>'');
@@ -393,41 +389,39 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Generate lifecycle Stop and disappearance cancel only their owner and scoped transports',async()=>{
     const originalStop=deep.deepseek.stop;
-    let localStops=0,cloudStops=0,serverAborts=0,ownerCancels=0;
+    let cloudStops=0,serverAborts=0,ownerCancels=0;
     deep.deepseek.stop=()=>{cloudStops++;};
     try{
       for(const action of ['stopGeneration','aboutToDisappear']){
-        for(const mode of ['local','deepseek','server']){
-          const c=page({stop(){localStops++;},completePrefix(){c[action]();return new llama.GenerateResult();}});
+        for(const mode of ['deepseek','server']){
+          const c=page();
           c.mode=mode;c.runId=7;c.metricPendingRuns.add(7);
           const owner=c.activeOperation;owner.onCancel(()=>{ownerCancels++;});
-          let local;
           if(mode==='server'){c.activeServerAbort=()=>{serverAborts++;};c.activeServerAbortRun=7;}
           let answer='pending',detached=0;c.answerQuestion=value=>{answer=value;};
           c.keyboardListener=()=>{};
           c.keyboardWindow={off(event,listener){assert.equal(event,'keyboardHeightChange');assert.equal(listener,c.keyboardListener);detached++;}};
-          const before=[localStops,cloudStops,serverAborts,ownerCancels];
-          if(mode==='local')local=c.callModel(new ProgramInitialRequest(2048),()=>{});else c[action]();
-          const expected=[before[0]+(mode==='local'?1:0),before[1],before[2]+(mode==='server'?1:0),before[3]+1];
-          assert.deepEqual([localStops,cloudStops,serverAborts,ownerCancels],expected);
+          const before=[cloudStops,serverAborts,ownerCancels];
+          c[action]();
+          const expected=[before[0],before[1]+(mode==='server'?1:0),before[2]+1];
+          assert.deepEqual([cloudStops,serverAborts,ownerCancels],expected);
           assert.equal(owner.isCancelled(),true);assert.equal(c.cancelRequested,true);assert.equal(c.generating,false);
           assert.equal(c.runId,8);assert.equal(c.metricTotals.partial,true);assert(c.metricStaleRuns.has(7));
           assert.equal(answer,null);assert.equal(c.activeServerAbort,null);
           c.aboutToDisappear();c.aboutToDisappear();assert.equal(detached,1);assert.equal(c.keyboardWindow,null);
-          assert.deepEqual([localStops,cloudStops,serverAborts,ownerCancels],expected);
-          if(local)await assert.rejects(local,/cancelled/);
+          assert.deepEqual([cloudStops,serverAborts,ownerCancels],expected);
         }
       }
-      for(const mode of ['local','deepseek','server']){
-        const c=page({stop(){localStops++;}});c.mode=mode;c.generating=false;
+      for(const mode of ['deepseek','server']){
+        const c=page();c.mode=mode;c.generating=false;
         let answer='pending';c.answerQuestion=value=>{answer=value;};
-        const before=[localStops,cloudStops,serverAborts],run=c.runId;c.aboutToDisappear();
-        assert.deepEqual([localStops,cloudStops,serverAborts],before,'Idle disposal must not stop another consumer');
+        const before=[cloudStops,serverAborts],run=c.runId;c.aboutToDisappear();
+        assert.deepEqual([cloudStops,serverAborts],before,'Idle disposal must not stop another consumer');
         assert.equal(c.activeOperation.isCancelled(),true);assert.equal(c.disposed,true);
         assert.equal(c.runId,run+1);assert.equal(answer,null);
       }
     }finally{deep.deepseek.stop=originalStop;}
-    return {localStops,cloudStops,serverAborts,ownerCancels,idleDisposalSafe:true};
+    return {cloudStops,serverAborts,ownerCancels,idleDisposalSafe:true};
   });
   await runAsync('Generate server cancellation preserves a replacement run abort hook and local isolation',async()=>{
     reset();const clients=[],originalFactory=transportFactory;
@@ -822,43 +816,12 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     assert(last.messages.at(-1).role==='user'&&/lookup budget is used up/.test(last.messages.at(-1).content));
     return {requests:5,finalToolChoice:'none'};
   });
-  await runAsync('Local generation keeps its original token budget',async()=>{
-    reset();let allowance;
-    const c=page({stop(){},completePrefix(prefix,grammar,maxTokens){allowance=maxTokens;return {text:example};}});
-    c.mode='local';const request=new ProgramInitialRequest(2048);
-    const result=await c.callModel(request,()=>{});assert.equal(allowance,2048);assert.equal(result.text,example);assert.equal(requests.length,0);
-    return {maxTokens:2048,httpRequests:0};
-  });
-  await runAsync('Local Generate constructs operation requests and keeps one router through repair',async()=>{
-    reset();const sent=[],c=page({stop(){},completePrefix(prefix){sent.push(prefix);return {text:sent.length===1?'function broken(':example,inputTokens:1,outputTokens:1};}});
-    c.mode='local';await c.runAttempt('A counter.','');
-    assert.equal(c.compiled,true);assert.equal(sent.length,2);
-    assert(sent[1].includes('function broken('));assert(sent[1].includes('Return the complete replacement program'));
-    assert(!sent[1].includes('<<<<<<< SEARCH'));assert.equal(c.programWriterOwner,c.activeOperation);
-    const writer=c.programWriter;
-    await c.callModel(new ProgramInitialRequest(2048),()=>{});assert.equal(c.programWriter,writer);
-    c.beginOperation();await c.callModel(new ProgramInitialRequest(2048),()=>{});assert.notEqual(c.programWriter,writer);
-    return {repairUsesFailedCandidate:true,replacementRepair:true,oneRouterPerOperation:true};
-  });
-  await runAsync('Local Generate uses injected operation writer and applies declared edits outside the pipeline',async()=>{
-    reset();const c=page({stop(){},completePrefix(){throw Error('Unexpected native fallback');}});
-    const {ProgramEditRequest,ProgramEditResponse}=load(path.join(base,'codewriter/routing/CodeRequestRouter.ets'));
-    c.mode='local';const seen=[];
-    c.handleCodeRequest=async request=>{seen.push(request);return Object.assign(new ProgramEditResponse(),{text:'<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE',format:'edits'});};
-    const edit=new ProgramEditRequest(2048);edit.source='old';edit.change='new';
-    assert.equal((await c.callModel(edit,()=>{})).text,'new');assert.strictEqual(seen[0],edit);
-    c.handleCodeRequest=async()=>{throw Error('replacement writer must not be selected during repair');};
-    assert.equal((await c.callModel(edit,()=>{})).text,'new');assert.equal(seen.length,2);
-    return {selectedWriterRetained:true,editsAppliedByWorkflow:true,nativeCalls:0};
-  });
-  await runAsync('Cloud and local refinement transport preserve source and request',async()=>{
+  await runAsync('Cloud refinement transport preserves source and request',async()=>{
     const request=new llama.GenerateRequest();request.systemPrompt=skill;request.previousSource=example;request.userPrompt='Change the amount to 30.';
     responses.push(example);const result=await deep.deepseek.runCodeWorkflow(request,()=>{});
     const sent=requests.at(-1).messages;
     assert.equal(sent[0].role,'system');assert.equal(sent[1].content,example);assert(sent[2].content.includes(request.userPrompt));
-    assert.equal(result.text,example);
-    const local=new llama.LlamaEngine().buildPrompt(request);
-    assert(local.includes(example));assert(local.includes(request.userPrompt));return {providers:2,sourcePreserved:true};
+    assert.equal(result.text,example);return {sourcePreserved:true};
   });
   await runAsync('Widget compile-repair workflow uses failed source and original goal',async()=>{
     requests.length=0;responses.push('function broken(',example);

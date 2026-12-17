@@ -109,27 +109,5 @@ const {OperationController} = loadVera('OperationCancellation')
   }
 
   assert.equal((await createCodeRequestHandler('raw', fenced)(request)).text, '```vera\ncode\n```')
-  const {createReplacementProgramRouter} = loadVera('codewriter/routing/implementations/ReplacementProgramRouter')
-  const {LlamaPrefixInferenceServer} = loadVera('codewriter/inference/implementations/LlamaPrefixInferenceServer')
-  const {ProgramEditRequest} = loadVera('codewriter/routing/CodeRequestRouter')
-  const {engine, GenerateRequest} = loadVera('LlamaEngine')
-  const originalGenerate = engine.completePrefix, originalStop = engine.stop
-  let nativeSeen, stopped = 0
-  try {
-    engine.completePrefix = (...args) => { nativeSeen = args.slice(0, 6); args[6]('piece'); return {text: 'native source', finishReason: 'stop'} }
-    engine.stop = () => { stopped++ }
-    const nativeInput = Object.assign(new GenerateRequest(), {systemPrompt: 'native system', userPrompt: 'native user',
-      grammar: 'grammar', temperature: .4, topP: .8, seed: 17, maxTokens: 789, previousSource: 'old',
-      repairByEdit: true, toolsOff: true, uiSelected: ['Text'], uiTool: false})
-    const nativeRequest=Object.assign(new ProgramEditRequest(nativeInput.maxTokens),{language:nativeInput.systemPrompt,source:nativeInput.previousSource,change:nativeInput.userPrompt})
-    Object.assign(nativeRequest.sampling,{grammar:nativeInput.grammar,temperature:nativeInput.temperature,topP:nativeInput.topP,seed:nativeInput.seed})
-    const nativeOwner = new OperationController(), tokens = []
-    assert.equal((await createReplacementProgramRouter(new LlamaPrefixInferenceServer(t => tokens.push(t), engine), nativeOwner).handleCodeRequest(nativeRequest)).text, 'native source')
-    assert.deepEqual(nativeSeen, [engine.buildPrompt(nativeInput), nativeInput.grammar, nativeInput.maxTokens, nativeInput.temperature, nativeInput.topP, nativeInput.seed])
-    assert.deepEqual(tokens, ['piece'])
-    nativeOwner.cancel()
-    assert.equal(stopped, 0, 'completed inference unsubscribes cancellation')
-    await assert.rejects(createReplacementProgramRouter(new LlamaPrefixInferenceServer(() => {}, engine), nativeOwner).handleCodeRequest(nativeRequest), /cancelled/)
-  } finally { engine.completePrefix = originalGenerate; engine.stop = originalStop }
   console.log('PASS reusable inference/pipeline contracts, sequential specialization, explicit dispatch/capabilities, cancellation, failure, production rendering and conversation preservation; no inference')
 })().catch(error => { console.error(error); process.exitCode = 1 })

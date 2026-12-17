@@ -103,8 +103,6 @@ diagnostic. Executors apply model framing and transport serialization; they
 must honor supported controls or reject explicitly.
 
 - `HttpInferenceServer`: delegates HTTP execution to its endpoint adapter.
-- `LlamaPrefixInferenceServer`: legacy llama prefix completion using its model
-  template; supports prefill and sampler/grammar controls, not tools or thinking.
 - `LlamaChatInferenceServer`: upstream queued trained llama.cpp chat execution,
   using prepared messages and an explicit adapter. The fixed trained release
   uses thinking off; unsupported prefill/grammar reject.

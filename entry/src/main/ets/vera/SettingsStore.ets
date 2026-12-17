@@ -84,10 +84,9 @@ export function writeText(path: string, content: string): void {
   }
 }
 
-/** How a new app is generated: a cloud model, vera-server, or the model on the phone. */
+/** How a new app is generated: a cloud model or vera-server. */
 export const MODE_DEEPSEEK: string = 'deepseek'
 export const MODE_SERVER: string = 'server'
-export const MODE_LOCAL: string = 'local'
 
 export const SELECTOR_TYPESAFE: string = 'typesafe'
 export const SELECTOR_LLM: string = 'llm'
@@ -146,7 +145,7 @@ export class SettingsStore {
    * `--ps localModel 1` / `--ps localModel 0`, or the switch in Settings. The cloud key is not needed while it is on.
    */
   private localModel: string = ''
-  /** MODE_DEEPSEEK, MODE_SERVER or MODE_LOCAL; chosen on the Settings page and kept. */
+  /** MODE_DEEPSEEK or MODE_SERVER; chosen on the Settings page and kept. */
   private mode: string = MODE_DEEPSEEK
   private loaded: boolean = false
 
@@ -181,7 +180,7 @@ export class SettingsStore {
           selector : (this.jevProxy.length > 0 ? SELECTOR_LLM : SELECTOR_TYPESAFE)
         this.localModel = (obj['localModel'] as string) || ''
         let mode = (obj['mode'] as string) || ''
-        this.mode = mode === MODE_SERVER || mode === MODE_LOCAL ? mode : MODE_DEEPSEEK
+        this.mode = mode === MODE_SERVER ? mode : MODE_DEEPSEEK
       } catch (_e) {}
     }
     this.loaded = true
@@ -234,7 +233,7 @@ export class SettingsStore {
 
   setMode(mode: string): void {
     if (!this.loaded) { this.load() }
-    if (mode !== MODE_DEEPSEEK && mode !== MODE_SERVER && mode !== MODE_LOCAL) { return }
+    if (mode !== MODE_DEEPSEEK && mode !== MODE_SERVER) { return }
     this.mode = mode
     this.save()
   }

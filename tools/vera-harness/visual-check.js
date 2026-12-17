@@ -2331,7 +2331,7 @@ const f=await fieldProbe(), {probe,first}=f
    const cpp=fs.readFileSync(path.join(root,'entry/src/main/cpp/napi_llama.cpp'),'utf8')
    const typings=fs.readFileSync(path.join(nativeDir,'index.d.ts'),'utf8')
    const nativeNames=[...cpp.matchAll(/\{"(llama\w+)", nullptr,/g)].map(m=>m[1]).sort()
-   assert.equal(nativeNames.length,13)
+   assert.equal(nativeNames.length,9)
    assert.deepEqual([...typings.matchAll(/export const (llama\w+):/g)].map(m=>m[1]).sort(),nativeNames)
    const pkg=JSON.parse(fs.readFileSync(path.join(nativeDir,'oh-package.json5'),'utf8'))
    assert.equal(pkg.name,'libllama.so');assert.equal(pkg.types,'./index.d.ts')

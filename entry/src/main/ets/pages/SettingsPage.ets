@@ -1,5 +1,4 @@
-import { settings, MODE_DEEPSEEK, MODE_SERVER, MODE_LOCAL, SELECTOR_TYPESAFE, SELECTOR_LLM, SELECTOR_LOCAL } from '../vera/SettingsStore'
-import { LlamaEngine } from '../vera/LlamaEngine'
+import { settings, MODE_DEEPSEEK, MODE_SERVER, SELECTOR_TYPESAFE, SELECTOR_LLM, SELECTOR_LOCAL } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
 import { resetLogprobsProbe } from '../vera/JevProxy'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
@@ -141,7 +140,7 @@ export struct SettingsPage {
 
   private modeTitle(mode: string): string {
     if (mode === MODE_DEEPSEEK) { return settings.providerLabel() }
-    return mode === MODE_SERVER ? 'Server' : 'On the phone'
+    return 'Server'
   }
 
   private modeDetail(mode: string): string {
@@ -149,8 +148,7 @@ export struct SettingsPage {
       if (this.localOn) { return this.model + ' · on the phone' }
       return this.model + (settings.hasApiKey() ? ' · key ' + settings.maskedKey() : ' · no key')
     }
-    if (mode === MODE_SERVER) { return settings.hasServerUrl() ? settings.getServerUrl() : 'no address' }
-    return 'Qwen3-Coder-3B · ' + (LlamaEngine.modelExists(this.filesDir) ? 'downloaded' : 'not downloaded')
+    return settings.hasServerUrl() ? settings.getServerUrl() : 'no address'
   }
 
   /** What is missing for the chosen mode, with the command that supplies it; '' when nothing is. */
@@ -163,9 +161,6 @@ export struct SettingsPage {
     if (this.mode === MODE_SERVER && !settings.hasServerUrl()) {
       return 'No server address. It is given when the app is started, and kept after that:\n' +
         'hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps veraServer http://host:port'
-    }
-    if (this.mode === MODE_LOCAL && !LlamaEngine.modelExists(this.filesDir) && !settings.hasServerUrl()) {
-      return 'The model (about 1.9 GB) is downloaded from vera-server, and no server address is set.'
     }
     return ''
   }
@@ -182,7 +177,7 @@ export struct SettingsPage {
         Column({ space: 16 }) {
           this.section('Generate apps with')
           Column() {
-            ForEach([MODE_DEEPSEEK, MODE_SERVER, MODE_LOCAL], (mode: string, index: number) => {
+            ForEach([MODE_DEEPSEEK, MODE_SERVER], (mode: string, index: number) => {
               if (index > 0) { Divider().color(app.secondaryFill).margin({ left: 44 }) }
               this.modeRow(mode)
             }, (mode: string) => mode)
