@@ -16,12 +16,13 @@ import { InferenceServer } from './inference/InferenceServer'
 import { createReplacementProgramRouter } from './routing/implementations/ReplacementProgramRouter'
 import { GenerateRequest, GenerateResult, engine } from '../LlamaEngine'
 import type { GenerateProgress } from '../DeepSeekEngine'
-import { OperationController, throwIfCancelled } from '../OperationCancellation'
+import { OperationCancellation, OperationController, throwIfCancelled } from '../OperationCancellation'
 import { LlamaPrefixInferenceServer } from './inference/implementations/LlamaPrefixInferenceServer'
 declare const MODE_DEEPSEEK: string
 declare const DEEPSEEK_GENERATION_MAX_TOKENS: number
 declare const ensureCapabilities: (host: any) => Promise<void>
 declare const deepseek: any
+declare const generateProgram: (request: GenerateRequest, onToken: (token: string) => void, onProgress?: (progress: GenerateProgress) => void, cancellation?: OperationCancellation, thinking?: boolean) => Promise<GenerateResult>
 declare const applyRepair: (source: string, text: string) => {source: string, error: string}
 class GenerateCallModel {
   [key: string]: any

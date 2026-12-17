@@ -1,36 +1,15 @@
 'use strict'
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
-const path = require('node:path')
-const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript')
-const {loadVera, loadSource, sourceRoot} = require('./source-loader')
-const engineFile = path.join(sourceRoot, 'vera/DeepSeekEngine.ets')
-const compiled = ts.transpileModule(fs.readFileSync(engineFile, 'utf8'), {
-  fileName: 'DeepSeekEngine.ts', reportDiagnostics: true,
-  compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}
-})
-assert.equal((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error).length, 0)
-const engineModule = {exports: {}}
-new Function('require', 'module', 'exports', compiled.outputText)(name => {
-  if (name === '@kit.ArkTS') return {util: {TextDecoder: {create(encoding) {
-    const decoder = new TextDecoder(encoding)
-    return {decodeToString(bytes, options) { return decoder.decode(bytes, options) }}
-  }}}}
-  if (name === '@kit.NetworkKit') return {http: {
-    RequestMethod: {POST: 'POST'},
-    createHttp() {
-      assert.equal(typeof globalThis.__veraHttp, 'function', 'model transport must be explicitly stubbed')
-      return globalThis.__veraHttp()
-    }
-  }}
-  if (name === './VeraSdkIndex') return loadSource(path.join(__dirname, 'src/VeraSdkIndex.ts'))
-  assert.ok(name.startsWith('./'), 'unexpected engine dependency: ' + name)
-  return loadVera(name.slice(2))
-}, engineModule, engineModule.exports)
-const {DeepSeekEngine, discoveryToolResult} = engineModule.exports
+const {loadVera} = require('./source-loader')
+const {client, said} = require('./http-fixture')
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
+const {generateProgram, extractSketch, extractTemplateContent, extractUiNeeds, getSideCalls, discoveryToolResult} = loadVera('VeraGeneration')
+const {DeepSeekEngine} = loadVera('DeepSeekEngine')
 const {settings} = loadVera('SettingsStore')
 const {GenerateRequest} = loadVera('LlamaEngine')
-const {SEARCH_TOOL_NAME} = loadVera('VeraWebSearch')
+const web = loadVera('VeraWebSearch')
+const {SEARCH_TOOL_NAME} = web
 const {OperationController, PredicateCancellation, isCancelled, throwIfCancelled} = loadVera('OperationCancellation')
 const capabilities = loadVera('VeraCapabilities')
 const sdkEmbedding = loadVera('VeraSdkEmbeddingCache')
@@ -91,36 +70,35 @@ function request(prompt) {
   return Object.assign(new GenerateRequest(), {userPrompt: prompt})
 }
 
-function turn(content, extra = {}) {
-  return {content, reasoning: '', finishReason: 'stop', toolCalls: [], inputTokens: 0, outputTokens: 0, cacheHitTokens: 0, ...extra}
-}
-
 function sse(delta, finishReason = null, usage) {
-  return 'data: ' + JSON.stringify({choices: [{delta, finish_reason: finishReason}], ...(usage ? {usage} : {})}) + '\n\n'
+  return 'data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: finishReason}], ...(usage ? {usage} : {})}) + '\n\n'
 }
 
 function transport() {
   const response = deferred()
   let listener
   let queued
+  let headers
   const client = {
     destroyed: 0,
     detached: 0,
     settled: false,
     body: null,
     on(event, callback) {
-      assert.equal(event, 'dataReceive')
+      if (event === 'headersReceive') headers = callback
+      if (event !== 'dataReceive') return
       listener = callback
       queued = callback
     },
     off(event) {
-      assert.equal(event, 'dataReceive')
+      if (event !== 'dataReceive') return
       client.detached++
       listener = undefined
     },
     destroy() { client.destroyed++ },
     requestInStream(url, options) {
       client.body = JSON.parse(options.extraData)
+      headers?.({'Content-Type': 'text/event-stream'})
       return response.promise
     },
     emit(text, late = false) {
@@ -130,6 +108,7 @@ function transport() {
       callback(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
     },
     finish(code = 200) {
+      if (!client.settled && listener) client.emit('data: [DONE]\n\n')
       client.settled = true
       response.resolve(code)
     },
@@ -142,7 +121,6 @@ function transport() {
 }
 
 async function withTransport(run) {
-  const engine = new DeepSeekEngine()
   const clients = []
   await patched([[globalThis, '__veraHttp', () => {
     const client = transport()
@@ -150,12 +128,10 @@ async function withTransport(run) {
     return client
   }]], async () => {
     try {
-      await run(engine, clients)
+      await run(clients)
     } finally {
-      engine.stop()
       clients.forEach(client => client.finish())
       await new Promise(resolve => setImmediate(resolve))
-      assert.equal(engine.isGenerating(), false, 'all operations are released')
       clients.forEach(client => {
         assert.equal(client.destroyed, 1, 'each transport is destroyed exactly once')
         assert.equal(client.detached, 1, 'each transport listener is detached exactly once')
@@ -211,38 +187,40 @@ async function searchBudget() {
   const rounds = [3, 2]
   let id = 0
   let ran = 0
-  const engine = new DeepSeekEngine()
+  const owner = new OperationController()
+  const sent = []
   await patched([
-    [DeepSeekEngine.prototype, 'streamOnce', async function () {
-      assert.notEqual(this, engine, 'generation uses an operation worker')
+    [globalThis, '__veraHttp', () => client(async (url, options) => {
+      sent.push(JSON.parse(options.extraData))
       const n = rounds.shift()
-      if (n === undefined) return turn('fn view() {}')
-      const toolCalls = Array.from({length: n}, () => ({id: 'c' + id++, name: SEARCH_TOOL_NAME, arguments: '{"query":"q"}'}))
-      return turn('', {finishReason: 'tool_calls', toolCalls})
-    }],
-    [DeepSeekEngine.prototype, 'runToolCall', async call => {
-      ran++
-      return {role: 'tool', tool_call_id: call.id, content: 'found'}
-    }]
+      if (n === undefined) return {responseCode: 200, result: said('fn view() {}')}
+      const calls = Array.from({length: n}, (_, index) => ({index, id: 'c' + id++, type: 'function',
+        function: {name: SEARCH_TOOL_NAME, arguments: '{"query":"q"}'}}))
+      return {responseCode: 200, result: sse({tool_calls: calls}, 'tool_calls') + 'data: [DONE]\n\n'}
+    })],
+    [web, 'webSearch', async () => { ran++; return 'found' }]
   ], async () => {
-    const result = await engine.runCodeWorkflow(request('x'), () => {})
+    const result = await generateProgram(request('x'), () => {}, undefined, owner)
     assert.equal(result.text, 'fn view() {}')
     assert.equal(ran, 2, 'web searches that ran in one generation')
-    assert.equal(engine.lastToolRounds(), 2)
-    assert.equal(engine.isGenerating(), false)
+    assert.equal(result.toolRounds, 2)
+    const offered = sent.map(body => body.tools.some(tool => tool.function.name === SEARCH_TOOL_NAME))
+    assert.deepEqual(offered, [true, false, false], 'a used-up search is not offered')
   })
 }
 
 async function overlappingGenerations() {
-  await withTransport(async (engine, clients) => {
+  await withTransport(async clients => {
+    const aOwner = new OperationController(), bOwner = new OperationController()
     const aTokens = [], bTokens = [], aProgress = [], bProgress = []
-    const a = observe(engine.runCodeWorkflow(request('old'), t => aTokens.push(t), p => aProgress.push({...p})))
+    const a = observe(generateProgram(request('old'), t => aTokens.push(t), p => aProgress.push({...p}), aOwner, true))
     await until(() => clients[0]?.body, 'first generation starts')
     const aBytes = new TextEncoder().encode(sse({content: 'old café'}))
     const split = aBytes.indexOf(0xc3) + 1
     clients[0].emit(aBytes.slice(0, split))
-    const b = observe(engine.runCodeWorkflow(request('new'), t => bTokens.push(t), p => bProgress.push({...p})))
+    const b = observe(generateProgram(request('new'), t => bTokens.push(t), p => bProgress.push({...p}), bOwner))
     await until(() => clients[1]?.body, 'second generation starts')
+    assert.deepEqual(clients.map(c => c.body.reasoning_effort), ['low', 'none'])
     const bLine = sse({content: 'new '})
     clients[1].emit(bLine.slice(0, 19))
     clients[0].emit(aBytes.slice(split))
@@ -250,62 +228,61 @@ async function overlappingGenerations() {
     clients[1].emit(sse({reasoning_content: 'new reasoning'}))
     clients[0].emit(sse({reasoning_content: 'old reasoning'}))
     clients[1].answer('result', 22, 7, 12)
-    assert.equal((await promptly(b, 'new generation')).value.text, 'new result')
-    assert.equal(engine.isGenerating(), true, 'old operation is still active')
-    assert.equal(engine.lastInputTokens(), 22)
-    assert.equal(engine.lastCacheHitTokens(), 12)
+    const newer = (await promptly(b, 'new generation')).value
+    assert.equal(newer.text, 'new result')
+    assert.equal(clients[0].destroyed, 0, 'old operation is still active')
+    const usage = result => [result.inputTokens, result.outputTokens, result.cacheHitTokens, result.finishReason]
+    assert.deepEqual(usage(newer), [22, 7, 12, 'stop'])
     const bSnapshot = [bTokens.slice(), bProgress.slice()]
     clients[1].emit(sse({content: 'queued after success', reasoning_content: 'late'}), true)
     clients[0].answer(' result', 11, 3, 5)
     const old = (await promptly(a, 'old generation')).value
     assert.equal(old.text, 'old café result')
-    assert.equal(old.inputTokens, 11)
-    assert.equal(old.outputTokens, 3)
+    assert.deepEqual(usage(old), [11, 3, 5, 'stop'])
     assert.deepEqual(aTokens, ['old café', ' result'])
     assert.deepEqual(bTokens, ['new ', 'result'])
     assert.deepEqual([bTokens, bProgress], bSnapshot, 'queued callbacks after success are ignored')
     assert.deepEqual(aProgress.map(p => p.phase), ['request', 'thinking'])
     assert.deepEqual(bProgress.map(p => p.phase), ['request', 'thinking'])
-    assert.equal(engine.lastInputTokens(), 22, 'older completion cannot overwrite newer metrics')
-    assert.equal(engine.lastCacheHitTokens(), 12)
-    assert.equal(engine.lastFinishReason(), 'stop')
+    assert.deepEqual(usage(newer), [22, 7, 12, 'stop'], 'older completion cannot overwrite newer metrics')
   })
 }
 
 async function sideCallsOverlap() {
-  await withTransport(async (engine, clients) => {
-    engine.setThinking(true)
+  await withTransport(async clients => {
+    const owner = new OperationController()
     const tokens = [], progress = [], sketchText = []
-    const generation = observe(engine.runCodeWorkflow(request('program'), t => tokens.push(t), p => progress.push({...p})))
+    const generation = observe(generateProgram(request('program'), t => tokens.push(t), p => progress.push({...p}), owner, true))
     await until(() => clients[0]?.body, 'generation starts')
     const line = sse({content: 'program '})
     clients[0].emit(line.slice(0, 17))
-    const sketch = observe(engine.extractSketch('system', 'sketch', text => sketchText.push(text)))
-    const template = observe(engine.extractTemplateContent('system', 'template', 100))
+    const sketch = observe(extractSketch('system', 'sketch', text => sketchText.push(text), false, owner))
+    const template = observe(extractTemplateContent('system', 'template', 100, undefined, false, owner))
     await until(() => clients.length === 3 && clients.every(c => c.body), 'side calls overlap generation')
-    assert.equal(await engine.extractUiNeeds('busy'), null, 'UI-needs retains its idle-only gate')
+    assert.equal(await extractUiNeeds('busy'), null, 'UI-needs retains its idle-only gate')
     assert.equal(clients.length, 3)
-    assert.equal(clients[0].body.thinking.type, 'enabled')
-    assert.equal(clients[1].body.thinking.type, 'disabled')
-    assert.equal(clients[2].body.thinking.type, 'disabled')
+    assert.equal(clients[0].body.reasoning_effort, 'low')
+    assert.equal(clients[1].body.reasoning_effort, 'none')
+    assert.equal(clients[2].body.reasoning_effort, 'none')
     clients[1].emit(sse({content: '{"needs":'}))
     clients[0].emit(line.slice(17))
     clients[2].answer('{"title":"Template"}', 2, 3)
     assert.equal((await promptly(template, 'template')).value, '{"title":"Template"}')
-    assert.equal(engine.isGenerating(), true, 'template completion leaves generation active')
+    assert.equal(clients[0].destroyed, 0, 'template completion leaves generation active')
     clients[0].answer('source', 17, 4, 8)
-    assert.equal((await promptly(generation, 'generation')).value.text, 'program source')
-    assert.equal(engine.isGenerating(), true, 'sketch still owns its operation')
+    const result = (await promptly(generation, 'generation')).value
+    assert.equal(result.text, 'program source')
+    assert.equal(clients[1].destroyed, 0, 'sketch still owns its operation')
     clients[1].answer('[]}', 3, 2)
     assert.equal((await promptly(sketch, 'sketch')).value, '{"needs":[]}')
     assert.deepEqual(sketchText, ['{"needs":', '{"needs":[]}'])
     assert.deepEqual(tokens, ['program ', 'source'])
     assert.deepEqual(progress.map(p => p.phase), ['request'])
-    assert.equal(engine.lastInputTokens(), 17, 'side calls do not publish generation metrics')
-    assert.deepEqual(engine.getSideCalls().map(c => [c.purpose, c.inputTokens, c.ok]), [
+    assert.equal(result.inputTokens, 17, 'side calls do not publish generation metrics')
+    assert.deepEqual(getSideCalls(owner).map(c => [c.purpose, c.inputTokens, c.ok]), [
       ['Text for the blocks', 2, true], ['Plan of needs', 3, true]
     ])
-    const uiNeeds = observe(engine.extractUiNeeds('idle'))
+    const uiNeeds = observe(extractUiNeeds('idle'))
     await until(() => clients[3]?.body, 'idle UI-needs starts')
     clients[3].answer('["numeric value display"]')
     assert.deepEqual((await promptly(uiNeeds, 'UI-needs')).value, ['numeric value display'])
@@ -313,17 +290,17 @@ async function sideCallsOverlap() {
 }
 
 const operations = [
-  ['generate', (engine, owner, tokens, progress) => engine.runCodeWorkflow(request('generate'), t => tokens.push(t), p => progress.push({...p}), owner)],
-  ['sketch', (engine, owner, tokens) => engine.extractSketch('system', 'sketch', t => tokens.push(t), false, owner)],
-  ['template', (engine, owner) => engine.extractTemplateContent('system', 'template', 100, 'Text', false, owner)]
+  ['generate', (owner, tokens, progress) => generateProgram(request('generate'), t => tokens.push(t), p => progress.push({...p}), owner)],
+  ['sketch', (owner, tokens) => extractSketch('system', 'sketch', t => tokens.push(t), false, owner)],
+  ['template', (owner) => extractTemplateContent('system', 'template', 100, 'Text', false, owner)]
 ]
 
 async function cancellationDestroysTransport() {
   for (const [name, start] of operations) {
-    await withTransport(async (engine, clients) => {
+    await withTransport(async clients => {
       const owner = new OperationController()
       const tokens = [], progress = []
-      const result = observe(start(engine, owner, tokens, progress))
+      const result = observe(start(owner, tokens, progress))
       await until(() => clients[0]?.body, name + ' starts')
       clients[0].emit(sse({content: 'before'}))
       const snapshot = [tokens.slice(), progress.slice()]
@@ -334,96 +311,88 @@ async function cancellationDestroysTransport() {
       clients[0].emit(sse({content: 'queued', reasoning_content: 'queued'}), true)
       await cancelled(result, name + ' cancellation with a pending transport')
       assert.deepEqual([tokens, progress], snapshot, name + ' ignores queued callbacks')
-      assert.equal(engine.isGenerating(), false)
-      assert.deepEqual(engine.getSideCalls(), [], 'cancelled work is not recorded as a fallback')
+      assert.deepEqual(getSideCalls(owner), [], 'cancelled work is not recorded as a fallback')
       assert.equal(owner.callbacks.length, 0, 'owner listener is released')
       clients[0].finish()
       await new Promise(resolve => setImmediate(resolve))
-      assert.equal(engine.lastInputTokens(), 0, 'late transport completion publishes no metrics')
+      assert.deepEqual(getSideCalls(owner), [], 'late transport completion records nothing')
     })
   }
 }
 
 async function oldCancellationCannotStopNew() {
-  await withTransport(async (engine, clients) => {
+  await withTransport(async clients => {
     const oldOwner = new OperationController(), newOwner = new OperationController()
     const oldText = [], newText = [], newProgress = []
-    const old = observe(engine.extractSketch('system', 'chat plan', t => oldText.push(t), false, oldOwner))
+    const old = observe(extractSketch('system', 'chat plan', t => oldText.push(t), false, oldOwner))
     await until(() => clients[0]?.body, 'old chat-side operation starts')
     clients[0].emit(sse({content: 'old'}))
-    const next = observe(engine.runCodeWorkflow(request('Generate handoff'), t => newText.push(t), p => newProgress.push({...p}), newOwner))
+    const next = observe(generateProgram(request('Generate handoff'), t => newText.push(t), p => newProgress.push({...p}), newOwner))
     await until(() => clients[1]?.body, 'new Generate operation starts')
     oldOwner.cancel()
     await cancelled(old, 'old chat-side operation')
-    engine.stop(oldOwner)
+    oldOwner.cancel()
     assert.equal(clients[1].destroyed, 0, 'old owner cannot destroy the new transport')
-    assert.equal(engine.isGenerating(), true)
     clients[0].emit(sse({content: 'late old', reasoning_content: 'late'}), true)
     clients[0].finish()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(clients[1].destroyed, 0, 'old finally cannot clean up the new transport')
     clients[1].answer('new source', 31, 9, 4)
-    assert.equal((await promptly(next, 'Generate handoff')).value.text, 'new source')
+    const result = (await promptly(next, 'Generate handoff')).value
+    assert.equal(result.text, 'new source')
     assert.deepEqual(oldText, ['old'])
     assert.deepEqual(newText, ['new source'])
     assert.deepEqual(newProgress.map(p => p.phase), ['request'])
-    assert.equal(engine.lastInputTokens(), 31)
-    assert.deepEqual(engine.getSideCalls(), [])
+    assert.equal(result.inputTokens, 31)
+    assert.deepEqual(getSideCalls(oldOwner), [])
+    assert.deepEqual(getSideCalls(newOwner), [])
     assert.equal(newOwner.isCancelled(), false, 'completion does not cancel the caller')
     assert.equal(newOwner.callbacks.length, 0, 'successful owner listener is released')
   })
 }
 
-async function scopedStop() {
-  await withTransport(async (engine, clients) => {
+async function sharedOwnerCancellation() {
+  await withTransport(async clients => {
     const owner = new OperationController(), other = new OperationController()
-    const first = observe(engine.extractSketch('system', 'first', () => {}, false, owner))
-    const second = observe(engine.extractTemplateContent('system', 'second', 100, 'Text', false, owner))
-    const third = observe(engine.runCodeWorkflow(request('other'), () => {}, () => {}, other))
-    const unowned = observe(engine.extractTemplateContent('system', 'unowned', 100))
+    const first = observe(extractSketch('system', 'first', () => {}, false, owner))
+    const second = observe(extractTemplateContent('system', 'second', 100, 'Text', false, owner))
+    const third = observe(generateProgram(request('other'), () => {}, () => {}, other))
+    const unowned = observe(extractTemplateContent('system', 'unowned', 100))
     await until(() => clients.length === 4 && clients.every(c => c.body), 'scoped operations start')
-    engine.stop(new OperationController())
+    new OperationController().cancel()
     assert.deepEqual(clients.map(c => c.destroyed), [0, 0, 0, 0], 'unknown scope is a no-op')
-    engine.stop(owner)
-    assert.deepEqual(clients.map(c => c.destroyed), [1, 1, 0, 0], 'stop targets every worker owned by the exact scope')
+    owner.cancel()
+    assert.deepEqual(clients.map(c => c.destroyed), [1, 1, 0, 0], 'the caller cancels all operations it owns')
     await cancelled(first, 'first scoped operation')
     await cancelled(second, 'second scoped operation')
-    assert.equal(owner.isCancelled(), false, 'engine stop does not cancel the caller controller')
-    assert.equal(engine.isGenerating(), true)
-    engine.stop(owner)
-    engine.stop()
-    await cancelled(third, 'unscoped stop owned operation')
-    await cancelled(unowned, 'unscoped stop unowned operation')
-    assert.deepEqual(clients.map(c => c.destroyed), [1, 1, 1, 1])
-    engine.stop()
-    const fresh = observe(engine.runCodeWorkflow(request('fresh'), () => {}, () => {}, owner))
-    await until(() => clients[4]?.body, 'stopped owner can start a fresh worker')
-    clients[4].answer('fresh')
-    assert.equal((await promptly(fresh, 'fresh worker')).value.text, 'fresh')
+    other.cancel()
+    await cancelled(third, 'independently cancelled operation')
+    assert.deepEqual(clients.map(c => c.destroyed), [1, 1, 1, 0])
+    clients[3].answer('unowned')
+    assert.equal((await promptly(unowned, 'unowned operation')).value, 'unowned')
   })
 }
 
 async function cancellationBeforeStart() {
-  await withTransport(async (engine, clients) => {
+  await withTransport(async clients => {
     const owner = new OperationController()
     owner.cancel()
     for (const [name, start] of operations) {
-      await cancelled(observe(start(engine, owner, [], [])), name + ' pre-cancelled owner')
+      await cancelled(observe(start(owner, [], [])), name + ' pre-cancelled owner')
     }
     const immediateOwner = new OperationController()
-    const immediate = observe(engine.runCodeWorkflow(request('not started'), () => assert.fail('cancelled token'), () => assert.fail('cancelled progress'), immediateOwner))
-    immediateOwner.cancel()
-    await cancelled(immediate, 'cancelled before operation microtask')
+    const immediate = observe(generateProgram(request('not started'), () => assert.fail('cancelled token'), () => immediateOwner.cancel(), immediateOwner))
+    await cancelled(immediate, 'cancelled by initial progress callback')
     assert.equal(clients.length, 0, 'cancelled operations never create a transport')
   })
 }
 
 async function cancellationInsideCallbacks() {
   for (const phase of ['token', 'thinking']) {
-    await withTransport(async (engine, clients) => {
+    await withTransport(async clients => {
       const owner = new OperationController()
       const tokens = [], progress = []
-      const result = observe(engine.runCodeWorkflow(request(phase), token => {
+      const result = observe(generateProgram(request(phase), token => {
         tokens.push(token)
         if (phase === 'token') owner.cancel()
       }, p => {
@@ -439,18 +408,19 @@ async function cancellationInsideCallbacks() {
   }
 }
 
-async function staleSideCalls() {
-  await withTransport(async (engine, clients) => {
-    const old = observe(engine.extractTemplateContent('system', 'old metrics', 100))
+async function isolatedSideCallLedgers() {
+  await withTransport(async clients => {
+    const oldOwner = new OperationController(), newOwner = new OperationController()
+    const old = observe(extractTemplateContent('system', 'old metrics', 100, 'Old run', false, oldOwner))
     await until(() => clients[0]?.body, 'old side call starts')
-    engine.clearSideCalls()
-    const next = observe(engine.extractTemplateContent('system', 'new metrics', 100, 'New run'))
+    const next = observe(extractTemplateContent('system', 'new metrics', 100, 'New run', false, newOwner))
     await until(() => clients[1]?.body, 'new side call starts')
     clients[1].answer('new', 9, 2)
     assert.equal((await promptly(next, 'new side call')).value, 'new')
     clients[0].answer('old', 99, 20)
     assert.equal((await promptly(old, 'old side call')).value, 'old')
-    assert.deepEqual(engine.getSideCalls().map(c => [c.purpose, c.inputTokens]), [['New run', 9]], 'old completion cannot repopulate a new run ledger')
+    assert.deepEqual(getSideCalls(newOwner).map(c => [c.purpose, c.inputTokens]), [['New run', 9]], 'old completion cannot change the new run ledger')
+    assert.deepEqual(getSideCalls(oldOwner).map(c => [c.purpose, c.inputTokens]), [['Old run', 99]])
   })
 }
 
@@ -590,16 +560,15 @@ async function cancelledDiscoveryCannotResumeGeneration() {
       [sdkEmbedding, 'findSdkFunctionByEmbedding', () => { entered.resolve(); return pending.promise }],
       [intentEmbedding, 'findIntentFunctionByEmbedding', () => { entered.resolve(); return pending.promise }]
     ], async () => {
-      await withTransport(async (engine, clients) => {
+      await withTransport(async clients => {
         const owner = new OperationController(), progress = [], tokens = []
-        const result = observe(engine.runCodeWorkflow(request('discover'), t => tokens.push(t), p => progress.push({...p}), owner))
+        const result = observe(generateProgram(request('discover'), t => tokens.push(t), p => progress.push({...p}), owner))
         await until(() => clients[0]?.body, 'discovery generation starts')
-        clients[0].emit(sse({tool_calls: [{index: 0, id: 'lookup', function: {name, arguments: '{"need":"need"}'}}]}, 'tool_calls'))
+        clients[0].emit(sse({tool_calls: [{index: 0, id: 'lookup', type: 'function', function: {name, arguments: '{"need":"need"}'}}]}, 'tool_calls'))
         clients[0].finish()
         await promptly(entered.promise, name + ' discovery starts')
         owner.cancel()
         await cancelled(result, name + ' generation interrupted during discovery')
-        assert.equal(engine.isGenerating(), false)
         const snapshot = progress.slice()
         resetToolLog()
         pending.resolve([])
@@ -608,7 +577,6 @@ async function cancelledDiscoveryCannotResumeGeneration() {
         assert.deepEqual(progress, snapshot, 'late discovery cannot publish progress')
         assert.deepEqual(tokens, [])
         assert.deepEqual(toolCalls(), [])
-        assert.equal(engine.lastToolRounds(), 0, 'cancelled generation cannot publish metrics')
       })
     })
   }
@@ -688,9 +656,9 @@ async function inferenceServerContract() {
 }
 
 ;(async () => {
-  const tests = [inferenceServerContract,typedWriterTurns,cancellationContract, searchBudget, overlappingGenerations, sideCallsOverlap,
-    cancellationDestroysTransport, oldCancellationCannotStopNew, scopedStop, cancellationBeforeStart,
-    cancellationInsideCallbacks, staleSideCalls, discoveryBoundaries, discoveryUnavailable, intentLimitPerModel,
+  const tests = [inferenceServerContract, typedWriterTurns, cancellationContract, searchBudget, overlappingGenerations, sideCallsOverlap,
+    cancellationDestroysTransport, oldCancellationCannotStopNew, sharedOwnerCancellation, cancellationBeforeStart,
+    cancellationInsideCallbacks, isolatedSideCallLedgers, discoveryBoundaries, discoveryUnavailable, intentLimitPerModel,
     cancelledDiscoveryCannotResumeGeneration]
   let failures = 0
   await patched([[settings, 'getApiKey', () => 'sk-test'], [settings, 'hasApiKey', () => true], [settings, 'hasExaKey', () => true]], async () => {
@@ -706,4 +674,4 @@ async function inferenceServerContract() {
   })
   assert.equal(failures, 0, 'request ownership regression failures')
   console.log('deepseek-guard-check: ok (' + tests.length + ' checks)')
-})().catch(e => { console.error(e); process.exitCode = 1 })
+})().catch(e => { console.error(e); process.exitCode = 1 }).finally(finish)

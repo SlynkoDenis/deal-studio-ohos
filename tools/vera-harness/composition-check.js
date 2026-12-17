@@ -4,7 +4,9 @@
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
 const compose = loadVera('VeraSectionCompose')
-const {deepseek} = loadVera('DeepSeekEngine')
+const {client, said} = require('./http-fixture')
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
 const {settings} = loadVera('SettingsStore')
 const C = loadVera('VeraComposition')
 const T = loadVera('VeraTemplates')
@@ -14,9 +16,8 @@ const {UiHostEnvironment, decodeVeraUi} = loadVera('VeraUi')
 
 settings.getSelectorKey = () => 'test-key'
 settings.hasExaKey = () => false
-const rowsAnswer = {title: 'Books', section2_items: [['Dune', 'Sand.'], ['Emma', 'Manners.'], ['Ulysses', 'Dublin.']], section1_items: [['Milk', '2 L'], ['Eggs', '12'], ['Bread', '']]}
+settings.getApiKey = () => 'fixture'
 const lower = 'return query.length() === 0 || strings.contains(strings.toLowerCase(label), strings.toLowerCase(query));'
-deepseek.extractTemplateContent = async () => JSON.stringify(Object.assign({holes: {rowMatches2: lower}}, rowsAnswer))
 
 function jev(sections, layout) {
   const answers = {}
@@ -109,7 +110,10 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
 
   // end to end with a stub selector: the added block gets its own text, the screen rebuilds, a "none" falls through
   let asked = 0
-  deepseek.extractTemplateContent = async () => { asked++; return JSON.stringify({section1_done_label: 'Ticked', section1_total_label: 'All', section1_left_label: 'To go'}) }
+  globalThis.__veraHttp = () => client(() => {
+    asked++
+    return {responseCode: 200, result: said(JSON.stringify({section1_done_label: 'Ticked', section1_total_label: 'All', section1_left_label: 'To go'}))}
+  })
   let r = await C.editComposition('show how many are done', check, 'deepseek', async () => e = C.readEditAnswer(answer('add_block', 'none', 'list_summary'), check))
   assert.equal(r.applied, true); assert.equal(asked, 1); assert.match(r.source, /"Ticked"/); assert.ok(r.vbc2.length > 0)
   assert.deepEqual(r.composition.kinds(), ['checklist', 'list_summary'])
@@ -120,4 +124,4 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
   r = await C.editComposition('remove the list', check, 'deepseek', async () => C.readEditAnswer(answer('remove_block', 'checklist', 'none'), check))
   assert.equal(r.applied, false, 'the last block stays: the model refines instead')
   console.log('composition-check ok')
-})().catch(e => { console.error(e); process.exit(1) })
+})().catch(e => { console.error(e); process.exitCode = 1 }).finally(finish)

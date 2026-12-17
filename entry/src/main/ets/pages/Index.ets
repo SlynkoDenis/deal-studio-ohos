@@ -119,10 +119,6 @@ export struct Index {
     this.pathStack.pushPath({ name: 'chat', param: nav })
   }
 
-  private openHistory(): void {
-    this.pathStack.pushPath({ name: 'chatList', param: new AppRouteParams() })
-  }
-
   private openApps(): void {
     this.pathStack.pushPath({ name: 'apps', param: new AppRouteParams() })
   }
@@ -200,14 +196,15 @@ export struct Index {
       .backgroundColor(app.secondaryFill)
       .accessibilityText('Settings')
       .onClick(() => { openSettings(this.pathStack) })
-      Button({ type: ButtonType.Circle }) {
-        // The button follows the mode: chats' history for Chat, the apps made so far for App.
-        SymbolGlyph($r(this.makeApp ? 'sys.symbol.square_grid_2x2' : 'sys.symbol.clock')).fontSize(20).fontColor([app.inkStrong])
+      if (this.makeApp) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.square_grid_2x2')).fontSize(20).fontColor([app.inkStrong])
+        }
+        .width(44).height(44)
+        .backgroundColor(app.secondaryFill)
+        .accessibilityText('My apps')
+        .onClick(() => { this.openApps() })
       }
-      .width(44).height(44)
-      .backgroundColor(app.secondaryFill)
-      .accessibilityText(this.makeApp ? 'My apps' : 'Chat history')
-      .onClick(() => { if (this.makeApp) { this.openApps() } else { this.openHistory() } })
     }
     .width('100%')
     .height(56)

@@ -1,4 +1,4 @@
-// The phone's function lookup (find_intent_function / find_sdk_function, DeepSeekEngine.ets's discoveryToolResult) on the
+// The phone's function lookup (find_intent_function / find_sdk_function, VeraGeneration.ets's discoveryToolResult) on the
 // host: the app's own index and embedding code, with stand-ins only for what a phone alone has.
 //
 //   const lookup = require('./host-lookup')
@@ -150,7 +150,7 @@ function install(options) {
     'libllama.so': Object.assign({default: nativeLlama}, nativeLlama),
     '@kit.LocalizationKit': {resourceManager},
     '@kit.CoreFileKit': {fileIo},
-    '@kit.ArkTS': {util: {TextDecoder: {create: () => ({decodeToString: bytes => Buffer.from(bytes).toString('utf8')})},
+    '@kit.ArkTS': {util: {generateRandomUUID: require('node:crypto').randomUUID, TextDecoder: {create() { const decoder = new TextDecoder(); return {decodeToString: (bytes, options) => decoder.decode(bytes, options)} } },
       TextEncoder: class { encodeInto(s) { return new Uint8Array(Buffer.from(s, 'utf8')) } }}},
     '@kit.AbilityKit': {insightIntentDriver: {GetInsightIntentFlag: {GET_FULL_INSIGHT_INTENT: 1, GET_SUMMARY_INSIGHT_INTENT: 2},
       getAllInsightIntentInfo: async () => registry}},
@@ -171,16 +171,16 @@ function ready() {
   return readiness
 }
 
-/** What the phone's lookup answers for one query, as DeepSeekEngine.ets's discoveryToolResult gives it. */
+/** What the phone's lookup answers for one query, as VeraGeneration.ets's discoveryToolResult gives it. */
 async function find(tool, query) {
   await ready()
   const {loadVera} = require('./source-loader')
-  return loadVera('DeepSeekEngine').discoveryToolResult(tool, query, 0)
+  return loadVera('VeraGeneration').discoveryToolResult(tool, query, 0)
 }
 
 /**
  * The functions an answer names, in its order: an SDK result's `target`, an intent result's address (its `call`, as
- * DeepSeekEngine.ets's intentResultsJson writes it, kind first). [] for an answer without results.
+ * VeraGeneration.ets's intentResultsJson writes it, kind first). [] for an answer without results.
  */
 function answerTargets(text) {
   let body

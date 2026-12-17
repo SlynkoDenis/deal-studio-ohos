@@ -23,13 +23,16 @@ const lively = (() => { const i = args.indexOf('--lively'); if (i < 0) return fa
 if (!out || !seedFile || !hostLookupDir) { console.error('usage: chat-run.js -o OUTDIR -p SEEDS.tsv [-n TURNS] [-j JOBS] --host-lookup DIR [label ...]'); process.exit(2) }
 
 // Stand-ins before anything is loaded: the phone's lookup on the host, then the http module on fetch with the recorder.
-require('./host-lookup').install({phoneFiles: hostLookupDir})
+const lookup = require('./host-lookup')
+lookup.install({phoneFiles: hostLookupDir})
 const tap = require('./model-tap')
 tap.install()
 const {loadVera} = require('./source-loader')
 const {settings} = loadVera('SettingsStore')
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
 Object.assign(settings, {getApiKey: () => process.env.ARKESTR_API_KEY || '', getBaseUrl: () => 'https://api.deepseek.com',
-  getModel: () => 'deepseek-flash', getExaKey: () => process.env.EXA_API_KEY || ''})
+  getCloudModel: () => 'deepseek-flash', getExaKey: () => process.env.EXA_API_KEY || ''})
 const chat = loadVera('VeraChat')
 const {ReplyStats} = loadVera('VeraChatStats')
 
@@ -72,14 +75,16 @@ async function one([label, seed]) {
   fs.mkdirSync(dir, {recursive: true})
   const log = {asks: [], seq: 0, task: 'chat'}
   if (style) log.asks.push({kind: 'style', seq: log.seq++, style})
+  const chatId = require('node:crypto').randomUUID()
   const history = []
   let said = 0
   try {
     for (let t = 0; t < turns; t++) {
       const message = await person(seed, history, style)
       if (!message) break
-      history.push(Object.assign(new chat.ChatTurn(), {messageId: history.length + 1, role: 'user', text: message}))
-      const reply = await tap.run(log, () => chat.chatReply(history, () => {}, () => {}, new ReplyStats()))
+      const input = Object.assign(new chat.ChatTurn(), {messageId: history.length + 1, role: 'user', text: message})
+      history.push(input)
+      const reply = await tap.run(log, () => chat.chatReply(chatId, input, () => {}, () => {}, new ReplyStats()))
       const parsed = chat.parseReply(reply, true)
       log.asks.push({kind: 'turn', seq: log.seq++, turn: t, message, reply, error: parsed.error, widget: parsed.appDescription.length > 0})
       history.push(Object.assign(new chat.ChatTurn(), {messageId: history.length + 1, role: 'assistant', text: reply}))
@@ -94,6 +99,7 @@ async function one([label, seed]) {
 
 ;(async () => {
   fs.mkdirSync(out, {recursive: true})
+  if (seeds.length > 0) await lookup.ready()
   const queue = seeds.slice()
   await Promise.all(Array.from({length: Math.min(jobs, queue.length)}, async () => { while (queue.length) await one(queue.shift()) }))
-})()
+})().catch(error => { console.error(error); process.exitCode = 1 }).finally(finish)

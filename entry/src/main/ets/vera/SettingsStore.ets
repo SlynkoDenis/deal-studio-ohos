@@ -216,7 +216,7 @@ export class SettingsStore {
   /** Whether the cloud can be asked: a new screen's plan always is, whatever answers the rest. */
   hasCloudKey(): boolean { return this.getApiKey().length > 0 }
 
-  /** Every model request but a new screen's plan (DeepSeekEngine's CLOUD_ONLY) goes to the model on the phone (LocalModel.ets). */
+  /** Prefer the model on the phone where the request supports it. Plans still use the cloud. */
   useLocalModel(): boolean {
     if (!this.loaded) { this.load() }
     return this.localModel === '1'

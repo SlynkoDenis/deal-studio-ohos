@@ -4,7 +4,8 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const {loadVera} = require('./codeask-test-loader')
+const {loadVera, sourceRoot} = require('./source-loader')
+const {client} = require('./http-fixture')
 const {needsOf} = require('./needs-lib')
 const {AgentHost, defaultBlockFill} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
@@ -18,7 +19,6 @@ const {settings} = loadVera('SettingsStore')
 const {serviceNotes} = loadVera('ServiceHealth')
 const {toolCalls} = loadVera('ToolLog')
 const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript')
-const {sourceRoot} = require('./codeask-test-loader')
 
 const fixture = (label, file) => fs.readFileSync(path.join(__dirname, 'compose', label, file), 'utf8')
 const says = (choice, confidence = 0.9) => ({type: 'choice', choice, confidence})
@@ -123,10 +123,12 @@ async function networkCancellationChecks() {
   const search = networkSource('VeraWebSearch')
   const proxy = networkSource('JevProxy', {'./VeraWebSearch': search})
   const compose = networkSource('VeraCompose', {'./VeraWebSearch': search, './JevProxy': proxy})
-  const body = count => JSON.stringify({state: 'packing checklist', questions: Object.fromEntries(
-    Array.from({length: count}, (_, i) => ['ready.' + i, {type: 'choice', criteria: {checklist: 'packing', note: 'prose'}}]))})
+  const body = count => JSON.stringify({model: 'jev-latest', state: 'packing checklist', questions: Object.fromEntries(
+    Array.from({length: count}, (_, i) => ['ready.' + i, {type: 'choice', instructions: 'Which?', criteria: {checklist: 'packing', note: 'prose'}}]))})
   const exaResponse = {responseCode: 200, result: JSON.stringify({results: [{title: 'Packing', url: 'https://example.test/packing', text: 'Bring water'}]})}
-  const jevResponse = {responseCode: 200, result: '{"answers":{"ready.0":{"choice":"checklist","confidence":1}}}'}
+  const jevResponse = {responseCode: 200, result: JSON.stringify({model: 'jev-latest',
+    answers: {'ready.0': {type: 'choice', choice: 'checklist', confidence: 1, probabilities: {checklist: 1, note: 0}}},
+    usage: {input_tokens: 1, output_tokens: 1}})}
   const cloudResponse = {responseCode: 200, result: JSON.stringify({choices: [{message: {content: 'A'}}]})}
   let count = 0
   const test = async (label, run) => {
@@ -148,10 +150,7 @@ async function networkCancellationChecks() {
       await patched([[settings, 'useJevProxy', () => mode === 'proxy']], async () => {
         await test(mode + ' successful control', async () => {
           let requests = 0, destroyed = 0
-          await patched([[globalThis, '__veraHttp', () => ({
-            request() { requests++; return Promise.resolve(response) },
-            destroy() { destroyed++ }
-          })]], async () => {
+          await patched([[globalThis, '__veraHttp', () => client(async () => { requests++; return response }, () => { destroyed++ })]], async () => {
             const result = await invoke(new OperationController())
             if (mode === 'exa') assert.match(result, /Bring water/)
             else assert.equal(JSON.parse(result).answers['ready.0'].choice, 'checklist')
@@ -174,14 +173,17 @@ async function networkCancellationChecks() {
             await patched([[globalThis, '__veraHttp', () => {
               const response = deferred()
               const client = {response, destroyed: 0, url: '', options: null,
+                on() {}, off() {},
                 request(url, options) { client.url = url; client.options = options; return response.promise },
+                requestInStream(url, options) { return client.request(url, options) },
                 destroy() { client.destroyed++ }
               }
               clients.push(client)
               return client
             }]], async () => {
               const pending = observe(invoke(cancellation))
-              await drain()
+              const deadline = Date.now() + 2000
+              while (clients.length === 0 && Date.now() < deadline) await drain()
               assert.equal(clients.length, mode === 'proxy' ? 4 : 1)
               for (const client of clients) {
                 assert.equal(client.destroyed, 0)
@@ -193,8 +195,8 @@ async function networkCancellationChecks() {
                   assert.equal(client.url, 'https://cloud.example.test/v1/chat/completions')
                   assert.equal(JSON.parse(client.options.extraData).model, 'test-model')
                 } else {
-                  assert.equal(client.options.extraData, body(1))
-                  assert.equal(client.options.header.Authorization, 'Bearer test-selector-key')
+                  assert.deepEqual(JSON.parse(client.options.extraData), JSON.parse(body(1)))
+                  assert.equal(client.options.header.authorization, 'Bearer test-selector-key')
                 }
               }
               cancellation.cancel()
@@ -313,16 +315,10 @@ async function agentCancellationChecks() {
 }
 
 async function appHostOwnershipChecks() {
-  const {deepseek} = networkSource('DeepSeekEngine', {'@kit.ArkTS': {util: {TextDecoder: {
-    create(encoding) {
-      const decoder = new TextDecoder(encoding)
-      return {decodeToString: (bytes, options) => decoder.decode(bytes, options)}
-    }
-  }}}})
-  const {appBlockCalls} = networkSource('SectionFillApp', {'./DeepSeekEngine': {deepseek}})
-  const {appAgentHost} = networkSource('agent/AgentAppHost', {
-    '../DeepSeekEngine': {deepseek}, '../SectionFillApp': {appBlockCalls}
-  })
+  const {getSideCalls} = loadVera('VeraGeneration')
+  const {deepseek} = loadVera('DeepSeekEngine')
+  const {appBlockCalls} = loadVera('SectionFillApp')
+  const {appAgentHost} = loadVera('agent/AgentAppHost')
   const {BlockRequest} = loadVera('SectionFill')
   let requests = 0, destroyed = 0, beforeReply = () => {}
   await patched([
@@ -336,7 +332,7 @@ async function appHostOwnershipChecks() {
     [globalThis, '__veraHttp', () => {
       let listener
       return {
-        on(event, callback) { assert.equal(event, 'dataReceive'); listener = callback },
+        on(event, callback) { if (event === 'dataReceive') listener = callback },
         off() {},
         destroy() { destroyed++ },
         async requestInStream(url, options) {
@@ -345,7 +341,7 @@ async function appHostOwnershipChecks() {
           assert.equal(JSON.parse(options.extraData).model, 'test-model')
           beforeReply()
           const bytes = Buffer.from('data: ' + JSON.stringify({
-            choices: [{delta: {content: '{"title":"Ownership"}'}, finish_reason: 'stop'}],
+            choices: [{index: 0, delta: {content: '{"title":"Ownership"}'}, finish_reason: 'stop'}],
             usage: {prompt_tokens: 17, completion_tokens: 3, prompt_cache_hit_tokens: 5}
           }) + '\n\ndata: [DONE]\n\n')
           listener(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
@@ -360,7 +356,6 @@ async function appHostOwnershipChecks() {
     const calls = appBlockCalls(false, () => {}, () => false, originalController)
     const streamed = []
     assert.strictEqual(calls.cancellation, originalController)
-    deepseek.clearSideCalls()
     assert.equal(await host.askPlan('system', 'plan', text => streamed.push(text), false), '{"title":"Ownership"}')
     assert.deepEqual(streamed, ['{"title":"Ownership"}'])
     const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
@@ -377,17 +372,17 @@ async function appHostOwnershipChecks() {
     const holeRequest = Object.assign(new FunctionBodiesRequest(500), {functionHoles: task})
     assert.equal((await calls.handleCodeRequest(holeRequest)).holeBodies.size, 0, 'cloud JSON without holes yields an empty body map')
     await otherHost.handleCodeRequest(codeRequest)
-    const owned = deepseek.getSideCalls(originalController)
-    assert.deepEqual(owned.map(call => call.purpose), [
+    const owned = [...getSideCalls(originalController), ...deepseek.getSideCalls(originalController)]
+    assert.deepEqual(owned.map(call => call.purpose).sort(), [
       'Plan of needs', 'A section of its own', 'Text for the blocks', 'Text for the blocks', 'Function bodies for the blocks'
-    ])
+    ].sort())
     assert.ok(owned.every(call => call.ok))
     assert.deepEqual(owned.reduce((sum, call) => [sum[0] + call.inputTokens, sum[1] + call.cachedTokens,
       sum[2] + call.outputTokens], [0, 0, 0]), [85, 25, 15])
-    assert.equal(deepseek.getSideCalls().length, 6)
     const independent = deepseek.getSideCalls(otherOwner)
     assert.equal(independent.length, 1)
     assert.ok(!owned.includes(independent[0]), 'metrics exclude another operation owner')
+    assert.deepEqual(getSideCalls(new OperationController()), [])
     assert.deepEqual(deepseek.getSideCalls(new OperationController()), [])
 
     for (const withController of [false, true]) {
@@ -421,6 +416,8 @@ async function appHostOwnershipChecks() {
   return 17
 }
 
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
 ;(async () => {
   const cancellationChecks = await networkCancellationChecks() + await agentCancellationChecks() + await appHostOwnershipChecks()
   console.log('needs-choose-check cancellation: ' + cancellationChecks + ' passed')
@@ -553,4 +550,4 @@ async function appHostOwnershipChecks() {
   }
   align.setAlignEnabled(true)
   console.log('needs-choose-check ok')
-})().catch(e => { console.error(e); process.exit(1) })
+})().catch(e => { console.error(e); process.exitCode = 1 }).finally(finish)

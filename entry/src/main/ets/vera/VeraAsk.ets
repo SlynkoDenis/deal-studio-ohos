@@ -11,9 +11,8 @@
  * later, it is asked anew: "Another idea" that gave the same words looked broken.
  */
 
-import { http } from '@kit.NetworkKit'
 import { settings } from './SettingsStore'
-import { localChatBodyWithin } from './LocalModel'
+import { dealer, DealerStep, DealerWatch } from './DealerBridge'
 
 /** The program's address for this function; the compiler lets the `Vera.` prefix through without the SDK index. */
 export const ASK_TARGET: string = 'Vera.Ask.text'
@@ -61,58 +60,17 @@ export function askAllowed(now: number): boolean {
   return true
 }
 
-/** How long the model on the phone has, behind what it is already writing: up to 1200 tokens, slower than the cloud's 30 s. */
-const LOCAL_ASK_MS: number = 120000
-
 async function askModel(prompt: string, maxWords: number): Promise<string | null> {
-  let client = http.createHttp()
+  let step = new DealerStep()
+  step.maxTokens = Math.min(1200, Math.ceil(maxWords * 2.5) + 40)
+  step.temperature = 0.7
   try {
-    let messages: Record<string, Object>[] = []
-    let sys: Record<string, Object> = {}
-    sys['role'] = 'system'
-    sys['content'] = SYSTEM + ' Keep to ' + maxWords.toString() + ' words at most.'
-    messages.push(sys)
-    let usr: Record<string, Object> = {}
-    usr['role'] = 'user'
-    usr['content'] = prompt
-    messages.push(usr)
-    let payload: Record<string, Object> = {}
-    payload['model'] = settings.getModel()
-    payload['messages'] = messages
-    payload['stream'] = false
-    payload['temperature'] = 0.7
-    payload['max_tokens'] = Math.min(1200, Math.ceil(maxWords * 2.5) + 40)
-    if (settings.isDeepSeek()) {
-      let thinking: Record<string, Object> = {}
-      thinking['type'] = 'disabled'
-      payload['thinking'] = thinking
-    }
-    let resultText = ''
-    if (settings.useLocalModel()) {
-      resultText = await localChatBodyWithin(payload, LOCAL_ASK_MS)
-    } else {
-      let headers: Record<string, string> = {}
-      headers['Content-Type'] = 'application/json'
-      headers['Authorization'] = 'Bearer ' + settings.getApiKey()
-      let response = await client.request(settings.getBaseUrl() + '/chat/completions', {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(payload),
-        connectTimeout: 5000,
-        readTimeout: 30000
-      })
-      if ((response.responseCode as number) !== 200) { return null }
-      resultText = response.result as string
-    }
-    let parsed = JSON.parse(resultText) as Record<string, Object>
-    let choices = parsed['choices'] as Object[]
-    let message = (choices[0] as Record<string, Object>)['message'] as Record<string, Object>
-    let content = message['content']
-    return typeof content === 'string' ? (content as string).trim() : null
+    let system = SYSTEM + ' Keep to ' + maxWords.toString() + ' words at most.'
+    let reply = await dealer.ask('ask', system, prompt, step, new DealerWatch(), undefined,
+      settings.useLocalModel() ? 120000 : 35000)
+    return reply.text.trim()
   } catch (_e) {
     return null
-  } finally {
-    try { client.destroy() } catch (_e2) {}
   }
 }
 

@@ -1,15 +1,15 @@
 // Shared transport boundary for generation and structural edits.
-import { http } from '@kit.NetworkKit'
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
-import { requestWithCancellation } from './VeraWebSearch'
 import { noteService, httpFailure } from './ServiceHealth'
 import { settings } from './SettingsStore'
 import { askJevViaCloud } from './JevProxy'
 import { localJev } from './LocalJev'
 import { trace } from './VeraTiming'
+import { dealer, DealerError } from './DealerBridge'
 import { SelectorCall, beginSelectorCall, finishSelectorCall, selectorUsage, selectorLabel } from './SelectorMetrics'
 
-const JEV_ENDPOINT: string = 'https://api.typesafe.ai/v1/systemone'
+const JEV_BASE: string = 'https://api.typesafe.ai/v1/'
+const JEV_TIMEOUT_MS: number = 20000
 
 export async function askSelector(body: string, apiKey: string, cancellation?: OperationCancellation): Promise<string> {
   throwIfCancelled(cancellation)
@@ -52,33 +52,38 @@ async function sendSelector(body: string, apiKey: string, call: SelectorCall,
   if (call.backend === 'llm') { return askJevViaCloud(body, cancellation, call) }
   if (apiKey.length === 0) { return '' }
   try {
-    let headers: Record<string, string> = {}
-    headers['Content-Type'] = 'application/json'
-    headers['Authorization'] = 'Bearer ' + apiKey
     call.requests++
-    let response = await requestWithCancellation(JEV_ENDPOINT, {
-      method: http.RequestMethod.POST,
-      header: headers,
-      extraData: body,
-      expectDataType: http.HttpDataType.STRING,
-      connectTimeout: 5000,
-      readTimeout: 15000
-    }, cancellation)
-    selectorUsage(call, String(response.result), response.responseCode as number)
+    let answer = await dealer.decide(JEV_BASE, apiKey, body, cancellation, JEV_TIMEOUT_MS)
     throwIfCancelled(cancellation)
-    if ((response.responseCode as number) !== 200) {
-      console.warn('VERA-JEV http ' + (response.responseCode as number).toString() + ' bytes=' + body.length.toString() + ' ' +
-        String(response.result).substring(0, 300))
-      call.error = httpFailure(response.responseCode as number, String(response.result))
-      return ''
-    }
-    return response.result as string
+    selectorUsage(call, answer, 200)
+    return answer
   } catch (e) {
     throwIfCancelled(cancellation)
-    if ((e as Error).name === 'OperationCancelledError') { throw (e as Error) }
-    console.warn('VERA-JEV failed bytes=' + body.length.toString() + ': ' + (e as Error).message)
-    call.error = (e as Error).message
-    call.partial = true
+    let failure = e as DealerError
+    console.warn('VERA-JEV failed bytes=' + body.length.toString() + ' questions=' + questionShapes(body) + ': ' + failure.message)
+    if (failure.httpCode > 0) {
+      selectorUsage(call, failure.httpBody, failure.httpCode)
+      call.error = httpFailure(failure.httpCode, failure.httpBody)
+    } else {
+      call.error = failure.message
+      call.partial = true
+    }
     return ''
+  }
+}
+
+/** "name:type/options, ..." of a Jev request, for a log line. */
+function questionShapes(body: string): string {
+  try {
+    let questions = (JSON.parse(body) as Record<string, Object>)['questions'] as Record<string, Object>
+    return Object.keys(questions).map((name: string): string => {
+      let question = questions[name] as Record<string, Object>
+      let criteria = question['criteria']
+      let count = criteria === undefined || criteria === null ? 0 :
+        Array.isArray(criteria) ? (criteria as Object[]).length : Object.keys(criteria as Record<string, Object>).length
+      return name + ':' + String(question['type']) + '/' + count.toString()
+    }).join(', ')
+  } catch (_e) {
+    return '?'
   }
 }

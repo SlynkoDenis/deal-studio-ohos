@@ -1,6 +1,7 @@
 import { BlockCalls } from './SectionFill'
 import { CodeRequest, CodeRequestHandler, CodeResponse } from './codewriter/routing/CodeRequestRouter'
-import { deepseek, discoveryToolResult } from './DeepSeekEngine'
+import { deepseek } from './DeepSeekEngine'
+import { extractTemplateContent, discoveryToolResult } from './VeraGeneration'
 import { webSearch } from './VeraWebSearch'
 import { OperationCancellation, PredicateCancellation, throwIfCancelled } from './OperationCancellation'
 import { findSource, SourceFound } from './VeraSourceFind'
@@ -40,7 +41,7 @@ export function appBlockCalls(canSearch: boolean, status: (text: string) => void
   calls.content = async (system: string, user: string, budget: number): Promise<string | null> => {
     check()
     try {
-      return await deepseek.extractTemplateContent(system, user, budget, 'Text for the blocks', false, operation)
+      return await extractTemplateContent(system, user, budget, 'Text for the blocks', false, operation)
     } finally {
       check()
     }

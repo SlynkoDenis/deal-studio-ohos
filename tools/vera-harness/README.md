@@ -1,7 +1,7 @@
 # vera-harness
 
 The harness runs the current VERA-L compiler, VM, UI host, and decoder under Node.
-It requires no device, native build, or installation.
+It requires no device. Checks that exercise Dealer require its native Node addon.
 `source-loader.js` transpiles `entry/src/main/ets` directly in each process.
 It uses the existing `src/VeraSdkIndex.ts` stub to avoid native SDK dependencies.
 The harness does not read the historical `out` JavaScript copies.
@@ -27,12 +27,21 @@ selected writer on host or OHOS.
 `run-all.js` discovers every `*-check.js` and `*-suite.js` in this folder and runs it in its own process, then reports pass/fail/skip with timing:
 
 ```bash
-node tools/vera-harness/run-all.js                # ALL CHECKS, SEQUENTIALLY
+node tools/vera-harness/run-all.js                # run available checks sequentially
 node tools/vera-harness/run-all.js --list         # names and families
 node tools/vera-harness/run-all.js --family=runtime
 node tools/vera-harness/run-all.js --filter=host --jobs=2
 node tools/vera-harness/run-all.js --json=/tmp/vera-checks.json
 ```
+
+Build the production Dealer bridge as a Node addon for the model and chat storage integration checks. Use the same clean Dealer revision that you use with `tools/build-dealer.sh` for the phone (`DEALER_DIR` defaults to a compatible sibling checkout, `../dealer` or `../dev-dealer`, in both scripts):
+
+```bash
+DEALER_DIR=/path/to/dealer tools/dealer-host/build.sh /tmp/dealer.node
+VERA_DEALER_ADDON=/tmp/dealer.node node tools/vera-harness/run-all.js
+```
+
+These checks run the actual `libdealer` bridge and Dealer library, with canned network responses and temporary storage. Without the addon, `run-all.js` reports Dealer checks as skipped and a direct invocation of those checks fails with setup instructions. Live `chat-run.js`, `runtime-run.js`, and `source-run.js` also require `VERA_DEALER_ADDON`.
 
 Families are `runtime`, `visual`, `widget`, `prompt`, `agent`, `composition`, `live`, `ui`, `compiler` and `other`.
 

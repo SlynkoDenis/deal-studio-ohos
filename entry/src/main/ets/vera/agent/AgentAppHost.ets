@@ -3,7 +3,8 @@ import { AgentHost, HoleRecord, checkAgent, agentCancellation, lookupText } from
 import { BlockRequest, BlockFill, PreparedSections, fillSections, prepareSections, resumeSections } from '../SectionFill'
 import { appBlockCalls } from '../SectionFillApp'
 import { askJev } from '../VeraCompose'
-import { deepseek, discoveryToolResult } from '../DeepSeekEngine'
+import { deepseek } from '../DeepSeekEngine'
+import { extractSketch, discoveryToolResult } from '../VeraGeneration'
 import { settings } from '../SettingsStore'
 import { trace, traceLookup } from '../VeraTiming'
 import { OperationCancellation } from '../OperationCancellation'
@@ -22,7 +23,7 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.askPlan = async (system: string, user: string, onText: (soFar: string) => void, think: boolean): Promise<string | null> => {
     checkAgent(host)
     try {
-      return await deepseek.extractSketch(system, user, (text: string): void => {
+      return await extractSketch(system, user, (text: string): void => {
         if (!host.cancelled()) { onText(text) }
       }, think, operation)
     } finally {

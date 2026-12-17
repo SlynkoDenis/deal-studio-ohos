@@ -31,7 +31,7 @@ function deferred() {
 }
 function params(values = {}) {
   return { projectId: '', versionId: '', vbc2: '', shortcutMode: '', launchError: '',
-    baseVersionId: '', chatId: '', prompt: '', run: '', fromList: '', makeWidget: '', widgetFresh: '', formId: '', ...values };
+    baseVersionId: '', prompt: '', run: '', makeWidget: '', widgetFresh: '', formId: '', ...values };
 }
 const library = () => ({ name: 'library', param: params() });
 const projectPath = (id = project.id) => ({ name: 'project', param: params({ projectId: id }) });
@@ -92,6 +92,7 @@ function fixture(options = {}) {
       useLocalModel() { initialization.push('modelCheck'); return false; }
     } },
     '../vera/LocalJev': { localJev: { prepare() { initialization.push('selector'); } } },
+    '../vera/DealerBridge': { dealer: { init() { initialization.push('dealer'); } } },
     '../vera/FormBindings': { formBindings: { init() { initialization.push('bindings'); } },
       async refreshFormBindings() { initialization.push('refreshBindings'); } },
     '../vera/FormUpdater': {
@@ -544,7 +545,7 @@ async function test(name, run) {
     for (const name of guards) { f.ability[name] = () => assert.fail('CALL must skip ' + name); }
     f.ability.onCreate(callWant, callLaunch);
     f.ability.onNewWant(callWant, callLaunch);
-    const runtimeInitialization = ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'coverage', 'callee',
+    const runtimeInitialization = ['settings', 'store', 'dealer', 'bindings', 'host', 'reader', 'barrier', 'coverage', 'callee',
       'removeListener', 'liveListener'];
     assert.deepEqual(f.initialization, runtimeInitialization);
     assert.equal(f.readCommitted('project/version'), 'project/version');
@@ -1116,10 +1117,14 @@ async function test(name, run) {
     assert.match(source, /\.onSubmit\(\(\) => \{ this\.submit\(this\.draft\) \}\)/);
     assert.match(source, /\.onClick\(\(\) => \{ this\.submit\(this\.draft\) \}\)/);
     assert.match(source, /\.onClick\(\(\) => \{ this\.submit\(starter\.text\(this\.starterEnglish\)\.prompt\) \}\)/);
-    assert.match(source, /if \(this\.makeApp\) \{ this\.openApps\(\) \} else \{ this\.openHistory\(\) \}/);
+    const topBar = source.slice(source.indexOf('topBar()'), source.indexOf('/** The greeting'));
+    assert.match(topBar, /if \(this\.makeApp\) \{/);
+    assert.match(topBar, /\.accessibilityText\('My apps'\)/);
+    assert.match(topBar, /\.onClick\(\(\) => \{ this\.openApps\(\) \}\)/);
+    assert.doesNotMatch(source, /\bopenHistory\b|\bchatList\b|Chat history/);
     const events = [];
     const state = {
-      makeApp: true, draft: 'Previous draft',
+      makeApp: true, draft: 'Previous draft', deleting: new Set(),
       pathStack: { pushPath(route) { events.push(['push', snapshot(route)]); } }
     };
     const method = (text, name) => {
@@ -1132,7 +1137,7 @@ async function test(name, run) {
       return new Function('AppRouteParams', compiled.outputText + '\nreturn PageMethods.prototype.' + name + ';')
         (navigation.AppRouteParams).bind(state);
     };
-    for (const name of ['openCreate', 'openChat', 'submit', 'openApps', 'openHistory']) {
+    for (const name of ['openCreate', 'openChat', 'submit', 'openApps']) {
       state[name] = method(source, name);
     }
     assert.deepEqual(snapshot(new navigation.AppRouteParams()), params(), 'route fixtures must include every production default');
@@ -1155,12 +1160,7 @@ async function test(name, run) {
     }
     events.length = 0;
     state.openApps();
-    state.openHistory();
-    assert.deepEqual(events, [['push', { name: 'apps', param: params() }], ['push', { name: 'chatList', param: params() }]]);
-    events.length = 0;
-    const list = fs.readFileSync(path.join(sourceRoot, 'pages/ChatListPage.ets'), 'utf8');
-    method(list, 'open')('saved-chat');
-    assert.deepEqual(events, [['push', { name: 'chat', param: params({ chatId: 'saved-chat', fromList: '1' }) }]]);
+    assert.deepEqual(events, [['push', { name: 'apps', param: params() }]]);
     const keyboardWindow = { off(event, listener) { events.push(['off', event, listener]); } };
     state.keyboardWindow = keyboardWindow;
     state.keyboardListener = () => {};

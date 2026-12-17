@@ -1,4 +1,4 @@
-import { deepseek } from './DeepSeekEngine'
+import { extractSourceJson } from './VeraGeneration'
 import { webSearch, SEARCH_CHARS } from './VeraWebSearch'
 import { httpGetText, SourceResponse } from './VeraSource'
 import { SourceCalls } from './VeraSourceFind'
@@ -8,7 +8,7 @@ import { OperationCancellation } from './OperationCancellation'
 export function appSourceCalls(cancellation?: OperationCancellation): SourceCalls {
   let calls = new SourceCalls()
   calls.search = (query: string): Promise<string> => webSearch(query, SEARCH_CHARS, cancellation)
-  calls.askJson = (system: string, user: string): Promise<string | null> => deepseek.extractSourceJson(system, user, cancellation)
+  calls.askJson = (system: string, user: string): Promise<string | null> => extractSourceJson(system, user, cancellation)
   calls.get = (url: string): Promise<SourceResponse> => httpGetText(url)
   return calls
 }

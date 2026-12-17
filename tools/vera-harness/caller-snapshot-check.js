@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
+const {OperationController} = require('./source-loader').loadVera('OperationCancellation')
 const sourceRoot = path.resolve(process.env.VERA_SOURCE_ROOT || path.join(__dirname, '../../entry/src/main/ets'))
 const sources = Object.fromEntries(['GeneratePage', 'ChatPage'].map(name =>
   [name, fs.readFileSync(path.join(sourceRoot, 'pages', name + '.ets'), 'utf8')]))
@@ -71,30 +72,32 @@ function generate() {
 const runAt = sources.ChatPage.indexOf('class ChatRunContext')
 assert(runAt >= 0, 'ChatRunContext must exist')
 const runClass = sources.ChatPage.slice(runAt, sources.ChatPage.indexOf('@Component', runAt))
+const chatCalls = new Map()
 const Chat = load('ChatPage', ['isPageActive', 'isRunActive', 'createRun', 'releaseRunIfIdle', 'cancelActiveRuns',
-  'stopChat', 'aboutToDisappear', 'flushReferenceFields', 'referenceSnapshots', 'send'], {
+  'stopChat', 'aboutToDisappear', 'removeChatSession', 'flushReferenceFields', 'referenceSnapshots', 'markReadyWidgets', 'committedReply', 'send'], {
   APP_READY: 'ready', APP_DESCRIBING: 'describing', APP_BUILDING: 'building', APP_FAILED: 'failed', APP_NONE: 'none',
-  WidgetReference: Data, ChatMessage: Data, WidgetBuildContext: Data, ReplyStats: Data, SearchedTurn: Data,
-  recentWidgetConversation: () => '', earlierSearchResults: () => [],
+  OperationController, WidgetReference: Data, ChatMessage: Data, ChatTurn: Data, WidgetBuildContext: Data, ReplyStats: Data, SearchedTurn: Data,
+  recentWidgetConversation: () => '', earlierSearchResults: () => [], dealer: {history: () => [], removeSession() {}},
   ensureCapabilities: async context => { context.calls.capabilities++ }, logStep() {}, logMark() {},
-  chatReply: async turns => { turns.calls.model++; return 'reply' },
+  chatReply: async id => { chatCalls.get(id).model++; return 'reply' },
   parseReply: () => ({error: '', appDescription: 'card'}), console: {info() {}}
 }, runClass)
 
 function chat() {
   const gate = deferred(), calls = {capture: 0, compile: 0, model: 0, capabilities: 0}
   const msg = {
-    id: 4, role: 'assistant', appState: 'ready', vbc2: 'program', source: 'source', previewGeneration: 1,
+    id: 4, role: 'assistant', appState: 'ready', vbc2: 'program', source: 'source', previewGeneration: 1, savedReply: true,
     previewController: {flushAndSnapshot() { calls.capture++; return gate.promise }}, latestState: 'old',
     originalRequest: 'original', appDescription: 'brief', before: '', after: '', searchResults: [],
     previewVbc2: '', answerQuestion: null
   }
   const page = Object.assign(new Chat(), {
-    disposed: false, lifecycleGeneration: 1, nextRunId: 1, activeRuns: [], chatId: 'chat', messages: [msg],
+    disposed: false, lifecycleGeneration: 1, nextRunId: 1, activeRuns: [], chatId: 'chat-' + chatCalls.size, messages: [msg],
     busy: false, canStop: false, status: 'Ready', draft: 'change', nextId: 5, title: 'chat', resourcesLoaded: true,
-    history: () => Object.assign([], {calls}), hostContext: () => ({calls}), scrollDown() {}, persist() {}, apply() {},
+    widgetConversation: () => [], hostContext: () => ({calls}), scrollDown() {}, apply() {},
     startWidget(reply, result, references) { calls.compile++; this.captured = references }
   })
+  chatCalls.set(page.chatId, calls)
   return {page, gate, calls, msg}
 }
 

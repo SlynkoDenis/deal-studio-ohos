@@ -15,6 +15,7 @@ import { resourceManager } from '@kit.LocalizationKit'
 import { loadRawfileText, GenerateRequest, GenerateResult } from './LlamaEngine'
 import { deepseek } from './DeepSeekEngine'
 import { CodeRequestHandler } from './codewriter/routing/CodeRequestRouter'
+import { generateProgram } from './VeraGeneration'
 import { compileVeraSource } from './VeraCompiler'
 import { describeCatalogForPrompt, componentsUsedIn } from './VeraUiCatalog'
 import { UI_TOOL_NOTE } from './VeraUiSelect'
@@ -65,8 +66,9 @@ export async function runUiAb(mgr: resourceManager.ResourceManager, handleCodeRe
         request.userPrompt = g['prompt'] as string
         request.maxTokens = 8192
         request.temperature = 0.2
-        deepseek.setThinking(false)
-        let result: GenerateResult = await deepseek.runCodeWorkflow(request, (_t: string): void => {}, undefined, undefined, handleCodeRequest)
+        let result: GenerateResult = handleCodeRequest !== undefined
+          ? await deepseek.runCodeWorkflow(request, (_t: string): void => {}, undefined, undefined, handleCodeRequest)
+          : await generateProgram(request, (_t: string): void => {})
         row['promptChars'] = request.systemPrompt.length
         row['rounds'] = result.toolRounds
         row['inTokens'] = result.inputTokens

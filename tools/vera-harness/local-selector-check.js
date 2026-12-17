@@ -2,6 +2,9 @@
 'use strict'
 const assert = require('node:assert/strict')
 const {loadVera, loadSource, sourceRoot} = require('./source-loader')
+const {client} = require('./http-fixture')
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
 const trust = loadSource(require('node:path').join(sourceRoot,'components/LaunchTrust.ets'))
 assert.ok(trust.DEV_PARAMETER_NAMES.includes('localJev'))
 assert.ok(trust.startedByApp({parameters:{localJev:'1','ohos.aafwk.param.callerBundleName':'untrusted.app'}}))
@@ -35,13 +38,13 @@ const stream = {
 // Fake native load to test routing without any weights. Real worker integration is separate.
 const adapter = installLocalSelector({loadVera,stream,onEvent:e=>seen.push(e)})
 globalThis.__veraLocalJev.status = async () => JSON.stringify({ready:true,abi:1,productionAllowed:false})
-globalThis.__veraHttp = () => ({destroy() {},on() {},async request() {
+globalThis.__veraHttp = () => client(async () => {
   network++
-  return {responseCode:200,result:JSON.stringify({answers:{part:{choice:'cloud'}}})}
-}})
+  return {responseCode:200,result:JSON.stringify({model:'jev-latest',answers:{part:{type:'choice',choice:'b',confidence:1,probabilities:{a:0,b:1}}},usage:{input_tokens:1,output_tokens:1}})}
+})
 settings.setSelectorKey('')
 settings.setJevProxy('1') // Even a configured proxy cannot steal local requests.
-const body = JSON.stringify({state:'A checklist',questions:{part:{type:'choice',instructions:'Choose',criteria:{a:'checklist',b:'timer'}}}})
+const body = JSON.stringify({model:'jev-latest',state:'A checklist',questions:{part:{type:'choice',instructions:'Choose',criteria:{a:'checklist',b:'timer'}}}})
 ;(async () => {
   assert.equal(settings.hasSelector(), false, 'not ready yet, despite proxy')
   await adapter.prepare()
@@ -83,7 +86,7 @@ const body = JSON.stringify({state:'A checklist',questions:{part:{type:'choice',
   settings.setLocalSelector(false)
   settings.setJevProxy('')
   assert.equal(await askSelector(body,''),'')
-  assert.equal(JSON.parse(await askSelector(body,'cloud-key')).answers.part.choice,'cloud')
+  assert.equal(JSON.parse(await askSelector(body,'cloud-key')).answers.part.choice,'b')
   assert.equal(network,1,'TypeSafe default preserved')
   adapter.close()
   // Independent failed-load instance: no inference or fallback on unavailable models.
@@ -98,4 +101,4 @@ const body = JSON.stringify({state:'A checklist',questions:{part:{type:'choice',
   assert.equal(calledUnavailable,false)
   delete globalThis.__veraLocalJev
   console.log('local-selector-check ok: generation, structural edit, readiness, uncertainty, cancellation, cloud defaults')
-})().catch(error=>{adapter.close();console.error(error);process.exitCode=1})
+})().catch(error=>{adapter.close();console.error(error);process.exitCode=1}).finally(finish)

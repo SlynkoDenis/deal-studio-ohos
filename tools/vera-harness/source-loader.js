@@ -27,6 +27,7 @@ function loadSource(file) {
   const mod = {exports: {}}
   cache.set(file, mod)
   const localRequire = name => {
+    if (name === 'libdealer.so') return require('./dealer-addon').dealerModule
     // A harness that stands in for a platform or native module (tools/vera-harness/host-lookup.js) registers it here
     // before the first loadVera: globalThis.__veraModules['libllama.so'] = {...}.
     const standIn = globalThis.__veraModules && globalThis.__veraModules[name]

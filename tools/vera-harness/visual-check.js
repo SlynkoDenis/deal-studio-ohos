@@ -932,7 +932,7 @@ now=end
        }
         function chatFieldHost() {
          const source=fs.readFileSync(path.join(sourceRoot,'pages/ChatPage.ets'),'utf8')
-         const methods=['isPageActive','isRunActive','createRun','releaseRunIfIdle','cancelActiveRuns','stopChat','flushReferenceFields','referenceSnapshots','history','apply','startWidget','queueBuild'].map(name=>declaration(source,'  private '+(name==='flushReferenceFields'?'async ':'')+name+'(').replace('  private ',''))
+         const methods=['isPageActive','isRunActive','createRun','releaseRunIfIdle','cancelActiveRuns','stopChat','markReadyWidgets','committedReply','flushReferenceFields','referenceSnapshots','widgetConversation','apply','startWidget','queueBuild','removeChatSession'].map(name=>declaration(source,'  private '+(name==='flushReferenceFields'?'async ':'')+name+'(').replace('  private ',''))
          methods.push(declaration(source,'  private async send(').replace('  private ',''),declaration(source,'  aboutToDisappear('))
          const constants=source.match(/^const APP_\w+:[^\n]+/gm).join('\n')
          const bubble=declaration(source,'  private snapshotHandler(').replace('  private ','')
@@ -940,13 +940,13 @@ now=end
          assert.equal((code.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Chat field host syntax')
          const requests=[], builds=[], snapshots=[], events=[], chat=loadVera('VeraChat')
          let capabilities=async()=>{}, reply='<<app: '+JSON.stringify({description:'Updated fields',mode:'refine',targetMessageId:2})+'>>'
-         const mocks={...chat,...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),VeraPreviewController:previewController().constructor,
-          ensureCapabilities:()=>capabilities(),logMark(){},logStep(){},console:{info(){}},RouteRequest:class {},OUTCOME_AGENT:'agent',OUTCOME_NOT_BUILT:'not-built',
+         const mocks={...chat,...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),...loadVera('OperationCancellation'),VeraPreviewController:previewController().constructor,
+          ensureCapabilities:()=>capabilities(),dealer:{history:()=>[],removeSession(){}},logMark(){},logStep(){},console:{info(){}},RouteRequest:class {},OUTCOME_AGENT:'agent',OUTCOME_NOT_BUILT:'not-built',
           appAgentHost:()=>({}),buildScreen:async()=>({kind:'fallback',agent:null}),buildMiniApp:async(_skill,context)=>{
            builds.push({...context});return Object.assign(new chat.MiniApp(),{source:'fresh source',vbc2:fieldBytecode,error:''})
-          },chatReply:async(turns,onText,_status,_stats,_verified,run)=>{requests.push({turns,run});onText(reply);return reply}}
+          },chatReply:async(chatId,input,onText,_status,_stats,_verified,run,widgets)=>{requests.push({chatId,input,run,widgets});onText(reply);return reply}}
          const {Host,Bubble,ChatMessage}=new Function(...Object.keys(mocks),code.outputText+';return {Host,Bubble,ChatMessage}')(...Object.values(mocks)), host=new Host()
-         Object.assign(host,{messages:[],draft:'  update the fields  ',busy:false,canStop:false,status:'idle',title:'',nextId:10,nextRunId:1,lifecycleGeneration:1,disposed:false,activeRuns:[],buildQueue:Promise.resolve(),resourcesLoaded:true,skillPrompt:'fixture',hostContext:()=>({}),scrollDown(){},persist(){},loadResources:async()=>{}})
+         Object.assign(host,{messages:[],draft:'  update the fields  ',busy:false,canStop:false,status:'idle',chatId:'',title:'',nextId:10,nextRunId:1,lifecycleGeneration:1,disposed:false,activeRuns:[],buildQueue:Promise.resolve(),resourcesLoaded:true,skillPrompt:'fixture',hostContext:()=>({}),scrollDown(){},loadResources:async()=>{}})
          for(const name of ['createRun','referenceSnapshots']) {
           const method=host[name]
           host[name]=function(...args) { events.push(name);const value=method.apply(this,args);if(name==='referenceSnapshots')snapshots.push(value);return value }
@@ -2346,26 +2346,6 @@ const f=await fieldProbe(), {probe,first}=f
    assert.deepEqual(calls.map(c=>c[0]),['llamaEmbedInit','llamaEmbedBatch','llamaScanCorpus','llamaEmbedFree','llamaBuildInfo'])
    assert.equal(calls[2][1],query);assert.equal(calls[2][2],corpus)
    mock.llamaBuildInfo=()=>{throw Error('old native module')};assert.equal(L.nativeBuildInfo(),'unknown')
-  })
-  await test('chat writes close once, preserve primary errors and keep save contract', async () => {
-   const failure={open:new Error('open failed'),write:new Error('write failed'),close:new Error('close failed')}
-   for(const mode of ['ok','open','write','close','write+close']) {
-    const calls=[], file={fd:42}, logs=[]
-    const disk={OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4},mkdirSync(){},openSync(p,flags){calls.push(['open',p,flags]);if(mode==='open')throw failure.open;return file},writeSync(fd,text){calls.push(['write',fd,text]);if(mode.includes('write'))throw failure.write},closeSync(f){calls.push(['close',f]);if(mode.includes('close'))throw failure.close}}
-    const S=platformModule('ChatStore',{'@kit.CoreFileKit':{fileIo:disk}},'\nexport { writeText }')
-    const original=mode==='open'?failure.open:mode.includes('write')?failure.write:failure.close
-    if(mode==='ok')S.writeText('/chat','你好 café');else assert.throws(()=>S.writeText('/chat','content'),e=>e===original)
-    assert.equal(calls.filter(c=>c[0]==='close').length,mode==='open'?0:1)
-    if(mode!=='open')assert.equal(calls.at(-1)[1],file)
-    calls.length=0
-    const store=new S.ChatStore(),chat=new S.StoredChat();store.init('/fixture');chat.id='saved';chat.title='你好';chat.messages=[new S.StoredMessage()]
-    const error=console.error;console.error=text=>logs.push(text)
-    try { assert.equal(store.save(chat),undefined) } finally { console.error=error }
-    assert(chat.updatedAt>0);assert.equal(logs.length,mode==='ok'?0:1)
-    if(logs.length)assert.equal(logs[0],'VERA-CHAT save failed: '+original.message)
-    if(mode==='ok')assert.deepEqual(JSON.parse(calls.find(c=>c[0]==='write')[2]),JSON.parse(JSON.stringify(chat)))
-    assert.equal(calls.filter(c=>c[0]==='close').length,mode==='open'?0:1)
-   }
   })
   try {
    const L=platformModule('LlamaEngine',{'@kit.CoreFileKit':{fileIo:{}},'libllama.so':{},'@kit.ArkTS':{util:{TextDecoder:{create(encoding){assert.equal(encoding,'utf-8');return{decodeToString:bytes=>new TextDecoder(encoding).decode(bytes)}}}}}})

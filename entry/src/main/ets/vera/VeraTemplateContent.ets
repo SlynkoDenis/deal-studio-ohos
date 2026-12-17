@@ -5,7 +5,7 @@
  * keeps its literal default.
  *
  * Mode-aware, matching GeneratePage.ets's three generation modes:
- *  - 'deepseek': a real HTTP call via DeepSeekEngine.extractTemplateContent,
+ *  - 'deepseek': a real HTTP call via VeraGeneration.extractTemplateContent,
  *    the same shape as its existing extractUiNeeds (thinking off, small
  *    maxTokens, defensive JSON extraction, never throws).
  *  - 'local': a real one-shot call into the already-loaded on-device model
@@ -20,7 +20,7 @@
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { ContentFieldSpec, ListFieldSpec, FragmentSpec, fragments } from './VeraTemplates'
 import { GenerateRequest, engine } from './LlamaEngine'
-import { deepseek } from './DeepSeekEngine'
+import { extractTemplateContent } from './VeraGeneration'
 
 export class ContentFillResult {
   /** token -> final, already-escaped string; one entry per field, always present. */
@@ -443,7 +443,7 @@ export async function fillSectionsContent(chosenKinds: string[], userPrompt: str
   let raw: string | null = mode === 'local'
     ? fillContentLocal(prompt, userPrompt, budget)
     : (ask !== null ? await ask(prompt, userPrompt, budget) :
-      await deepseek.extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation))
+      await extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation))
   throwIfCancelled(cancellation)
 
   let parsed: Record<string, Object> = {}

@@ -13,7 +13,7 @@
  * Scored against docs/ui-gold.json by tools/eval-ui-selection.py.
  */
 
-import { deepseek } from './DeepSeekEngine'
+import { extractUiNeeds } from './VeraGeneration'
 import { findUiComponentsByEmbedding } from './VeraUiIndex'
 import { selectUiComponents, componentsUsedIn } from './VeraUiCatalog'
 
@@ -35,7 +35,7 @@ export async function selectUiForPrompt(mode: string, userPrompt: string,
     previousSource: string): Promise<Set<string> | null> {
   let picked: string[] = []
   if (mode === UI_SELECT_PHRASES) {
-    let needs = await deepseek.extractUiNeeds(userPrompt)
+    let needs = await extractUiNeeds(userPrompt)
     if (needs === null) { return null }
     for (let need of needs) {
       let found = await findUiComponentsByEmbedding(need, PER_PHRASE)

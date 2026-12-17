@@ -96,9 +96,7 @@ function loadGold(file = DEFAULT_GOLD) {
 function createRuntime() {
   const {loadVera, sourceRoot} = require('./source-loader')
   const selector = path.join(sourceRoot, 'vera/VeraSectionCompose.ets')
-  const sourceText = fs.readFileSync(selector, 'utf8')
-  const endpoint = sourceText.match(/^const ENDPOINT:\s*string\s*=\s*'([^']+)'/m)
-  if (!endpoint || !endpoint[1].startsWith('https://')) fail('Cannot resolve production selector endpoint')
+  const endpoint = 'https://api.typesafe.ai/v1/systemone'
   const files = new Map()
   function visit(file) {
     file = path.resolve(file)
@@ -114,7 +112,7 @@ function createRuntime() {
   let revision = null
   try { revision = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: sourceRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim() } catch (_) {}
   const {buildSectionRequest, readSectionPick} = loadVera('VeraSectionCompose')
-  return {buildSectionRequest, readSectionPick, endpoint: endpoint[1], source: {revision, fingerprint: hash(JSON.stringify(sourceFiles)), files: sourceFiles},
+  return {buildSectionRequest, readSectionPick, endpoint, source: {revision, fingerprint: hash(JSON.stringify(sourceFiles)), files: sourceFiles},
     toolSha256: hash(fs.readFileSync(__filename)), nodeVersion: process.version}
 }
 
@@ -349,7 +347,7 @@ function replay(options) {
   const warnings = ['SELECTOR PROJECTION ONLY, NOT ACTUAL PIPELINE OUTCOMES: template/complete/scratch reflect readSectionPick only; no content fill, real-data search, composition, holes, compiler, VM or pipeline execution.',
     'Missing-role rows list unfulfilled gold expectations, not causal attribution or inferred block-to-role equivalence. Per-role mapping requires human annotation.',
     'Incomplete groups have null outcome shares and null falseAcceptRate when negative coverage is incomplete. Latency is nearest-rank p95 of successfully replayed captures only.']
-  if (driftCounts.request || driftCounts.source || driftCounts.endpoint) warnings.unshift('REQUEST/SOURCE DRIFT: recorded responses are being replayed against current production reader/criteria; this is NOT a fresh evaluation of current requests. See driftCounts and per-prompt drift. --strict rejects request/source/endpoint drift.')
+  if (driftCounts.request || driftCounts.source || driftCounts.endpoint) warnings.unshift('REQUEST/SOURCE DRIFT: recorded responses are being replayed against the current standalone picker’s reader/criteria; this is NOT a fresh evaluation of current requests. See driftCounts and per-prompt drift. --strict rejects request/source/endpoint drift.')
   if (driftCounts.gold) warnings.push('GOLD DATASET DRIFT: selected captures were recorded against another full dataset hash; prompt hashes still match.')
   if (captures.invalidLines.length) warnings.push('Invalid or incomplete capture lines were ignored; see invalidCaptureLines. Captures were not modified.')
   const report = {schemaVersion: 1, kind: 'coverage-selector-replay', generatedAt: new Date().toISOString(), split, strict: Boolean(options.strict),
@@ -383,7 +381,7 @@ const HELP = `Usage:
   --strict          Replay rejects request/source/endpoint drift (gold-only drift is reported)
   --help            Show this help without reading gold or loading sources
 
-Requires Node 18+; collect uses only TYPESAFE_API_KEY and production source endpoint/model.
+Requires Node 18+; collect uses TYPESAFE_API_KEY to run the standalone picker against TypeSafe.
 Set VERA_TYPESCRIPT_PATH if typescript is not resolvable. No key flags or endpoint overrides.
 Resume skips successful current prompt/request/source captures; failures are retried on later collect.
 Replay prefers latest successful exact request, otherwise latest successful unchanged prompt for offline criteria edits.

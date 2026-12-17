@@ -4,7 +4,6 @@ import { Index } from './Index'
 import { ProjectPage } from './ProjectPage'
 import { RunnerPage } from './RunnerPage'
 import { GeneratePage } from './GeneratePage'
-import { ChatListPage } from './ChatListPage'
 import { ChatPage } from './ChatPage'
 import { AppsPage } from './AppsPage'
 import { WidgetBindPage } from './WidgetBindPage'
@@ -35,8 +34,6 @@ struct AppShell {
       RunnerPage({ params: params, navigationSession: UIUtils.getTarget(this.session) })
     } else if (name === 'generate') {
       GeneratePage({ params: params })
-    } else if (name === 'chatList') {
-      ChatListPage({ params: params })
     } else if (name === 'chat') {
       ChatPage({ params: params })
     } else if (name === 'apps') {

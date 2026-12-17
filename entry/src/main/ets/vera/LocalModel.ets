@@ -3,12 +3,10 @@
  * (github.com/egavrin/vera-tuning), run by llama.cpp on the phone's CPU. Which one, where its files are and what it was
  * trained in is rawfile/local-model.json's to say (LocalModelConfig.ets, LOCAL_MODEL), not this file's.
  *
- * It answers the very chat-completions requests the cloud would have got, so nothing above the transport changes:
- * DeepSeekEngine, VeraChat, VeraAsk and VeraLive build their payload as before and, when `--ps localModel 1` is set
- * (SettingsStore.useLocalModel), hand it here instead of POSTing it. The payload's messages and tools are rendered in
- * the model's own chat template (QwenTemplate.ets, checked against the training renderer), the reply is written by
- * llamaChatRun (napi_llama.cpp, llama_chat.h) and comes back in the shape the caller already reads: SSE lines for a
- * streaming caller, the response body for the others. Tool calls are read out of the reply's <tool_call> blocks.
+ * When Dealer routes a chat request to the phone (DealerBridge.ets intercepts the local provider's request), the
+ * messages and tools are rendered in the model's chat template (QwenTemplate.ets, checked against the training renderer).
+ * llamaChatRun (napi_llama.cpp, llama_chat.h) writes the reply, which DealerBridge streams back to Dealer as SSE text
+ * deltas, tool calls and usage. Tool calls are read out of the reply's <tool_call> blocks.
  *
  * One model, one context: requests queue and run one at a time, and a request that begins like the one before (the
  * same system prompt, the same program) decodes only what follows the shared part (for Qwen3.5, whose layers are mostly
@@ -34,7 +32,7 @@ import { localRequest } from './LocalRequest'
 import { renderQwenPrompt, parseQwenReply, renderQwen35Prompt, parseQwen35Reply, qwen35Answer, answerStart, shownSoFar, QwenReply } from './QwenTemplate'
 import { LOCAL_MODEL, LocalModelAdapter, localModelConfigError } from './LocalModelConfig'
 import { settings } from './SettingsStore'
-import { OperationCancellation, OperationController, isCancelled, cancellationError, throwIfCancelled } from './OperationCancellation'
+import { OperationCancellation, isCancelled, cancellationError, throwIfCancelled } from './OperationCancellation'
 
 /** The model's download size in MB, the base and its adapters together, from the sizes local-model.json gives. */
 export function localModelSize(): string {
@@ -310,44 +308,6 @@ export async function localChatStream(payload: Record<string, Object>, onLine: (
   onLine(sseLine(null, '', usageOf(c)))
   onLine('data: [DONE]')
   return c
-}
-
-/** A request answered all at once: the response body the cloud would have sent. */
-export async function localChatBody(payload: Record<string, Object>, cancellation?: OperationCancellation): Promise<string> {
-  let c = await localChat(payload, (_piece: string): void => {}, cancellation)
-  let message: Record<string, Object> = {}
-  message['role'] = 'assistant'
-  message['content'] = c.content
-  if (c.reply.toolCalls.length > 0) { message['tool_calls'] = toolCallsOf(c, false) }
-  let choice: Record<string, Object> = {}
-  choice['index'] = 0
-  choice['message'] = message
-  choice['finish_reason'] = c.finishReason
-  let body: Record<string, Object> = {}
-  body['model'] = LOCAL_MODEL.name
-  body['choices'] = [choice]
-  body['usage'] = usageOf(c)
-  return JSON.stringify(body)
-}
-
-/**
- * localChatBody for a caller with a person waiting on it (Vera.Ask, Vera.Live), given up after `ms`, the wait behind other
- * requests included: one still waiting never starts, one being written stops.
- */
-export async function localChatBodyWithin(payload: Record<string, Object>, ms: number): Promise<string> {
-  let controller = new OperationController()
-  let timer = -1
-  let late = new Promise<string>((_resolve, reject) => {
-    timer = setTimeout((): void => {
-      reject(new Error('The on-device model did not answer in ' + Math.round(ms / 1000).toString() + ' s'))
-      controller.cancel()
-    }, ms)
-  })
-  try {
-    return await Promise.race([localChatBody(payload, controller), late])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /**

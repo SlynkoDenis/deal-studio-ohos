@@ -1,5 +1,5 @@
 // The platform http module on node's fetch, for a harness that runs the app's own model calls as the phone makes them
-// (VeraChat.ets's chat, DeepSeekEngine.ets's generate, VeraAsk.ets, VeraLive.ets): request() and requestInStream() with its
+// (VeraChat.ets's chat, VeraGeneration.ets's generateProgram, VeraAsk.ets, VeraLive.ets): request() and requestInStream() with its
 // 'dataReceive' chunks. Every request to /chat/completions is recorded, the body exactly as the app built it and the
 // answer as it came back (the stream read into one message), into the log of the async context it runs in.
 //
@@ -60,21 +60,15 @@ function record(url, options, status, text, ms) {
 }
 
 function install() {
-  const modules = globalThis.__veraModules = globalThis.__veraModules || {}
-  const arkts = modules['@kit.ArkTS'] || {}
-  const util = Object.assign({}, arkts.util || {}, {TextDecoder: {create: () => {
-    const decoder = new TextDecoder('utf-8')
-    return {decodeToString: (bytes, o) => decoder.decode(bytes, {stream: Boolean(o && o.stream)})}
-  }}})
-  modules['@kit.ArkTS'] = Object.assign({}, arkts, {util})
   globalThis.__veraHttp = () => {
     const handlers = {}
+    const cancel = new AbortController()
     const send = (url, o) => fetch(url, {method: o.method || 'GET', headers: o.header, body: o.extraData,
-      signal: AbortSignal.timeout(Math.max(o.readTimeout || 0, 120000))})
+      signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(o.readTimeout || 120000)])})
     return {
       on(event, handler) { handlers[event] = handler },
       off(event) { delete handlers[event] },
-      destroy() {},
+      destroy() { cancel.abort() },
       async request(url, o) {
         const started = Date.now()
         const r = await send(url, o)
@@ -85,10 +79,11 @@ function install() {
       async requestInStream(url, o) {
         const started = Date.now()
         const r = await send(url, o)
+        handlers.headersReceive?.(Object.fromEntries(r.headers))
         const decoder = new TextDecoder('utf-8')
         let text = ''
-        const reader = r.body.getReader()
-        for (;;) {
+        const reader = r.body?.getReader()
+        while (reader) {
           const {done, value} = await reader.read()
           if (done) break
           text += decoder.decode(value, {stream: true})

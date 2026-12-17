@@ -7,6 +7,7 @@ import { refreshForms, reconcileProject, removeWidgetState, configureCardRefresh
   appRefreshCovers } from '../vera/FormUpdater'
 import type { WidgetActionTarget } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
+import { dealer } from '../vera/DealerBridge'
 import { formBindings } from '../vera/FormBindings'
 import { settings } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
@@ -103,6 +104,7 @@ export default class EntryAbility extends UIAbility {
     // initialises storage. Both must read the real project directory.
     settings.init(this.context.filesDir)
     store.init(this.context.filesDir)
+    dealer.init(this.context.filesDir)
     formBindings.init(this.context.filesDir)
     AbilityContext.value = this.context
     const host = InProcessHost.get()

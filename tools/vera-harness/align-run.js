@@ -64,7 +64,6 @@ async function sectionPick(text) {
   try {
     const body = await jev(sections.buildSectionRequest(text))
     const outcome = sections.readSectionPick(body)
-    outcome.rawBody = body
     return {outcome, body}
   } catch (e) {
     return {outcome: null, body: '', error: e.message}

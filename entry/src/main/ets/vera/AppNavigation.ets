@@ -5,10 +5,8 @@ export class AppRouteParams {
   shortcutMode: string = ''
   launchError: string = ''
   baseVersionId: string = ''
-  chatId: string = ''
   prompt: string = ''
   run: string = ''
-  fromList: string = ''
   /** generate: '1' opens Make widget on the version baseVersionId names. */
   makeWidget: string = ''
   /** generate with makeWidget: '1' writes a new widget from nothing in place of the one the app has (Redo). */

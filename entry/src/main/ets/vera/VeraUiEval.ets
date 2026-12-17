@@ -1,5 +1,5 @@
 /**
- * Development only: runs the real extraction step (DeepSeekEngine.extractUiNeeds)
+ * Development only: runs the real extraction step (VeraGeneration.extractUiNeeds)
  * over the gold prompts of docs/ui-gold.json and writes down, per prompt, the
  * phrases it produced and what VeraUiIndex picks for them -- so the selector's
  * recall can be scored on the host with tools/eval-ui-selection.py, against
@@ -15,7 +15,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { resourceManager } from '@kit.LocalizationKit'
 import { loadRawfileText } from './LlamaEngine'
-import { deepseek } from './DeepSeekEngine'
+import { extractUiNeeds } from './VeraGeneration'
 import { findUiComponentsByEmbedding } from './VeraUiIndex'
 import { selectUiComponents } from './VeraUiCatalog'
 
@@ -39,7 +39,7 @@ export async function runUiEval(mgr: resourceManager.ResourceManager): Promise<v
   for (let g of gold) {
     let id = g['id'] as string
     let prompt = g['prompt'] as string
-    let needs = await deepseek.extractUiNeeds(prompt)
+    let needs = await extractUiNeeds(prompt)
     let row: Record<string, Object> = {}
     row['id'] = id
     row['needs'] = needs === null ? [] : needs

@@ -1,4 +1,4 @@
-import { KeyboardAvoidMode, SymbolGlyphModifier } from '@kit.ArkUI'
+import { KeyboardAvoidMode } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
 import { loadRawfileText } from '../vera/LlamaEngine'
@@ -8,11 +8,12 @@ import { consent } from '../vera/VeraConsentStore'
 import { describeCatalogForPrompt } from '../vera/VeraUiCatalog'
 import { ensureCapabilities } from '../vera/VeraCapabilities'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
-import { WidgetBuildContext, WidgetReference, recentWidgetConversation, earlierSearchResults, SearchedTurn } from '../vera/VeraWidgetContext'
+import { WidgetBuildContext, WidgetConversationTurn, WidgetReference, recentWidgetConversation, earlierSearchResults, SearchedTurn } from '../vera/VeraWidgetContext'
 import { loadCatalogFile } from '../vera/VeraCatalogFile'
-import { ChatTurn, ParsedReply, MiniApp, OperationCancellation, parseReply, chatReply, buildMiniApp, chatAgentRequest, recordChatAgent } from '../vera/VeraChat'
+import { ChatTurn, ParsedReply, MiniApp, parseReply, chatReply, buildMiniApp, chatAgentRequest, recordChatAgent } from '../vera/VeraChat'
+import { OperationController } from '../vera/OperationCancellation'
 import { AttemptStat, ReplyStats, costOf, formatUsd, formatMs, speedOf } from '../vera/VeraChatStats'
-import { chats, StoredChat, StoredMessage } from '../vera/ChatStore'
+import { dealer } from '../vera/DealerBridge'
 import { store } from '../vera/ProjectStore'
 import { AppRouteParams } from '../vera/AppNavigation'
 import { compileVeraSource } from '../vera/VeraCompiler'
@@ -40,6 +41,8 @@ const SCROLL_EVERY_MS: number = 150
 class ChatMessage {
   id: number = 0
   role: string = 'user'
+  /** False while this reply may still contain text Dealer has not committed. */
+  savedReply: boolean = true
   /** Text before the widget, or all of it when there is no widget. */
   before: string = ''
   /** Text after the widget. */
@@ -281,7 +284,6 @@ struct StatsPanel {
 struct MessageBubble {
   @ObjectLink msg: ChatMessage
   @Prop showStats: boolean = false
-  @Prop chatId: string = ''
   @Prop destinationHidden: boolean = false
   @State showCode: boolean = false
 
@@ -354,7 +356,6 @@ struct MessageBubble {
         VeraPreview({ controller: this.msg.previewController,
           previewOnly: this.msg.appState !== APP_READY, destinationHidden: this.destinationHidden,
           vbc2: this.msg.appState === APP_READY ? this.msg.vbc2 : this.msg.previewVbc2, embedded: true,
-          persistKey: this.chatId.length > 0 ? chats.stateKey(this.chatId, this.msg.id) : '',
           onStateSnapshot: this.snapshotHandler(this.msg.previewGeneration) })
           .width('100%')
           .borderRadius(14)
@@ -440,42 +441,16 @@ class ChatPageParams extends AppRouteParams {
  * started from that reply. It remains valid after chatReply completes while
  * its queued widget build is still running.
  */
-class ChatRunContext implements OperationCancellation {
+class ChatRunContext extends OperationController {
   id: number = 0
   pageGeneration: number = 0
-  cancelled: boolean = false
   replyFinished: boolean = false
   pendingBuilds: number = 0
-  private cancelCallbacks: (() => void)[] = []
 
   constructor(id: number, pageGeneration: number) {
+    super()
     this.id = id
     this.pageGeneration = pageGeneration
-  }
-
-  isCancelled(): boolean {
-    return this.cancelled
-  }
-
-  onCancel(callback: () => void): () => void {
-    if (this.cancelled) {
-      callback()
-      return (): void => {}
-    }
-    this.cancelCallbacks.push(callback)
-    return (): void => {
-      this.cancelCallbacks = this.cancelCallbacks.filter((item: () => void): boolean => item !== callback)
-    }
-  }
-
-  cancel(): void {
-    if (this.cancelled) { return }
-    this.cancelled = true
-    let callbacks = this.cancelCallbacks
-    this.cancelCallbacks = []
-    for (let callback of callbacks) {
-      try { callback() } catch (_e) {}
-    }
   }
 }
 
@@ -502,16 +477,18 @@ export struct ChatPage {
   @State selectedModel: string = ''
   @State showStats: boolean = false
   @State destinationHidden: boolean = false
-  @State chatId: string = ''
+  private chatId: string = ''
+  private chatTurnActive: boolean = false
+  private chatCleanup: boolean = false
+  private chatClosed: boolean = false
   @State title: string = ''
-  private createdAt: number = 0
   private scroller: Scroller = new Scroller()
   private skillPrompt: string = ''
   private resourcesReady: Promise<void> | null = null
   private resourcesLoaded: boolean = false
   private nextId: number = 1
   private lastScrollAt: number = 0
-  /** Widget builds run one at a time: the DeepSeek engine has a single generation in flight. */
+  /** Widget builds from this chat run one at a time. */
   private buildQueue: Promise<void> = Promise.resolve()
   /** The composed template a completion started from, kept for when the model cannot finish it. */
 
@@ -520,7 +497,7 @@ export struct ChatPage {
   }
 
   private isRunActive(run: ChatRunContext): boolean {
-    return !run.cancelled && this.isPageActive(run.pageGeneration)
+    return !run.isCancelled() && this.isPageActive(run.pageGeneration)
   }
 
   private createRun(): ChatRunContext {
@@ -531,10 +508,24 @@ export struct ChatPage {
   }
 
   private releaseRunIfIdle(run: ChatRunContext): void {
-    if (run.cancelled || (run.replyFinished && run.pendingBuilds === 0)) {
+    if (run.isCancelled() || (run.replyFinished && run.pendingBuilds === 0)) {
       this.activeRuns = this.activeRuns.filter((item: ChatRunContext): boolean => item.id !== run.id)
     }
     if (!this.disposed) { this.canStop = this.activeRuns.length > 0 }
+  }
+
+  private removeChatSession(): void {
+    if (this.chatId.length === 0 || this.chatClosed) { return }
+    if (this.chatTurnActive) {
+      this.chatCleanup = true
+      return
+    }
+    this.chatClosed = true
+    try {
+      dealer.removeSession(this.chatId)
+    } catch (e) {
+      console.warn('VERA-CHAT session cleanup failed: ' + (e as Error).message)
+    }
   }
 
   private cancelActiveRuns(): void {
@@ -554,7 +545,7 @@ export struct ChatPage {
       msg.question = ''
       msg.questionOptions = []
       msg.questionFallback = 0
-      if (msg.appState === APP_DESCRIBING || msg.appState === APP_BUILDING) {
+      if (msg.appState === APP_DESCRIBING || (msg.appState === APP_BUILDING && msg.vbc2.length === 0)) {
         msg.previewGeneration++
         msg.appState = APP_FAILED
         msg.error = 'Stopped'
@@ -563,10 +554,10 @@ export struct ChatPage {
       msg.buildStatus = ''
       if (answer !== null) { answer(null) }
     }
+    this.messages = this.messages.filter((m: ChatMessage): boolean => m.savedReply)
     this.busy = false
     this.status = 'Stopped'
     this.scrollDown(true)
-    this.persist()
   }
 
   private hostContext(): common.Context {
@@ -578,8 +569,6 @@ export struct ChatPage {
     return context
   }
 
-  /** The chat as last written (or as opened), to tell whether leaving has anything to save. */
-  private lastSavedJson: string = ''
 
   aboutToAppear(): void {
     this.disposed = false
@@ -591,19 +580,12 @@ export struct ChatPage {
     settings.init(dir)
     this.selectedModel = settings.getModel()
     consent.init(dir)
-    // The store VeraPreview saves a widget's state in, and the chats themselves.
     store.init(dir)
-    chats.init(dir)
     initTrace(dir)
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)
     let params = this.params as ChatPageParams
-    let runOnOpen = false
-    if (params.chatId.length > 0) {
-      this.openChat(params.chatId)
-    } else {
-      this.draft = params.prompt || ''
-      runOnOpen = (params.run || '').length > 0 && this.draft.trim().length > 0
-    }
+    this.draft = params.prompt || ''
+    let runOnOpen = (params.run || '').length > 0 && this.draft.trim().length > 0
     this.loadResources(generation).then((): void => {
       if (this.isPageActive(generation) && runOnOpen) { this.send().catch((_e: Error): void => {}) }
     }).catch((_e: Error): void => {})
@@ -625,7 +607,7 @@ export struct ChatPage {
     // A not-yet-completed resource load belonged to the old page generation.
     // Let its underlying reads finish, but allow a new appearance to retry.
     if (!this.resourcesLoaded) { this.resourcesReady = null }
-    this.persist()
+    this.removeChatSession()
   }
 
   private destinationShown(): void {
@@ -659,102 +641,33 @@ export struct ChatPage {
     return note
   }
 
-  /** Brings a saved chat back. A widget that was still building when it was closed cannot be resumed. */
-  private openChat(id: string): void {
-    let saved = chats.load(id)
-    if (saved === null) { return }
-    this.chatId = saved!.id
-    this.title = saved!.title
-    this.createdAt = saved!.createdAt
-    this.nextId = saved!.nextId
-    let restored: ChatMessage[] = []
-    for (let m of saved!.messages) {
-      let msg = new ChatMessage()
-      msg.id = m.id
-      msg.role = m.role
-      msg.before = m.before
-      msg.after = m.after
-      msg.appDescription = m.appDescription
-      msg.appState = m.appState
-      msg.vbc2 = m.vbc2
-      msg.source = m.source
-      msg.originalRequest = m.originalRequest
-      msg.parentMessageId = m.parentMessageId
-      msg.cutFrom = m.cutFrom
-      msg.update = m.update
-      msg.error = m.error
-      msg.chatMs = m.chatMs
-      msg.chatTtftMs = m.chatTtftMs
-      msg.chatInput = m.chatInput
-      msg.chatCached = m.chatCached
-      msg.chatOutput = m.chatOutput
-      msg.searches = m.searches
-      msg.searchMs = m.searchMs
-      msg.searchResults = m.searchResults
-      msg.widgetMs = m.widgetMs
-      msg.attempts = m.attempts
-      msg.templatePick = m.templatePick
-      if (msg.appState === APP_DESCRIBING || msg.appState === APP_BUILDING) {
-        msg.appState = APP_FAILED
-        msg.error = 'The chat was closed while this app was still being built.'
-      }
-      restored.push(msg)
-    }
-    this.messages = restored
-    // What opening it would write back: if nothing changes, leaving writes nothing.
-    this.lastSavedJson = JSON.stringify(this.storedChat())
-  }
-
-  /** Writes the chat down. Called whenever something finishes, and on leaving. */
-  private persist(): void {
-    if (this.messages.length === 0) { return }
-    if (this.chatId.length === 0) {
-      this.chatId = chats.newId()
-      this.createdAt = Date.now()
-    }
-    let chat = this.storedChat()
-    // Looking at a chat is not changing it: only a changed chat is written, which moves it up the list.
-    let json = JSON.stringify(chat)
-    if (json === this.lastSavedJson) { return }
-    chats.save(chat)
-    this.lastSavedJson = json
-  }
-
-  private storedChat(): StoredChat {
-    let chat = new StoredChat()
-    chat.id = this.chatId
-    chat.title = this.title
-    chat.createdAt = this.createdAt
-    chat.nextId = this.nextId
+  private markReadyWidgets(): void {
     for (let m of this.messages) {
-      let sm = new StoredMessage()
-      sm.id = m.id
-      sm.role = m.role
-      sm.before = m.before
-      sm.after = m.after
-      sm.appDescription = m.appDescription
-      sm.appState = m.appState
-      sm.vbc2 = m.vbc2
-      sm.source = m.source
-      sm.originalRequest = m.originalRequest
-      sm.parentMessageId = m.parentMessageId
-      sm.cutFrom = m.cutFrom
-      sm.update = m.update
-      sm.error = m.error
-      sm.chatMs = m.chatMs
-      sm.chatTtftMs = m.chatTtftMs
-      sm.chatInput = m.chatInput
-      sm.chatCached = m.chatCached
-      sm.chatOutput = m.chatOutput
-      sm.searches = m.searches
-      sm.searchMs = m.searchMs
-      sm.searchResults = m.searchResults
-      sm.widgetMs = m.widgetMs
-      sm.attempts = m.attempts
-      sm.templatePick = m.templatePick
-      chat.messages.push(sm)
+      if (m.savedReply && m.appState === APP_BUILDING && m.vbc2.length > 0) {
+        m.appState = APP_READY
+        m.previewVbc2 = ''
+        m.buildStatus = ''
+        logMark('widget-ready')
+      }
     }
-    return chat
+  }
+
+  /** A reply the Dealer session already committed, for catching Stop or retrying after a race. */
+  private committedReply(chatId: string, userId: number): string {
+    let history = dealer.history(chatId)
+    let marker = '[messageId=' + userId.toString() + ']\n'
+    let active = false
+    let parts: string[] = []
+    for (let record of history) {
+      if (record.role === 'user') {
+        if (active) { break }
+        active = record.text.startsWith(marker)
+      } else if (active && record.role === 'assistant') {
+        if (record.text.length > 0) { parts.push(record.text) }
+        if (record.finishReason !== 'tool_calls') { break }
+      }
+    }
+    return active && parts.length > 0 ? parts.join('\n\n') : ''
   }
 
   private async loadResources(pageGeneration: number): Promise<void> {
@@ -806,8 +719,8 @@ export struct ChatPage {
     }, 60)
   }
 
-  private history(): ChatTurn[] {
-    let turns: ChatTurn[] = []
+  private widgetConversation(): WidgetConversationTurn[] {
+    let turns: WidgetConversationTurn[] = []
     for (let m of this.messages) {
       let text = m.before
       if (m.appDescription.length > 0 && m.role === 'assistant') {
@@ -815,7 +728,7 @@ export struct ChatPage {
       }
       if (m.after.length > 0) { text = text + '\n' + m.after }
       if (text.trim().length === 0) { continue }
-      let t = new ChatTurn()
+      let t = new WidgetConversationTurn()
       t.messageId = m.id
       t.role = m.role
       t.text = text.trim()
@@ -889,38 +802,42 @@ export struct ChatPage {
     this.scrollDown()
   }
 
-  /**
-   * The saved chats. This page is replaced by the list rather than covered by
-   * it, so Back from a chat opened there returns to the list, and from the
-   * list to the projects. The chat is saved on the way out, as on Back.
-   */
-  private openHistory(): void {
-    if (this.disposed) { return }
-    if (this.pathStack.getAllPathName().indexOf('chatList') >= 0) {
-      this.pathStack.popToName('chatList')
-      return
-    }
-    this.pathStack.replacePath({ name: 'chatList', param: new AppRouteParams() })
-  }
-
-  /** Asks the last message again: it is taken back out of the thread and sent as if just typed. */
+  /** Retry the same user record, without disturbing an unsent draft. */
   private retryLast(): void {
     if (this.busy || this.messages.length === 0) { return }
     let last = this.messages[this.messages.length - 1]
     if (last.role !== 'user') { return }
-    this.messages = this.messages.slice(0, this.messages.length - 1)
-    this.draft = last.before
-    this.send().catch((_e: Error): void => {})
+    this.send(last).catch((_e: Error): void => {})
   }
 
-  private async send(): Promise<void> {
-    let text = this.draft.trim()
+  private async send(retry?: ChatMessage): Promise<void> {
+    let text = retry === undefined ? this.draft.trim() : retry.before
     if (this.disposed || text.length === 0 || this.busy) { return }
     let run = this.createRun()
     this.busy = true
     let references = this.referenceSnapshots()
     let captured = false
     try {
+      if (this.chatId.length === 0) { this.chatId = 'chat-' + Date.now().toString(36) + Math.floor(Math.random() * 0xFFFFFF).toString(36) }
+      // Stop can win the UI race after Dealer has already committed the answer.
+      if (retry !== undefined) {
+        let committed = this.committedReply(this.chatId, retry.id)
+        if (committed.length > 0) {
+          let reply = new ChatMessage()
+          reply.id = retry.id + 1
+          reply.role = 'assistant'
+          let parsed = parseReply(committed, true)
+          reply.before = parsed.before
+          reply.after = parsed.after
+          reply.appDescription = parsed.appDescription
+          reply.appState = parsed.appDescription.length > 0 ? APP_FAILED : APP_NONE
+          reply.error = parsed.appDescription.length > 0 ? 'The app source was not saved.' : parsed.error
+          this.messages = [...this.messages, reply]
+          this.status = ''
+          this.scrollDown(true)
+          return
+        }
+      }
       if (references.length > 0 && !await this.flushReferenceFields(run, references)) { return }
       if (!this.isRunActive(run)) { return }
       captured = true
@@ -934,20 +851,28 @@ export struct ChatPage {
         this.releaseRunIfIdle(run)
       }
     }
-    if (this.draft.trim() === text) { this.draft = '' }
-    let mine = new ChatMessage()
-    mine.id = this.nextId++
-    mine.role = 'user'
-    mine.before = text
+    let mine = retry ?? new ChatMessage()
+    if (retry === undefined) {
+      mine.id = this.nextId
+      mine.before = text
+    }
     if (this.title.length === 0) {
       this.title = text.length > 48 ? text.substring(0, 48) + '...' : text
     }
-    this.messages = [...this.messages, mine]
-    let turns = this.history()
+    let chatId = this.chatId
+    if (retry === undefined) {
+      if (this.draft.trim() === text) { this.draft = '' }
+      this.messages = [...this.messages, mine]
+    }
+    // Reserve the reply's derived ID even when no assistant text is committed.
+    this.nextId = Math.max(this.nextId, mine.id + 2)
+    let input = new ChatTurn()
+    input.messageId = mine.id
+    input.text = text
     let context = new WidgetBuildContext()
     context.currentRequest = text
     context.originalRequest = text
-    context.recentConversation = recentWidgetConversation(turns)
+    context.recentConversation = recentWidgetConversation(this.widgetConversation())
     // Taken before this turn's reply is added: the reply that answered the person last.
     context.verifiedSearchResults = earlierSearchResults(this.messages.map((m: ChatMessage): SearchedTurn => {
       let t = new SearchedTurn()
@@ -956,21 +881,27 @@ export struct ChatPage {
       return t
     }))
     let reply = new ChatMessage()
-    reply.id = this.nextId++
+    reply.id = mine.id + 1
     reply.role = 'assistant'
+    reply.savedReply = false
+    let widgets = references.map((ref: WidgetReference): string =>
+      '[widget messageId=' + ref.messageId.toString() + ', status=ready: ' + ref.brief + ']').join('\n')
     this.messages = [...this.messages, reply]
     this.scrollDown(true)
     this.status = 'Thinking...'
     let stats = new ReplyStats()
     let started = false
     let sawText = false
+    let turnStarted = false
     logMark('chat-send', 'chars=' + text.length.toString())
     try {
       let capsStartedAt = Date.now()
       await ensureCapabilities(this.hostContext())
       if (!this.isRunActive(run)) { return }
       logStep('ensure-capabilities', capsStartedAt)
-      let raw = await chatReply(turns, (soFar: string): void => {
+      turnStarted = true
+      this.chatTurnActive = true
+      let raw = await chatReply(chatId, input, (soFar: string): void => {
         if (!this.isRunActive(run)) { return }
         if (!sawText) { sawText = true; logMark('chat-first-text') }
         if (this.status === 'Thinking...') { this.status = '' }
@@ -991,8 +922,13 @@ export struct ChatPage {
         if (!this.isRunActive(run)) { return }
         context.verifiedSearchResults.push(verified)
         reply.searchResults.push(verified)
-      }, run)
+      }, run, widgets)
       if (!this.isRunActive(run)) { return }
+      reply.savedReply = raw.length > 0
+      if (!reply.savedReply) {
+        this.messages = this.messages.filter((m: ChatMessage): boolean => m.id !== reply.id)
+      }
+      this.markReadyWidgets()
       logMark('chat-reply-done')
       console.info('VERA-CHAT reply: ' + raw)
       let parsed = parseReply(raw, true)
@@ -1002,18 +938,33 @@ export struct ChatPage {
         // build already under way is dropped when it finishes.
         reply.appState = APP_FAILED
         reply.error = parsed.error
+        reply.vbc2 = ''
+        reply.source = ''
+        reply.previewVbc2 = ''
       } else if (!started && parsed.error.length === 0 && parsed.appDescription.length > 0) {
         this.startWidget(reply, parsed, references, context, run)
       }
     } catch (e) {
       if (this.isRunActive(run)) {
         this.status = (e as Error).message
-        if (reply.appState === APP_DESCRIBING) {
+        if (reply.appState === APP_DESCRIBING || reply.appState === APP_BUILDING) {
           reply.appState = APP_FAILED
           reply.error = 'The reply ended before the app request was complete.'
+          reply.vbc2 = ''
+          reply.source = ''
+          reply.previewVbc2 = ''
         }
-        // A reply that never started is not worth an empty row.
-        if (reply.before.length === 0 && reply.appState === APP_NONE) {
+        // Keep only a finished reply if Dealer committed it before the error.
+        try {
+          let committed = this.committedReply(chatId, reply.id - 1)
+          if (committed.length > 0) {
+            let parsed = parseReply(committed, true)
+            reply.savedReply = true
+            reply.before = parsed.before
+            reply.after = parsed.after
+          }
+        } catch (_e) {}
+        if (!reply.savedReply) {
           this.messages = this.messages.filter((m: ChatMessage): boolean => m.id !== reply.id)
         }
       }
@@ -1031,9 +982,13 @@ export struct ChatPage {
           reply.searchMs = stats.searchMs
           this.busy = false
           this.scrollDown(true)
-          this.persist()
+          this.markReadyWidgets()
         }
       } finally {
+        if (turnStarted) {
+          this.chatTurnActive = false
+          if (this.chatCleanup) { this.removeChatSession() }
+        }
         run.replyFinished = true
         this.releaseRunIfIdle(run)
       }
@@ -1123,8 +1078,8 @@ export struct ChatPage {
           msg.source = composed.source
           msg.originalRequest = context.originalRequest
           msg.parentMessageId = context.parentMessageId
-          msg.appState = APP_READY
-          logMark('widget-ready')
+          msg.previewVbc2 = msg.vbc2
+          msg.buildStatus = 'Finishing the reply...'
           return
         }
         if (outcome.kind === OUTCOME_NOT_BUILT && context.source.length === 0 && route.agent !== null) {
@@ -1134,7 +1089,7 @@ export struct ChatPage {
         }
         let app: MiniApp = await buildMiniApp(this.skillPrompt, context, (s: string): void => {
           if (this.isRunActive(run) && msg.buildStatus !== s) { msg.buildStatus = s }
-        }, '', (_s: string): void => {}, (vbc2: string): void => {
+        }, (vbc2: string): void => {
           if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { return }
           if (!sawPreview) { sawPreview = true; logMark('widget-preview') }
           msg.previewVbc2 = vbc2
@@ -1149,8 +1104,8 @@ export struct ChatPage {
           msg.source = app.source
           msg.originalRequest = context.originalRequest
           msg.parentMessageId = context.parentMessageId
-          msg.appState = APP_READY
-          logMark('widget-ready')
+          msg.previewVbc2 = msg.vbc2
+          msg.buildStatus = 'Finishing the reply...'
         } else {
           msg.error = app.error
           msg.appState = APP_FAILED
@@ -1164,13 +1119,14 @@ export struct ChatPage {
         try {
           if (startedAt > 0 && this.isRunActive(run)) {
             msg.widgetMs = Date.now() - startedAt
-            // After appState: the renderer has already been handed the finished program.
-            msg.previewVbc2 = ''
-            msg.buildStatus = ''
+            if (msg.vbc2.length === 0 || msg.appState === APP_FAILED) {
+              msg.previewVbc2 = ''
+              msg.buildStatus = ''
+            }
             msg.question = ''
             msg.answerQuestion = null
             this.scrollDown(true)
-            this.persist()
+            this.markReadyWidgets()
           }
         } finally {
           run.pendingBuilds--
@@ -1214,8 +1170,7 @@ export struct ChatPage {
           }
           ForEach(this.messages, (m: ChatMessage) => {
             ListItem() {
-              MessageBubble({ msg: m, showStats: this.showStats, chatId: this.chatId,
-                destinationHidden: this.destinationHidden })
+              MessageBubble({ msg: m, showStats: this.showStats, destinationHidden: this.destinationHidden })
             }
           }, (m: ChatMessage) => m.id.toString())
           // A question with nothing under it (the chat was closed before the answer came): say so, and offer to ask again.
@@ -1286,11 +1241,7 @@ export struct ChatPage {
       .backgroundColor(app.background)
     }
     .title('Chat')
-    .menus([{
-      value: 'History',
-      symbolIcon: new SymbolGlyphModifier($r('sys.symbol.clock')),
-      action: () => { this.openHistory() }
-    }, settingsMenuItem(this.pathStack)])
+    .menus([settingsMenuItem(this.pathStack)])
     .onShown(() => { this.destinationShown() })
     .onHidden(() => { this.destinationHidden = true })
   }

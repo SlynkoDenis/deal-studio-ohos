@@ -23,7 +23,7 @@ import { applyRepair, repairPrompt } from '../vera/VeraRepair'
 import { smokeRun } from '../vera/VeraSmoke'
 import { appRefinementNote, refinementKept, removedAppScreens, smokeRefinement, sourceScreenIds } from '../vera/VeraAppRefine'
 import { logMark, logStep, initTrace, trace, traceCompile } from '../vera/VeraTiming'
-import { deepseek, DEEPSEEK_GENERATION_MAX_TOKENS, SideCall, GenerateProgress } from '../vera/DeepSeekEngine'
+import { generateProgram, DEEPSEEK_GENERATION_MAX_TOKENS, SideCall, GenerateProgress, getSideCalls } from '../vera/VeraGeneration'
 import { OperationController, throwIfCancelled } from '../vera/OperationCancellation'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
 import { settings, MODE_DEEPSEEK, MODE_SERVER, MODE_LOCAL } from '../vera/SettingsStore'
@@ -554,7 +554,7 @@ export struct GeneratePage {
   private metricModel: string = ''
   /** The writer's own turns can be priced: on the phone ($0), or a cloud model whose rates are known. */
   private metricPriced: boolean = false
-  /** The writer is the model on the phone; the plan of needs still goes to the cloud (DeepSeekEngine's CLOUD_ONLY). */
+  /** The writer is the model on the phone; the plan of needs still goes to the cloud. */
   private metricLocal: boolean = false
   /** The configured cloud model's rates are known, whatever writes the program: what a cloud side call is priced by. */
   private metricCloudPriced: boolean = false
@@ -658,7 +658,7 @@ export struct GeneratePage {
 
   private collectMetricSideCalls(run: number): void {
     if (this.metricRunId !== run || this.metricMode === MODE_SERVER) { return }
-    for (let call of deepseek.getSideCalls(this.activeOperation)) {
+    for (let call of getSideCalls(this.activeOperation)) {
       if (this.metricSeenSideCalls.has(call)) { continue }
       this.metricSeenSideCalls.add(call)
       // Every side call is one model request this run sent, answered or not.
@@ -1027,7 +1027,7 @@ export struct GeneratePage {
       // so the prompt cannot describe a component the compiler rejects or the
       // renderer cannot draw; it is the same for every request, so it is
       // spliced in once. Intents are not spliced at all: find_intent_function
-      // (DeepSeekEngine.ets, VeraIntentIndex.ets) looks them up when the model
+      // (VeraGeneration.ets, VeraIntentIndex.ets) looks them up when the model
       // decides it needs one.
       this.skillText = skill
       try {
@@ -1352,7 +1352,7 @@ export struct GeneratePage {
     trace('gen-start', startFields)
     this.lastRequest = this.prompt.trim()
     // No pre-generation intent selection step any more: find_intent_function
-    // and find_sdk_function (DeepSeekEngine.ets) are looked up by the model
+    // and find_sdk_function (VeraGeneration.ets) are looked up by the model
     // itself, mid-generation, the first time either is worth calling.
     this.status = 'Generating (attempt 1/' + MAX_RETRIES + ')...'
     // A new screen goes through the route (agent/VeraBuildRoute.ets): the agent, then the whole screen as one hole; what
@@ -1694,14 +1694,13 @@ export struct GeneratePage {
       // Initial generation, refinement, and retries share reasoning and output settings.
       await ensureCapabilities(this.hostContext())
       if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
-      deepseek.setThinking(true)
       request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
       // A tool waiting for the search to be ready (its model downloads on the first start) says so in the status line,
       // and gives the line back when it is done.
       let saved = false
       let shownBefore = ''
       let shownWaiting = ''
-      return deepseek.runCodeWorkflow(request, onToken, (progress: GenerateProgress): void => {
+      return generateProgram(request, onToken, (progress: GenerateProgress): void => {
         if (run !== this.runId) { return }
         if (progress.phase === 'search') {
           if (!saved) { saved = true; shownBefore = this.status }
@@ -1712,7 +1711,7 @@ export struct GeneratePage {
           if (this.status === shownWaiting) { this.status = shownBefore }
           saved = false
         }
-      }, operation, this.handleCodeRequest)
+      }, operation, true)
     }
     if (request instanceof GenerateRequest) { throw new Error('Whole-program writing requires an operation request') }
     if (this.programWriterOwner !== operation) {
@@ -2049,7 +2048,7 @@ export struct GeneratePage {
    */
   private closeRun(byAgent: boolean, attempts: number): void {
     let ms = this.totalMs > 0 ? this.totalMs : Date.now() - this.genStartTime
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
+    this.sideCalls = getSideCalls(this.activeOperation)
     this.selectorMetrics = selectorCalls(this.activeOperation)
     this.stages = selectorStages(this.stages, this.selectorMetrics)
     let rest = ms - appMs(this.stages) - yourMs(this.stages)
@@ -2066,7 +2065,7 @@ export struct GeneratePage {
   }
 
   private addToProgram(metrics: AttemptMetrics): void {
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
+    this.sideCalls = getSideCalls(this.activeOperation)
     let record = this.currentRun()
     if (record !== null) {
       record!.attempts = [...record!.attempts, metrics]

@@ -261,8 +261,7 @@ function buildPayload(model: string, messages: Record<string, Object>[], withLog
     payload['logprobs'] = true
     payload['top_logprobs'] = TOP_LOGPROBS
   }
-  // Thinking off for a fast letter pick, mirroring DeepSeekEngine.buildBody's
-  // dialect discipline: `thinking` is DeepSeek-only, `enable_thinking` is the
+  // Thinking off for a fast letter pick: `thinking` is DeepSeek-only, `enable_thinking` is the
   // dashscope/glm switch; endpoints that know neither ignore it.
   if (settings.cloudIsDeepSeek()) {
     let thinking: Record<string, Object> = {}

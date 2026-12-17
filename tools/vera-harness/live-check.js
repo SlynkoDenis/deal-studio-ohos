@@ -4,6 +4,7 @@
 'use strict'
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
+const {client, said} = require('./http-fixture')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const live = loadVera('VeraLive')
 const search = loadVera('VeraWebSearch')
@@ -64,11 +65,13 @@ globalThis.__sdkTargetHook = () => false
 }
 
 // ---- the host function end to end, with a canned search and a canned model ---------------------------------------------------------
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
 ;(async () => {
   settings.hasExaKey = () => true; settings.hasApiKey = () => true; settings.getApiKey = () => 'k'; settings.getBaseUrl = () => 'https://m'; settings.getModel = () => 'm'
   let searches = []
   search.webSearchHits = async q => { searches.push(q); return {hits: HITS, error: ''} }
-  const model = reply => { globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => ({responseCode: 200, result: JSON.stringify({choices: [{message: {content: reply}}]})})}) }
+  const model = reply => { globalThis.__veraHttp = () => client(async () => ({responseCode: 200, result: said(reply)})) }
   const fresh = async p => { live.resetLiveAnswers(); return live.liveFetch(p) }
   const params = new Map([['query', 'usd rub today'], ['labels', 'USD/RUB||']])
   model('1|1|92,45')
@@ -78,7 +81,7 @@ globalThis.__sdkTargetHook = () => false
   assert.match(await fresh(params), /^error: the figures were not in the search results/)
   model('1|2|99.99')
   assert.match(await fresh(params), /^ok\n99\.99\n\n\nsource\tblog\.example\.com\thttps:\/\/blog\.example\.com\/fx/, 'the source is the result the figure was found in')
-  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => ({responseCode: 500, result: ''})})
+  globalThis.__veraHttp = () => client(async () => ({responseCode: 500, result: ''}))
   assert.equal(await fresh(params), 'error: the model did not answer')
   search.webSearchHits = async () => ({hits: [], error: 'no results'})
   assert.equal(await fresh(params), 'error: no results')
@@ -95,7 +98,7 @@ globalThis.__sdkTargetHook = () => false
   live.resetLiveAnswers(); searches = []
   let modelCalls = 0
   search.webSearchHits = async q => { searches.push(q); return {hits: HITS, error: ''} }
-  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => { modelCalls++; return {responseCode: 200, result: JSON.stringify({choices: [{message: {content: '1|1|92,45'}}]})} }})
+  globalThis.__veraHttp = () => client(async () => { modelCalls++; return {responseCode: 200, result: said('1|1|92,45')} })
   const first = await live.liveFetch(params); const again = await live.liveFetch(params)
   assert.equal(again, first); assert.equal(searches.length, 1); assert.equal(modelCalls, 1, 'the second call did not search or ask the model')
   await live.liveFetch(new Map([['query', 'usd rub today'], ['labels', 'EUR/RUB||']]))
@@ -107,4 +110,4 @@ globalThis.__sdkTargetHook = () => false
   assert.equal(searches.length, 2, 'an error is asked again')
   delete globalThis.__veraHttp
   console.log('live-check: ok')
-})().catch(e => { console.error(e); process.exit(1) })
+})().catch(e => { console.error(e); process.exitCode = 1 }).finally(finish)

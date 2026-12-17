@@ -49,6 +49,18 @@ stub and `physInit()` returns 0. Host test, no phone: `cmake -S tools/phys-world
 thread of its own (`phys_stepper.h`: `physStepBegin` in one frame, `physStepEnd` in the next; every other NAPI call
 waits for it first); its host test, with the ThreadSanitizer line at its top, is `tools/phys-stepper-test.cpp`.
 
+The agent harness is **required**: **dealer** (github.com/arkts-dev/dealer, its C ABI `crates/dealer-ffi`, contract
+1.x `include/dealer_api.h`). `tools/build-dealer.sh` cross-builds it from `../dealer` (or `DEALER_DIR`) with the OHOS SDK's clang
+into `entry/src/main/cpp/dealer` (git-ignored); delete `entry/.cxx` once after. Without it CMake stops the build.
+Dealer owns chat-completions, TypeSafe decision requests, tool continuation, and the chat transcript. The OHOS HTTP
+transport, the fine-tuned on-device model (served as a provider by the same transport) and Vera's tools stay in ArkTS. Vera's chat UI holds its messages and widgets in
+memory for the open chat; it keeps no chat JSON files, pins, or legacy transcript migration. Disposable generation/plan
+sessions are removed when done. JevProxy remains a stateless exception because the C API does not expose logprobs.
+`VERA-DEALER` in hilog. Host checks that exercise Dealer use the same C++ binding and Dealer library as the app.
+Build the Node addon with `tools/dealer-host/build.sh OUT.node` from the same Dealer checkout as the phone build.
+Run `VERA_DEALER_ADDON=OUT.node node tools/vera-harness/dealer-check.js`. The host harness supplies NetworkKit
+and other platform fixtures, not a second implementation of Dealer.
+
 **If any of them prints an ERROR line, stop and ask the person working with you
 — do not guess a path and do not install anything.** Ask exactly this:
 
@@ -145,9 +157,8 @@ template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `rew
 download. `LocalModelConfig.ets` reads it and refuses it whole, naming the field, for a template or adapter the code does
 not know or any value missing or malformed; the phone then has no on-device model and says why. Three in four
 of Qwen3.5's layers are recurrent, so a shared prompt beginning is kept only up to a checkpoint of their state, taken
-every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. The pipeline does not change, only the transport: `LocalModel.ets` takes the
-chat-completions payload DeepSeekEngine, VeraChat, VeraAsk and VeraLive already build, renders it in the model's chat
-template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and hands back SSE lines or a response body. A new screen still needs the cloud key for its plan;
+every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. The pipeline does not change, only the transport: `DealerBridge.ets` serves the local provider's chat-completions requests through `LocalModel.ets`, which renders the request in the model's chat
+template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and streams text deltas, tool calls and usage back to Dealer as SSE. A new screen still needs the cloud key for its plan;
 JevProxy still asks the cloud (it reads logprobs), Jev and Exa are not model calls. `VERA-LOCAL` in hilog.
 
 What the local model is sent differs from the cloud's on the way out, and only there (the cloud's requests do not change):

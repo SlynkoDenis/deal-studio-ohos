@@ -1,7 +1,6 @@
-// The on-device model in place of the cloud (LocalModel.ets) with a stand-in for libllama.so: a request reaches the
-// model as the Qwen prompt it was trained on, its reply comes back in the shape each caller reads (SSE lines through
-// DeepSeekEngine's reader, a response body for VeraAsk and VeraLive), tool calls come out of the text and are never
-// shown as text, requests run one at a time, and a cancelled one stops or never starts. No network, no model.
+// The on-device model with a stand-in for libllama.so: DealerBridge serves it as a provider through the OHOS transport,
+// renders the Qwen prompts the model was trained on, and streams text, tool calls and usage back to Dealer as SSE. Tool
+// calls aren't shown as text, requests run one at a time, and a cancelled one stops or never starts. No network, no model.
 'use strict'
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -32,6 +31,7 @@ const native = {
     const reply = native.replies.shift() || {text: ''}
     let text = ''
     try {
+      reply.onStart?.()
       for (let i = 0; i < reply.text.length; i += 3) {
         await new Promise(r => setTimeout(r, reply.slow ? 2 : 0))
         if (native.stopFlag) {
@@ -63,18 +63,24 @@ globalThis.__veraModules = {
     return {size: a ? a.bytes : m.bytes}
   }, mkdirSync() {}, unlinkSync() {}}},
   // The cloud's stream is decoded as the phone decodes it (the plan's request, below).
-  '@kit.ArkTS': {util: {TextDecoder: {create: () => { const d = new TextDecoder(); return {decodeToString: (bytes, o) => d.decode(bytes, o)} }}}},
+  '@kit.ArkTS': {util: {generateRandomUUID: require('node:crypto').randomUUID, TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s) } }, TextDecoder: {create: () => { const d = new TextDecoder(); return {decodeToString: (bytes, o) => d.decode(bytes, o)} }}}},
 }
 
 const {loadVera} = require('./source-loader')
+const {tempDealerDir, finish} = require('./dealer-addon')
+const {dealer, DealerStep, DealerWatch} = loadVera('DealerBridge')
+dealer.init(tempDealerDir())
 const {settings} = loadVera('SettingsStore')
 const local = loadVera('LocalModel')
 // The model the phone uses is the one rawfile/local-model.json describes, read as EntryAbility reads it.
 const modelConfig = loadVera('LocalModelConfig')
 assert.equal(modelConfig.useLocalModelConfig(rawfile('local-model.json')), '', 'the bundled description is one the code takes')
+const {extractSketch, extractTemplateAnswer, generateProgram, getSideCalls} = loadVera('VeraGeneration')
 const {deepseek} = loadVera('DeepSeekEngine')
 const {OperationController} = loadVera('OperationCancellation')
 const ask = loadVera('VeraAsk')
+dealer.defineTools([{type: 'function', function: {name: 'web_search',
+  parameters: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']}}}])
 
 // The setting itself: on, no key is needed, the cloud's dialect is not spoken, the cloud model is still known.
 settings.model = 'deepseek-flash'
@@ -94,9 +100,9 @@ assert.equal(settings.providerLabel(), 'On-device')
 local.initLocalModel('/data/files')
 
 const run = async () => {
-  // A side call through DeepSeekEngine: the prompt in the template, the reply read by the cloud's own SSE reader.
+  // A side call through VeraGeneration and Dealer uses the local transport and Qwen template.
   native.replies.push({text: '{"holes": {"a": "return 1;"}}'})
-  const answer = await deepseek.extractTemplateAnswer('SYS', 'USER', 300, 'Holes')
+  const answer = await extractTemplateAnswer('SYS', 'USER', 300, 'Holes')
   assert.equal(answer.text, '{"holes": {"a": "return 1;"}}')
   assert.equal(answer.finishReason, 'stop')
   assert.equal(native.prompts.at(-1), '<|im_start|>system\nSYS<|im_end|>\n<|im_start|>user\nUSER<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n',
@@ -104,6 +110,7 @@ const run = async () => {
   assert.equal(native.params.at(-1).max_tokens, 300)
   assert.equal(native.params.at(-1).temperature, 0.2)
   assert.equal(native.inits, 1, 'the model is loaded once')
+  console.log('local-model: a VeraGeneration side call is answered on the phone')
   console.log('local-model: a DeepSeekEngine side call is answered on the phone')
   {
     const {ProgramEditRequest}=loadVera('codewriter/routing/CodeRequestRouter')
@@ -170,59 +177,82 @@ const run = async () => {
 
   // A reply that runs out of tokens says so, as the cloud's does.
   native.replies.push({text: 'partial', finish: 'length'})
-  const cut = await deepseek.extractTemplateAnswer('SYS', 'USER', 5, 'Holes')
+  const cut = await extractTemplateAnswer('SYS', 'USER', 5, 'Holes')
   assert.equal(cut.finishReason, 'length')
 
-  // A streaming request with tools: the text before a call is shown, the call is not, and comes out as a tool call.
+  // A streaming request with tools goes through the local provider's SSE stream: text streams, the call runs as a tool.
   {
-    const lines = []
+    let shown = '', started = [], called = []
     native.replies.push({text: 'Let me look.\n\n<tool_call>\n<function=web_search>\n<parameter=query>\nrate\n</parameter>\n</function>\n</tool_call>'})
-    const tools = [{type: 'function', function: {name: 'web_search', parameters: {type: 'object', properties: {query: {type: 'string'}}}}}]
-    await local.localChatStream({messages: [{role: 'system', content: 'S'}, {role: 'user', content: 'U'}], tools, stream: true}, l => lines.push(l))
-    assert.ok(native.prompts.at(-1).includes('# Tools'), 'the tools are in the prompt')
-    const chunks = lines.filter(l => l !== 'data: [DONE]').map(l => JSON.parse(l.substring(6)))
-    const shown = chunks.flatMap(c => c.choices).map(c => c.delta && c.delta.content || '').join('')
-    assert.equal(shown, 'Let me look.\n\n')
-    assert.ok(!shown.includes('tool_call'))
-    const calls = chunks.flatMap(c => c.choices).flatMap(c => c.delta && c.delta.tool_calls || [])
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0].index, 0)
-    assert.equal(calls[0].function.name, 'web_search')
-    assert.deepEqual(JSON.parse(calls[0].function.arguments), {query: 'rate'})
-    assert.equal(chunks.flatMap(c => c.choices).find(c => c.finish_reason).finish_reason, 'tool_calls')
-    const usage = chunks.find(c => c.usage).usage
-    assert.deepEqual([usage.prompt_tokens, usage.completion_tokens, usage.prompt_cache_hit_tokens], [100, 7, 40])
-    assert.equal(lines.at(-1), 'data: [DONE]')
+    const watch = new DealerWatch()
+    watch.onText = piece => { shown += piece }
+    watch.onToolStarted = name => started.push(name)
+    const session = dealer.session('gen', watch)
+    try {
+      session.system('S')
+      session.user('U')
+      const step = Object.assign(new DealerStep(), {maxTokens: 300, temperature: 0.2, tools: ['web_search']})
+      const reply = await session.step(step, async (name, args) => {
+        called.push([name, args])
+        return 'rate result'
+      })
+      assert.ok(native.prompts.at(-1).includes('# Tools'), 'the tools are in the prompt')
+      assert.equal(shown, 'Let me look.\n\n')
+      assert.deepEqual(started, ['web_search'])
+      assert.deepEqual(called, [['web_search', {query: 'rate'}]])
+      assert.deepEqual([reply.calls, reply.finishReason, reply.complete], [1, 'tool_calls', false])
+      assert.equal(reply.text, 'Let me look.\n\n')
+      assert.deepEqual([reply.inputTokens, reply.outputTokens, reply.cachedTokens], [100, 7, 40])
+    } finally { session.close() }
   }
-  // The same with tool_choice none (the forced last round): a call written anyway is dropped.
+  // The same with tool_choice none (the forced last round): a call written anyway is dropped and its text stays the answer.
   {
-    const lines = []
-    native.replies.push({text: '<tool_call>\n<function=web_search>\n</function>\n</tool_call>'})
-    const c = await local.localChatStream({messages: [{role: 'user', content: 'U'}], tools: [{type: 'function', function: {name: 'web_search'}}], tool_choice: 'none'}, l => lines.push(l))
-    assert.equal(c.reply.toolCalls.length, 0)
-    assert.equal(c.finishReason, 'stop')
-    assert.equal(c.content, '<tool_call>\n<function=web_search>\n</function>\n</tool_call>', 'its text stays the answer')
+    let shown = ''
+    const raw = '<tool_call>\n<function=web_search>\n</function>\n</tool_call>'
+    native.replies.push({text: raw})
+    const watch = new DealerWatch()
+    watch.onText = piece => { shown += piece }
+    const session = dealer.session('gen', watch)
+    try {
+      session.system('S')
+      session.user('U')
+      const step = Object.assign(new DealerStep(), {maxTokens: 300, temperature: 0.2,
+        tools: ['web_search'], toolChoice: 'none'})
+      let calls = 0
+      const reply = await session.step(step, async () => { calls++; return 'unused' })
+      assert.equal(reply.calls, 0)
+      assert.equal(calls, 0)
+      assert.equal(reply.finishReason, 'stop')
+      assert.equal(reply.complete, true)
+      assert.equal(shown, raw, 'its text stays the answer')
+    } finally { session.close() }
   }
   // Cut by the limit inside a parameter: no tool round with an argument the model never finished; it stays 'length'.
   {
-    const lines = []
-    native.replies.push({text: 'Let me look.\n\n<tool_call>\n<function=web_search>\n<parameter=query>\nMercedes', finish: 'length'})
-    const tools = [{type: 'function', function: {name: 'web_search', parameters: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']}}}]
-    const c = await local.localChatStream({messages: [{role: 'user', content: 'U'}], tools, stream: true}, l => lines.push(l))
-    assert.equal(c.reply.toolCalls.length, 0)
-    assert.equal(c.finishReason, 'length')
-    const chunks = lines.filter(l => l !== 'data: [DONE]').map(l => JSON.parse(l.substring(6)))
-    assert.equal(chunks.flatMap(c => c.choices).flatMap(c => c.delta && c.delta.tool_calls || []).length, 0)
-    assert.equal(chunks.flatMap(c => c.choices).find(c => c.finish_reason).finish_reason, 'length')
+    let shown = '', started = []
+    const raw = 'Let me look.\n\n<tool_call>\n<function=web_search>\n<parameter=query>\nMercedes'
+    native.replies.push({text: raw, finish: 'length'})
+    const watch = new DealerWatch()
+    watch.onText = piece => { shown += piece }
+    watch.onToolStarted = name => started.push(name)
+    const session = dealer.session('gen', watch)
+    try {
+      session.system('S')
+      session.user('U')
+      const step = Object.assign(new DealerStep(), {maxTokens: 300, temperature: 0.2, tools: ['web_search']})
+      let calls = 0
+      const reply = await session.step(step, async () => { calls++; return 'unused' })
+      assert.equal(reply.calls, 0)
+      assert.equal(calls, 0)
+      assert.equal(reply.finishReason, 'length')
+      assert.equal(shown, raw)
+      assert.deepEqual(started, [])
+    } finally { session.close() }
   }
   console.log('local-model: tool calls are read out of the reply and never shown as text')
 
-  // A response body, as VeraAsk and VeraLive read it; VeraAsk answers through it.
+  // VeraAsk gets its answer through the same local transport.
   {
-    native.replies.push({text: 'Hello there.'})
-    const body = JSON.parse(await local.localChatBody({messages: [{role: 'user', content: 'hi'}], max_tokens: 50}))
-    assert.equal(body.choices[0].message.content, 'Hello there.')
-    assert.equal(body.choices[0].finish_reason, 'stop')
     native.replies.push({text: 'Three ideas.'})
     const text = await ask.askText(new Map([['prompt', 'Give me ideas'], ['maxWords', '20']]))
     assert.equal(text, 'Three ideas.')
@@ -234,33 +264,34 @@ const run = async () => {
   {
     native.maxActive = 0
     native.replies.push({text: 'first reply'}, {text: 'second reply'}, {text: 'third reply'})
-    const got = await Promise.all([1, 2, 3].map(i => local.localChatBody({messages: [{role: 'user', content: 'q' + i}]})))
-    assert.deepEqual(got.map(b => JSON.parse(b).choices[0].message.content), ['first reply', 'second reply', 'third reply'])
+    const got = await Promise.all([1, 2, 3].map(i => local.localChat({messages: [{role: 'user', content: 'q' + i}]}, () => {})))
+    assert.deepEqual(got.map(c => c.content), ['first reply', 'second reply', 'third reply'])
     assert.equal(native.maxActive, 1, 'never two at once')
   }
   console.log('local-model: requests queue and run one at a time')
 
-  // Cancelling the request being written stops it; a cancelled request still waiting never reaches the model.
+  // Cancel a request through Dealer once llama has started it, and cancel a second request still in the local queue.
   {
     const running = new OperationController()
     const waiting = new OperationController()
-    native.replies.push({text: 'x'.repeat(300), slow: true}, {text: 'never'})
+    const cancelled = {name: 'OperationCancelledError'}
     const before = native.prompts.length
-    const a = local.localChat({messages: [{role: 'user', content: 'long'}]}, () => {}, running)
-    const b = local.localChat({messages: [{role: 'user', content: 'queued'}]}, () => {}, waiting)
-    await new Promise(r => setTimeout(r, 5))
-    running.cancel()
-    waiting.cancel()
-    await assert.rejects(a, e => e.name === 'OperationCancelledError')
-    await assert.rejects(b, e => e.name === 'OperationCancelledError')
-    assert.ok(native.stopped >= 1, 'the native side was told to stop')
+    const stops = native.stopped
+    let queued
+    native.replies.push({text: 'not written', onStart() {
+      queued = assert.rejects(local.localChat({messages: [{role: 'user', content: 'queued'}]}, () => {}, waiting), cancelled)
+      waiting.cancel()
+      running.cancel()
+    }})
+    await assert.rejects(extractTemplateAnswer('SYS', 'USER', 50, 'Holes', false, running), cancelled)
+    await queued
+    assert.equal(native.stopped, stops + 1, 'cancellation reached llama')
     assert.equal(native.prompts.length, before + 1, 'the waiting request never started')
-    native.replies.length = 0
     native.replies.push({text: 'after'})
-    const after = JSON.parse(await local.localChatBody({messages: [{role: 'user', content: 'again'}]}))
-    assert.equal(after.choices[0].message.content, 'after', 'the queue goes on after a cancel')
+    const after = await local.localChat({messages: [{role: 'user', content: 'again'}]}, () => {})
+    assert.equal(after.content, 'after', 'the queue goes on after a cancel')
   }
-  console.log('local-model: a cancel stops the reply being written and drops the waiting ones')
+  console.log('local-model: cancellation through Dealer stops llama and a cancelled queued request never starts')
 
   // The language is cut out of a hole writer's system prompt, as the training data had it (LocalPrompt.ets).
   {
@@ -275,7 +306,7 @@ const run = async () => {
     assert.equal(lp.localSystem('You turn a request into a JSON plan', 'Tip calculator', [L]), 'You turn a request into a JSON plan')
     lp.noteLocalLanguage(L)
     native.replies.push({text: '<classes>\n</classes>'})
-    await local.localChatBody({messages: [{role: 'system', content: L + '\n\nNow you do not write a whole program.'}, {role: 'user', content: 'Request: x'}]})
+    await local.localChat({messages: [{role: 'system', content: L + '\n\nNow you do not write a whole program.'}, {role: 'user', content: 'Request: x'}]}, () => {})
     assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\nNow you do not write a whole program.<|im_end|>'), 'the model is sent the cut prompt')
   }
   // Whether a request starts something, changes it or mends it, which is what its adapter is chosen by.
@@ -301,43 +332,61 @@ const run = async () => {
         off() {},
         destroy() {},
         requestInStream(url, options) {
-          sent.push({url, body: JSON.parse(options.extraData), auth: options.header.Authorization})
+          sent.push({url, body: JSON.parse(options.extraData), auth: options.header.authorization})
           const chunk = s => new TextEncoder().encode(s).buffer
-          listeners.dataReceive(chunk('data: {"choices":[{"delta":{"content":"{\\"title\\": \\"Tips\\"}"}}]}\n'))
-          listeners.dataReceive(chunk('data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":4}}\n'))
+          listeners.dataReceive(chunk(require('./http-fixture').said('{"title": "Tips"}', {prompt_tokens: 9, completion_tokens: 4})))
           return Promise.resolve(200)
         }
       }
     }
     const before = native.prompts.length
-    deepseek.clearSideCalls()
+    const owner = new OperationController()
     settings.apiKey = ''
-    assert.equal(await deepseek.extractSketch('PLAN SYSTEM', 'Tip calculator', () => {}), null, 'no cloud key: no plan')
+    assert.equal(await extractSketch('PLAN SYSTEM', 'Tip calculator', undefined, false, owner), null, 'no cloud key: no plan')
     settings.apiKey = 'sk-test'
-    const plan = await deepseek.extractSketch('PLAN SYSTEM', 'Tip calculator', () => {})
+    const plan = await extractSketch('PLAN SYSTEM', 'Tip calculator', undefined, false, owner)
     assert.equal(plan, '{"title": "Tips"}')
     assert.equal(native.prompts.length, before, 'the phone model was not asked for the plan')
     assert.equal(sent.length, 1)
     assert.ok(sent[0].url.startsWith('https://api.deepseek.com'))
     assert.equal(sent[0].body.model, 'deepseek-flash', 'the cloud model, not the phone one')
-    assert.equal(sent[0].body.thinking.type, 'disabled', 'in the cloud dialect')
+    assert.equal(sent[0].body.reasoning_effort, 'none', 'the cloud dialect disables thinking')
     assert.equal(sent[0].auth, 'Bearer sk-test')
     // ...and the next hole is the phone's again.
     native.replies.push({text: '{"holes": {}}'})
-    await deepseek.extractTemplateAnswer('SYS', 'USER', 100, 'Holes')
+    await extractTemplateAnswer('SYS', 'USER', 100, 'Holes', false, owner)
     assert.equal(native.prompts.length, before + 1)
     assert.equal(sent.length, 1)
     // Each call is put down to whoever answered it, so the run is priced and named per call, not by the switch (PR #70 review).
-    const calls = deepseek.getSideCalls().map(c => [c.purpose, c.model, c.onPhone, c.ok])
+    const calls = getSideCalls(owner).map(c => [c.purpose, c.model, c.onPhone, c.ok])
     assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v2-qwen3.5-0.8b-base', true, true]])
+
+    const {GenerateRequest} = loadVera('LlamaEngine')
+    const request = Object.assign(new GenerateRequest(), {systemPrompt: 'App generation', userPrompt: 'Generate the counter'})
+    settings.localModel = ''
+    const cloud = await generateProgram(request, () => {}, undefined, owner)
+    assert.equal(cloud.text, '{"title": "Tips"}')
+    assert.equal(sent.at(-1).body.model, 'deepseek-flash')
+    assert.equal(sent.at(-1).body.messages.at(-1).content, request.userPrompt)
+    settings.localModel = '1'
+    native.replies.push({text: 'function init(): number { return 7; }'})
+    const onDevice = await generateProgram(request, () => {}, undefined, owner)
+    assert.equal(onDevice.text, 'function init(): number { return 7; }')
+    assert.deepEqual([onDevice.inputTokens, onDevice.outputTokens, onDevice.cacheHitTokens, onDevice.finishReason], [100, 7, 40, 'stop'])
+    assert.match(native.prompts.at(-1), /Generate the counter/)
+    assert.equal(sent.length, 2, 'switching back to the phone must not send another cloud request')
     settings.apiKey = ''
     delete globalThis.__veraHttp
   }
   console.log('local-model: the plan goes to the cloud, the rest stays on the phone')
 
+  // A failed local stream becomes Dealer's error, with the model's reason.
+  native.replies.push({text: '', finish: 'error', error: 'on-device failure'})
+  await assert.rejects(dealer.ask('template', 'S', 'U', Object.assign(new DealerStep(), {maxTokens: 50}),
+    new DealerWatch()), /on-device failure/)
   // A request the model refuses (over its context) fails with its reason.
   native.replies.push({text: '', finish: 'error', error: 'the request is 20000 tokens, the model\'s context 16384'})
-  await assert.rejects(local.localChatBody({messages: [{role: 'user', content: 'big'}]}), /20000 tokens/)
+  await assert.rejects(local.localChat({messages: [{role: 'user', content: 'big'}]}, () => {}), /20000 tokens/)
   // Which adapter answers: a change of what exists, what failed, neither; and only one the release has.
   {
     const {adapterFor} = local, {LOCAL_MODEL} = modelConfig
@@ -351,7 +400,7 @@ const run = async () => {
     assert.equal(adapterFor(broken, [{name: 'refine'}]), '', 'one without this one')
     const n = native.params.length
     native.replies.push({text: 'ok'})
-    await local.localChatBody({messages: change})
+    await local.localChat({messages: change}, () => {})
     assert.equal(native.params[n].adapter, 'refine', 'the release the phone uses (VERA v2) has both: a change goes to refine')
     assert.deepEqual(LOCAL_MODEL.adapters.map(x => [x.name, x.file]), [['refine', LOCAL_MODEL.name + '-refine.gguf'], ['repair', LOCAL_MODEL.name + '-repair.gguf']])
     assert.equal(native.initConfig.n_ctx, LOCAL_MODEL.nCtx, 'loaded with the context local-model.json gives')
@@ -376,26 +425,6 @@ const run = async () => {
   }
   console.log('local-model: a think block is not shown')
 
-  // A caller with a person waiting is told in time, while the queue is busy or its own reply is slow; what it asked is dropped.
-  {
-    native.replies.push({text: 'y'.repeat(300), slow: true})
-    const busy = local.localChat({messages: [{role: 'user', content: 'long'}]}, () => {})
-    const before = native.prompts.length
-    const started = Date.now()
-    await assert.rejects(local.localChatBodyWithin({messages: [{role: 'user', content: 'waits'}]}, 30), /did not answer/)
-    assert.ok(Date.now() - started < 150, 'given up while the one before still writes')
-    await busy
-    assert.equal(native.prompts.length, before + 1, 'the request given up never reached the model')
-    native.replies.push({text: 'z'.repeat(600), slow: true})
-    const stops = native.stopped
-    await assert.rejects(local.localChatBodyWithin({messages: [{role: 'user', content: 'slow'}]}, 30), /did not answer/)
-    assert.equal(native.stopped, stops + 1, 'a reply being written is stopped')
-    native.replies.push({text: 'quick'})
-    const body = JSON.parse(await local.localChatBodyWithin({messages: [{role: 'user', content: 'q'}]}, 5000))
-    assert.equal(body.choices[0].message.content, 'quick')
-  }
-  console.log('local-model: Vera.Ask and Vera.Live are answered in time or told no')
-
   // Switched off, its memory is let go once what was asked is written; switched on again meanwhile, it is kept; and it loads again.
   {
     native.replies.push({text: 'w'.repeat(60), slow: true})
@@ -412,7 +441,7 @@ const run = async () => {
     assert.equal(native.frees, 1, 'nothing to let go twice')
     settings.localModel = '1'
     native.replies.push({text: 'again'})
-    await local.localChatBody({messages: [{role: 'user', content: 'q'}]})
+    await local.localChat({messages: [{role: 'user', content: 'q'}]}, () => {})
     assert.equal(native.inits, inits + 1, 'loaded anew')
   }
   console.log('local-model: switched off, the memory is let go')
@@ -504,4 +533,4 @@ const run = async () => {
   console.log('local-model: the model is the one local-model.json describes, and only one the code can use')
   console.log('local-model: all cases pass')
 }
-run().catch(e => { console.error(e); process.exit(1) })
+run().catch(error => { console.error(error); process.exitCode = 1 }).finally(finish)

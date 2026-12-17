@@ -7,7 +7,10 @@ const {fragments} = loadVera('VeraTemplates')
 const {expandListRows, fillSectionsContent} = loadVera('VeraTemplateContent')
 const {composeProgram} = loadVera('VeraSectionCompose')
 const {compileVeraSource} = loadVera('VeraCompiler')
-const {deepseek} = loadVera('DeepSeekEngine')
+const {client, said} = require('./http-fixture')
+const {tempDealerDir, finish} = require('./dealer-addon')
+loadVera('DealerBridge').dealer.init(tempDealerDir())
+loadVera('SettingsStore').settings.getApiKey = () => 'fixture'
 // What GeneratePage does: the style slots come from Jev's answer, merged into the filled content.
 function withSlots(kinds, instanceValues) {
   return kinds.map((kind, i) => {
@@ -44,7 +47,8 @@ const reply = JSON.stringify({
   section1_steps: [['Breakfast', '08:00'], ['Museum', '10:00'], ['Lunch', '13:00'], ['Train', '16:30'], ['Dinner', '19:00']],
   section2_items: [['Passport', ''], ['Charger', 'USB-C'], ['Tickets', '2']],
 })
-deepseek.extractTemplateContent = async () => reply
+let answer = reply
+globalThis.__veraHttp = () => client(() => answer === null ? {responseCode: 503, result: 'unavailable'} : {responseCode: 200, result: said(answer)})
 ;(async () => {
   const kinds = ['timeline', 'checklist']
   const filled = await fillSectionsContent(kinds, 'trip day', 'deepseek')
@@ -54,7 +58,7 @@ deepseek.extractTemplateContent = async () => reply
   assert.match(source, /"Museum", "", "10:00"/); assert.match(source, /label: "Charger", detail: "USB-C"/)
   compileVeraSource(source)
   // a model that answers nothing still yields a program that compiles
-  deepseek.extractTemplateContent = async () => null
+  answer = null
   const empty = await fillSectionsContent(['search_list', 'data_table', 'timeline', 'checklist'], 'x', 'deepseek')
   assert.match(empty.note, /no response/)
   compileVeraSource(composeProgram(['search_list', 'data_table', 'timeline', 'checklist'], globals, withSlots(['search_list', 'data_table', 'timeline', 'checklist'], empty.instanceValues)))
@@ -66,4 +70,4 @@ deepseek.extractTemplateContent = async () => reply
   assert.match(hint, /breakdown by\s+category/)
 }
 console.log('template-content-check: ok')
-})().catch(e => { console.error(e.diagnostics ? e.diagnostics.map(d => d.message).join('\n') : e); process.exit(1) })
+})().catch(e => { console.error(e.diagnostics ? e.diagnostics.map(d => d.message).join('\n') : e); process.exitCode = 1 }).finally(finish)

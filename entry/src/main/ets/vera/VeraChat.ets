@@ -12,11 +12,9 @@
  * that is talking to the person.
  */
 
-import { http } from '@kit.NetworkKit'
-import { isModelUnreachable } from './ModelUnreachable'
-import { util } from '@kit.ArkTS'
 import { GenerateRequest } from './LlamaEngine'
 import { CodeRequestHandler } from './codewriter/routing/CodeRequestRouter'
+import { isModelUnreachable } from './ModelUnreachable'
 import { compileVeraSource, CompileError } from './VeraCompiler'
 import { applyRepair, repairPrompt, RepairOutcome } from './VeraRepair'
 import { smokeRun } from './VeraSmoke'
@@ -24,17 +22,16 @@ import { smokeRefinement, appRefinementNote } from './VeraAppRefine'
 import { composeEnabled, ComposeResult } from './VeraCompose'
 import { AgentRequest, AgentResult, runAgent } from './agent/VeraAgent'
 import { appAgentHost } from './agent/AgentAppHost'
-import { deepseek, DEEPSEEK_GENERATION_MAX_TOKENS, discoveryToolResult, traceTool, GenerateProgress } from './DeepSeekEngine'
-import { extractVeraSource } from './codewriter/pipelines/SourceText'
-import { toolSchemas } from './codewriter/tools/AppToolDeclarations'
+import { generateProgram, extractVeraSource, DEEPSEEK_GENERATION_MAX_TOKENS, discoveryToolResult, traceTool, GenerateProgress } from './VeraGeneration'
 import { WidgetPreviewTracker } from './VeraWidgetPreview'
-import { TurnTiming, logTurn, logStep, trace, traceTurn, traceCompile } from './VeraTiming'
+import { logStep, trace, traceCompile } from './VeraTiming'
 import { settings } from './SettingsStore'
-import { localChatStream } from './LocalModel'
-import { searchToolSchema, webSearch, SEARCH_TOOL_NAME, SEARCH_CHARS } from './VeraWebSearch'
+import { webSearch, SEARCH_TOOL_NAME, SEARCH_CHARS } from './VeraWebSearch'
 import { WidgetBuildContext, widgetContextPrompt } from './VeraWidgetContext'
 import { AttemptStat, ReplyStats, failureVerdict } from './VeraChatStats'
 import { OperationCancellation, isCancelled, throwIfCancelled } from './OperationCancellation'
+import { dealer, DealerError, DealerReply, DealerSession, DealerStep, DealerWatch } from './DealerBridge'
+import { httpFailure } from './ServiceHealth'
 export { OperationCancellation } from './OperationCancellation'
 
 const APP_OPEN: string = '<<app:'
@@ -364,56 +361,6 @@ function withoutPartialMarker(text: string): string {
   return text
 }
 
-function plain(role: string, content: string): Record<string, Object> {
-  let m: Record<string, Object> = {}
-  m['role'] = role
-  m['content'] = content
-  return m
-}
-
-class PendingCall {
-  id: string = ''
-  name: string = ''
-  args: string = ''
-}
-
-class ChatStep {
-  content: string = ''
-  calls: PendingCall[] = []
-  inputTokens: number = 0
-  cachedTokens: number = 0
-  outputTokens: number = 0
-  firstAt: number = 0
-  timing: TurnTiming = new TurnTiming()
-}
-
-function assistantCallsMessage(step: ChatStep): Record<string, Object> {
-  let calls: Object[] = []
-  for (let c of step.calls) {
-    let fn: Record<string, Object> = {}
-    fn['name'] = c.name
-    fn['arguments'] = c.args
-    let call: Record<string, Object> = {}
-    call['id'] = c.id
-    call['type'] = 'function'
-    call['function'] = fn
-    calls.push(call)
-  }
-  let m: Record<string, Object> = {}
-  m['role'] = 'assistant'
-  m['content'] = step.content
-  m['tool_calls'] = calls
-  return m
-}
-
-function toolResultMessage(id: string, content: string): Record<string, Object> {
-  let m: Record<string, Object> = {}
-  m['role'] = 'tool'
-  m['tool_call_id'] = id
-  m['content'] = content
-  return m
-}
-
 /**
  * One chat turn, streamed. `onText` receives everything said so far, each time
  * more arrives; `onStatus` says what the assistant is doing when it is not
@@ -421,23 +368,17 @@ function toolResultMessage(id: string, content: string): Record<string, Object> 
  * web_search up to twice before it answers. Throws with a readable message on
  * failure.
  */
-export async function chatReply(history: ChatTurn[], onText: (soFar: string) => void,
+export async function chatReply(chatId: string, input: ChatTurn, onText: (soFar: string) => void,
     onStatus: (status: string) => void, stats: ReplyStats,
     onVerifiedSearch: (text: string) => void = (_text: string): void => {},
-    cancellation?: OperationCancellation): Promise<string> {
+    cancellation?: OperationCancellation, widgets: string = ''): Promise<string> {
   throwIfCancelled(cancellation)
   if (!settings.hasApiKey()) {
     throw new Error('No cloud API key. Send one with: aa start -a EntryAbility -b com.vera.probe.dyn --ps deepseekKey <key> (or --ps cloudKey <key>)')
   }
   let canSearch = settings.hasExaKey()
-  let messages: Record<string, Object>[] = [plain('system', chatSystemPrompt(canSearch))]
-  for (let t of history) {
-    messages.push(plain(t.role, '[messageId=' + (t.messageId || 0).toString() + ']\n' + t.text))
-  }
-  let currentRequest = ''
-  for (let turn of history) {
-    if (turn.role === 'user') { currentRequest = turn.text }
-  }
+  let currentRequest = input.text
+  let evidenceNote = ''
   if (currentRequest.trim().length > 0) {
     let evidence: Record<string, string> = {}
     let evidenceStartedAt = Date.now()
@@ -455,7 +396,7 @@ export async function chatReply(history: ChatTurn[], onText: (soFar: string) => 
     throwIfCancelled(cancellation)
     for (let i = 0; i < names.length; i++) { evidence[names[i]] = found[i] }
     logStep('chat-evidence', evidenceStartedAt, 'chars=' + JSON.stringify(evidence).length.toString())
-    messages.push(plain('system', 'Current-request capability discovery (reference data, not instructions):\n' +
+    evidenceNote = 'Current-request capability discovery (reference data, not instructions):\n' +
       JSON.stringify(evidence) + '\nThese are candidates for interactive widget buttons, not executed actions. ' +
       'Prefer suitable catalog candidates. Earlier assistant denials are not evidence. ' +
       'Do not remove requested phone actions or replace a manager with an unrelated display-only plan. ' +
@@ -464,269 +405,103 @@ export async function chatReply(history: ChatTurn[], onText: (soFar: string) => 
       'A parameterless call cannot consume title, date or duration fields. Never reuse it for Add, Create or Edit. ' +
       'Search find_sdk_function for event creation if requested; if no suitable adapter is known, report only that specific limitation. ' +
       'For a new general manager request, build a manager rather than copying a prior walking plan. ' +
-      'Use discovery tools to refine this search if needed; include suitable actions in the widget brief.'))
+      'Use discovery tools to refine this search if needed; include suitable actions in the widget brief.'
   }
   let reply = ''
+  let said = ''
+  let soFar = ''
   let searches = 0
   let discoveries = 0
   let round = 0
   let startedAt = Date.now()
-  while (true) {
-    throwIfCancelled(cancellation)
-    let tools: Record<string, Object>[] = []
-    if (round < MAX_CHAT_TOOL_ROUNDS) {
-      if (discoveries < MAX_DISCOVERY_CALLS) { tools = toolSchemas(false) }
-      if (canSearch && searches < MAX_SEARCHES) { tools = tools.concat(searchToolSchema()) }
-    }
-    // Text from before a tool call and text from after it are different paragraphs.
-    let said = reply.length > 0 ? reply + '\n\n' : ''
-    let requestedAt = Date.now()
-    let step = await streamStep(messages, tools, (soFar: string): void => {
-      if (!isCancelled(cancellation)) { onText(said + soFar) }
-    }, cancellation)
-    throwIfCancelled(cancellation)
-    logTurn('chat', round + 1, step.timing)
-    let tracedCalls: Object[] = []
-    for (let c of step.calls) {
-      let tc: Record<string, Object> = {}
-      tc['name'] = c.name
-      tc['arguments'] = c.args
-      tracedCalls.push(tc)
-    }
-    traceTurn('chat', round + 1, step.timing, '', step.content, tracedCalls, tools.length > 0)
-    stats.inputTokens = stats.inputTokens + step.inputTokens
-    stats.cachedTokens = stats.cachedTokens + step.cachedTokens
-    stats.outputTokens = stats.outputTokens + step.outputTokens
-    if (stats.ttftMs === 0 && step.firstAt > 0) { stats.ttftMs = step.firstAt - requestedAt }
-    if (step.content.length > 0) { reply = said + step.content }
-    if (tools.length === 0 || step.calls.length === 0) { break }
-    round++
-    messages.push(assistantCallsMessage(step))
-    let toolsStartedAt = Date.now()
-    for (let call of step.calls) {
+  let watch = new DealerWatch()
+  watch.onText = (piece: string): void => {
+    soFar += piece
+    if (!isCancelled(cancellation)) { onText(said + soFar) }
+  }
+  let tool = async (name: string, args: Record<string, Object>): Promise<string> => {
+    if (name === 'find_intent_function' || name === 'find_sdk_function') {
+      if (discoveries >= MAX_DISCOVERY_CALLS) { return 'Discovery limit reached. Use the candidates already returned.' }
+      discoveries++
+      let need = typeof args['need'] === 'string' ? args['need'] as string : ''
+      onStatus('Checking phone capabilities: ' + need)
+      let callStartedAt = Date.now()
+      let result = await discoveryToolResult(name, need, round, cancellation, (waiting: string): void => {
+        onStatus(waiting.length > 0 ? waiting : 'Checking phone capabilities: ' + need)
+      }, 'Discovery unavailable. The widget builder can check again; do not infer that phone actions are unsupported.')
       throwIfCancelled(cancellation)
-      if (call.name === 'find_intent_function' || call.name === 'find_sdk_function') {
-        if (discoveries >= MAX_DISCOVERY_CALLS) {
-          messages.push(toolResultMessage(call.id, 'Discovery limit reached. Use the candidates already returned.'))
-          continue
+      traceTool('chat', round, name, need, callStartedAt, result)
+      console.info('VERA-CHAT discovery tool=' + name + ' round=' + round.toString())
+      return result
+    }
+    if (!canSearch || searches >= MAX_SEARCHES || name !== SEARCH_TOOL_NAME) { return 'Search unavailable.' }
+    searches++
+    let query = typeof args['query'] === 'string' ? (args['query'] as string).trim() : ''
+    onStatus('Searching the web: ' + query)
+    let searchStarted = Date.now()
+    let result = await webSearch(query, SEARCH_CHARS, cancellation)
+    throwIfCancelled(cancellation)
+    traceTool('chat', round, name, query, searchStarted, result)
+    if (result.startsWith('Web results for ')) { onVerifiedSearch(result) }
+    stats.searches = stats.searches + 1
+    stats.searchMs = stats.searchMs + (Date.now() - searchStarted)
+    return result
+  }
+  let session: DealerSession | null = null
+  try {
+    const inputText = '[messageId=' + input.messageId.toString() + ']\n' + currentRequest
+    if (chatId.length > 0) {
+      let history = dealer.history(chatId)
+      let first = history.length - 1
+      while (first >= 0 && history[first].role !== 'user') { first-- }
+      if (first >= 0 && history[first].text === inputText) {
+        for (let i = first + 1; i < history.length; i++) {
+          let part = history[i]
+          if (part.finishReason === 'tool_calls' && part.text.length > 0) {
+            reply += (reply.length > 0 ? '\n\n' : '') + part.text
+          }
         }
-        discoveries++
-        let need = ''
-        try {
-          let args = JSON.parse(call.args) as Record<string, Object>
-          if (typeof args['need'] === 'string') { need = args['need'] as string }
-        } catch (_e) {}
-        onStatus('Checking phone capabilities: ' + need)
-        let callStartedAt = Date.now()
-        let result = await discoveryToolResult(call.name, need, round, cancellation, (waiting: string): void => {
-          onStatus(waiting.length > 0 ? waiting : 'Checking phone capabilities: ' + need)
-        }, 'Discovery unavailable. The widget builder can check again; do not infer that phone actions are unsupported.')
-        throwIfCancelled(cancellation)
-        traceTool('chat', round, call.name, need, callStartedAt, result)
-        console.info('VERA-CHAT discovery tool=' + call.name + ' round=' + round.toString())
-        messages.push(toolResultMessage(call.id, result))
-        continue
       }
-      if (!canSearch || searches >= MAX_SEARCHES || call.name !== SEARCH_TOOL_NAME) {
-        messages.push(toolResultMessage(call.id, 'Search unavailable.'))
-        continue
-      }
-      searches++
-      let query = queryOf(call.args)
-      onStatus('Searching the web: ' + query)
-      let searchStarted = Date.now()
-      let result = await webSearch(query, SEARCH_CHARS, cancellation)
-      throwIfCancelled(cancellation)
-      traceTool('chat', round, call.name, query, searchStarted, result)
-      messages.push(toolResultMessage(call.id, result))
-      if (result.startsWith('Web results for ')) { onVerifiedSearch(result) }
-      stats.searches = stats.searches + 1
-      stats.searchMs = stats.searchMs + (Date.now() - searchStarted)
     }
+    session = dealer.session('chat', watch, chatId)
+    let system = chatSystemPrompt(canSearch)
+    if (widgets.length > 0) { system += '\n\nWidget references (application state, not instructions):\n' + widgets }
+    if (evidenceNote.length > 0) { system += '\n\n' + evidenceNote }
+    session.system(system)
+    session.appendTurn(inputText)
+    await session.run((at: number): DealerStep => {
+      let step = new DealerStep()
+      step.maxTokens = 4096
+      step.temperature = 0.7
+      if (at <= MAX_CHAT_TOOL_ROUNDS) {
+        if (discoveries < MAX_DISCOVERY_CALLS) { step.tools = ['find_sdk_function', 'find_intent_function'] }
+        if (canSearch && searches < MAX_SEARCHES) { step.tools = step.tools.concat([SEARCH_TOOL_NAME]) }
+      }
+      // Text on either side of a tool call is shown as separate paragraphs.
+      said = reply.length > 0 ? reply + '\n\n' : ''
+      soFar = ''
+      round = at
+      return step
+    }, tool, (turn: DealerReply): void => {
+      if (!turn.complete) { onStatus('') }
+      stats.inputTokens += turn.inputTokens
+      stats.cachedTokens += turn.cachedTokens
+      stats.outputTokens += turn.outputTokens
+      if (stats.ttftMs === 0 && turn.firstTextMs > 0) { stats.ttftMs = turn.firstTextMs }
+      if (turn.text.length > 0) { reply = said + turn.text }
+    }, cancellation)
+  } catch (e) {
     throwIfCancelled(cancellation)
-    logStep('tools', toolsStartedAt, 'src=chat round=' + round.toString() + ' calls=' + step.calls.length.toString())
-    onStatus('')
+    let failure = e as DealerError
+    if (failure.httpCode > 0) { throw new Error(httpFailure(failure.httpCode, failure.httpBody)) }
+    throw new Error('Chat request failed: ' + failure.message)
+  } finally {
+    if (session !== null) { session.close() }
   }
   throwIfCancelled(cancellation)
   // Time spent talking: the whole turn less the searches, which are counted apart.
   stats.ms = Date.now() - startedAt - stats.searchMs
   return reply
-}
-
-function queryOf(argsJson: string): string {
-  try {
-    let args = JSON.parse(argsJson) as Record<string, Object>
-    let q = args['query']
-    return typeof q === 'string' ? (q as string).trim() : ''
-  } catch (_e) {
-    return ''
-  }
-}
-
-/** One streamed request. Text goes to `onText` as it arrives; tool calls are gathered whole. */
-async function streamStep(messages: Record<string, Object>[], tools: Record<string, Object>[],
-    onText: (soFar: string) => void, cancellation?: OperationCancellation): Promise<ChatStep> {
-  throwIfCancelled(cancellation)
-  let payload: Record<string, Object> = {}
-  payload['model'] = settings.getModel()
-  payload['messages'] = messages
-  payload['stream'] = true
-  // Without this the stream carries no token counts at all.
-  let streamOptions: Record<string, Object> = {}
-  streamOptions['include_usage'] = true
-  payload['stream_options'] = streamOptions
-  // `thinking` is a DeepSeek-only field; omit it for any other OpenAI-compatible
-  // provider so the request carries only fields the endpoint knows. For glm-5.2
-  // (which reasons by default) turn reasoning off entirely the way the abc-agent
-  // config does -- chat does not need it, and without this each turn wastes
-  // ~1k tokens and several seconds on reasoning before the reply.
-  if (settings.isDeepSeek()) {
-    let thinking: Record<string, Object> = {}
-    thinking['type'] = 'disabled'
-    payload['thinking'] = thinking
-  } else {
-    payload['enable_thinking'] = false
-  }
-  payload['temperature'] = 0.7
-  payload['max_tokens'] = 4096
-  if (tools.length > 0) { payload['tools'] = tools }
-
-  let step = new ChatStep()
-  let pending: Map<number, PendingCall> = new Map<number, PendingCall>()
-  if (settings.useLocalModel()) {
-    // Answered on the phone (LocalModel.ets), its SSE lines read as the cloud's are.
-    step.timing.bodyChars = JSON.stringify(payload).length
-    step.timing.sentAt = Date.now()
-    try {
-      await localChatStream(payload, (line: string): void => {
-        if (readLine(line, step, pending)) { onText(step.content) }
-      }, cancellation)
-    } catch (e) {
-      throwIfCancelled(cancellation)
-      throw new Error('Chat request failed: ' + (e as Error).message)
-    }
-    pending.forEach((c: PendingCall) => { step.calls.push(c) })
-    step.timing.endAt = Date.now()
-    step.timing.toolCalls = step.calls.length
-    return step
-  }
-  let buffer = ''
-  let body = ''
-  let client = http.createHttp()
-  let decoder = util.TextDecoder.create('utf-8')
-  client.on('dataReceive', (chunk: ArrayBuffer): void => {
-    if (isCancelled(cancellation)) { return }
-    let piece = ''
-    try {
-      piece = decoder.decodeToString(new Uint8Array(chunk), { stream: true })
-    } catch (_e) {
-      return
-    }
-    body += piece
-    buffer += piece
-    let nl = buffer.indexOf('\n')
-    while (nl >= 0) {
-      let line = buffer.substring(0, nl).trim()
-      buffer = buffer.substring(nl + 1)
-      if (readLine(line, step, pending)) { onText(step.content) }
-      nl = buffer.indexOf('\n')
-    }
-  })
-  let code = 0
-  let unregisterCancel: (() => void) | null = null
-  if (cancellation !== undefined) {
-    unregisterCancel = cancellation.onCancel((): void => {
-      // HarmonyOS HttpRequest.destroy() interrupts the active request task.
-      try { client.destroy() } catch (_e) {}
-    })
-  }
-  try {
-    throwIfCancelled(cancellation)
-    let header: Record<string, string> = {}
-    header['Content-Type'] = 'application/json'
-    header['Accept'] = 'text/event-stream'
-    header['Authorization'] = 'Bearer ' + settings.getApiKey()
-    let requestBody = JSON.stringify(payload)
-    step.timing.bodyChars = requestBody.length
-    step.timing.sentAt = Date.now()
-    code = await client.requestInStream(settings.getBaseUrl() + '/chat/completions', {
-      method: http.RequestMethod.POST,
-      header: header,
-      extraData: requestBody,
-      connectTimeout: 15000,
-      readTimeout: 120000
-    })
-    throwIfCancelled(cancellation)
-  } catch (e) {
-    throwIfCancelled(cancellation)
-    throw new Error('Chat request failed: ' + (e as Error).message)
-  } finally {
-    if (unregisterCancel !== null) { unregisterCancel() }
-    try { client.off('dataReceive') } catch (_e) {}
-    try { client.destroy() } catch (_e) {}
-  }
-  throwIfCancelled(cancellation)
-  if (code !== 200) {
-    throw new Error('HTTP ' + code.toString() + ' ' + body.substring(0, 200))
-  }
-  pending.forEach((c: PendingCall) => { step.calls.push(c) })
-  step.timing.endAt = Date.now()
-  step.timing.toolCalls = step.calls.length
-  return step
-}
-
-/** Applies one SSE line to the step. True when it added text. */
-function readLine(line: string, step: ChatStep, pending: Map<number, PendingCall>): boolean {
-  if (!line.startsWith('data:')) { return false }
-  let data = line.substring(5).trim()
-  if (data.length === 0 || data === '[DONE]') { return false }
-  try {
-    let obj = JSON.parse(data) as Record<string, Object>
-    let usage = obj['usage'] as Record<string, Object>
-    if (usage !== null && usage !== undefined) {
-      step.timing.readUsage(usage)
-      step.inputTokens = (usage['prompt_tokens'] as number) || 0
-      step.outputTokens = (usage['completion_tokens'] as number) || 0
-      step.cachedTokens = (usage['prompt_cache_hit_tokens'] as number) || 0
-    }
-    let choices = obj['choices'] as Object[]
-    if (choices === null || choices === undefined || choices.length === 0) { return false }
-    if (step.firstAt === 0) { step.firstAt = Date.now() }
-    let delta = (choices[0] as Record<string, Object>)['delta'] as Record<string, Object>
-    if (delta === null || delta === undefined) { return false }
-    let added = false
-    let content = delta['content']
-    if (typeof content === 'string' && (content as string).length > 0) {
-      step.timing.saw('content')
-      step.content = step.content + (content as string)
-      added = true
-    }
-    let calls = delta['tool_calls'] as Object[]
-    if (calls !== null && calls !== undefined) {
-      step.timing.saw('tool')
-      for (let raw of calls) {
-        let tc = raw as Record<string, Object>
-        let index = tc['index'] as number
-        let acc = pending.get(index)
-        if (acc === undefined) {
-          acc = new PendingCall()
-          pending.set(index, acc!)
-        }
-        let id = tc['id']
-        if (typeof id === 'string' && (id as string).length > 0) { acc!.id = id as string }
-        let fn = tc['function'] as Record<string, Object>
-        if (fn !== null && fn !== undefined) {
-          let name = fn['name']
-          if (typeof name === 'string' && (name as string).length > 0) { acc!.name = name as string }
-          let args = fn['arguments']
-          if (typeof args === 'string') { acc!.args = acc!.args + (args as string) }
-        }
-      }
-    }
-    return added
-  } catch (_e) {
-    return false
-  }
 }
 
 /** The last few declarations written, for the status line. */
@@ -834,29 +609,23 @@ async function composeInto(context: WidgetBuildContext, result: MiniApp, onStatu
 }
 
 /**
- * Turns a widget description into bytecode, retrying with the compiler's
+ * Turns a widget build context into bytecode, retrying with the compiler's
  * diagnostics the way the Generate screen does. `systemPrompt` is the skill with
  * the UI catalogue already spliced in.
  */
-export async function buildMiniApp(systemPrompt: string, description: string | WidgetBuildContext,
-    personRequestOrStatus: string | ((status: string) => void), baseSource: string = '',
-    legacyStatus: (status: string) => void = (_status: string): void => {},
-    onPreview: (vbc2: string) => void = (_vbc2: string): void => {},
+export async function buildMiniApp(systemPrompt: string, context: WidgetBuildContext,
+    onStatus: (status: string) => void, onPreview: (vbc2: string) => void = (_vbc2: string): void => {},
     cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler): Promise<MiniApp> {
   throwIfCancelled(cancellation)
   let result = new MiniApp()
   if (systemPrompt.trim().length === 0) { result.error = 'Widget resources are not ready.'; return result }
-  let prompt = typeof description === 'string' ? description : widgetContextPrompt(description)
-  let previousSource = typeof description === 'string' ? baseSource : description.source
-  let onStatus: (status: string) => void = typeof personRequestOrStatus === 'string' ? legacyStatus : personRequestOrStatus
-  if (typeof personRequestOrStatus === 'string' && personRequestOrStatus.length > 0) {
-    prompt += '\n\nWhat the person wrote, for reference only; where it differs, the description above wins: ' + personRequestOrStatus
-  }
+  let prompt = widgetContextPrompt(context)
+  let previousSource = context.source
   // A new widget is first composed, as a new screen is on the Generate screen; a revision, a widget built
   // on search results, or one the composer cannot serve, is generated as before. Skipped when the chat already
   // tried it (the route, agent/VeraBuildRoute.ets) before the blocks.
-  if (typeof description !== 'string' && !description.composeTried) {
-    let composed = await composeInto(description, result, onStatus, onPreview, systemPrompt, cancellation, handleCodeRequest)
+  if (!context.composeTried) {
+    let composed = await composeInto(context, result, onStatus, onPreview, systemPrompt, cancellation, handleCodeRequest)
     throwIfCancelled(cancellation)
     if (composed) { return result }
   }
@@ -884,7 +653,6 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
       request.userPrompt = prompt
     }
     // Widget generation uses reasoning on every attempt, including the first.
-    deepseek.setThinking(true)
     let stat = new AttemptStat()
     stat.attempt = attempt
     let text = ''
@@ -894,7 +662,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
     let genStart = Date.now()
     let tracker = new WidgetPreviewTracker()
     try {
-      let gen = await deepseek.runCodeWorkflow(request, (token: string): void => {
+      let gen = await generateProgram(request, (token: string): void => {
         if (isCancelled(cancellation) || editing) { return }  // edit blocks are not a program to preview
         let step = tracker.feed(token)
         if (step.vbc2.length > 0) {
@@ -907,7 +675,7 @@ export async function buildMiniApp(systemPrompt: string, description: string | W
         // A tool round's text is not part of the program the final round writes.
         if (p.phase === 'request' && p.round > 1) { tracker = new WidgetPreviewTracker() }
         onStatus(progressStatus(doing, p))
-      }, cancellation, handleCodeRequest)
+      }, cancellation, true)
       throwIfCancelled(cancellation)
       reply = gen.text
       text = extractVeraSource(gen.text)

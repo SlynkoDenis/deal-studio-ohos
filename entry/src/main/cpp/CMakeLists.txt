@@ -171,3 +171,18 @@ else()
   target_compile_definitions(phys PRIVATE PHYS_STUB=1)
   target_link_libraries(phys PRIVATE libace_napi.z.so libhilog_ndk.z.so)
 endif()
+
+# Dealer (napi_dealer.cpp): the agent harness from github.com/arkts-dev/dealer (crates/dealer-ffi), which every
+# model request goes through (DealerBridge.ets), linked statically so libdealer.so is one file. tools/build-dealer.sh
+# cross-builds it for aarch64-unknown-linux-ohos and copies the library and dealer_api.h into entry/src/main/cpp/dealer
+# (git-ignored); delete entry/.cxx once after that so CMake sees them.
+set(DEALER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dealer)
+if(NOT EXISTS ${DEALER_DIR}/lib/libdealer_ffi.a OR NOT EXISTS ${DEALER_DIR}/include/dealer_api.h)
+  message(FATAL_ERROR "dealer not found at ${DEALER_DIR}: run tools/build-dealer.sh, then delete entry/.cxx.")
+endif()
+add_library(dealer SHARED napi_dealer.cpp)
+target_include_directories(dealer PRIVATE ${DEALER_DIR}/include)
+target_link_libraries(dealer PRIVATE ${DEALER_DIR}/lib/libdealer_ffi.a libace_napi.z.so libhilog_ndk.z.so)
+# The static library carries all of its crates; keep only what the NAPI functions reach. Its symbols are hidden
+# (--exclude-libs), or every one is exported and --gc-sections keeps them all.
+target_link_options(dealer PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--strip-all)

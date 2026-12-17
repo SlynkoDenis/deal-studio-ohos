@@ -132,10 +132,17 @@ printf "%-18s %s\n" hdc "$(vera_hdc_dir 2>&1 | tail -1)"
 printf "%-18s %s\n" hapsigner "$(vera_hapsigner 2>&1 | tail -1)"'
 ```
 
+Build the native Dealer dependency first. Use a compatible sibling `../dealer` (or `../dev-dealer`) checkout with the 1.x C API (`dealer_api.h`), or set `DEALER_DIR` to its path. Set `OHOS_NATIVE` if the SDK's `native` directory is not found automatically.
+
 ```bash
+tools/build-dealer.sh
 ./build-hap.sh      # builds and signs; finds the UDID itself
 ./measure.sh 3      # 3 cold reps per program -> results/device.jsonl
 ```
+
+Dealer stores chat transcripts in the app sandbox under `vera/dealer-sessions/`. Vera keeps the open chat and its widgets in memory only; it does not persist chat sidecars or pins.
+
+For host integration checks, build `tools/dealer-host/build.sh /tmp/dealer.node` from the same Dealer checkout, then run `VERA_DEALER_ADDON=/tmp/dealer.node node tools/vera-harness/dealer-check.js`. This runs the device's C++ binding against real Dealer in Node; the harness supplies responses at the platform transport boundary.
 
 Sign with `--mode debug` for API 22. On an API 26 device AppGallery installs a
 disposed rule against debug-signed sideloaded apps and AMS refuses the launch;

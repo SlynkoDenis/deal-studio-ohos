@@ -183,7 +183,7 @@ async function search(query, chars = 400) {
 
 // The route's own network calls, for -r: the web search and the narrow content call, as the phone makes them.
 function liveBlocks() {
-  const ds = loadVera('DeepSeekEngine')
+  const ds = loadVera('VeraGeneration')
   const {settings} = loadVera('SettingsStore')
   settings.getSelectorKey = () => process.env.TYPESAFE_API_KEY
   settings.hasExaKey = () => Boolean(process.env.EXA_API_KEY)
@@ -192,10 +192,10 @@ function liveBlocks() {
   // answers when --lookups gives them.
   // With --host-lookup the app's own discoveryToolResult answers (host-lookup.js calls it): replacing it would loop.
   if (!hostLookup) ds.discoveryToolResult = async (name, query) => cachedLookup(requestLog.getStore(), name, query)
-  ds.deepseek.extractTemplateContent = async (system, user, maxTokens, purpose = '', think = false) => {
+  ds.extractTemplateContent = async (system, user, maxTokens, purpose = '', think = false) => {
     const task = purpose === 'Function bodies for the blocks' ? 'catalogue-hole' : 'content'
     const answer = await asked(requestLog.getStore(), task, system, user, maxTokens, think)
-    return answer === null ? null : loadVera('codewriter/pipelines/SourceText').extractVeraSource(answer)
+    return answer === null ? null : ds.extractVeraSource(answer)
   }
 }
 if (wholeRoute) liveBlocks()
