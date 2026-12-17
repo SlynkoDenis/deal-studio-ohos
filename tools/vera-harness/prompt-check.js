@@ -162,7 +162,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   const deep=load(path.join(base,'DeepSeekEngine.ets'));
   const chat=load(path.join(base,'VeraChat.ets'));
   const repairMod=load(path.join(base,'VeraRepair.ets'));
-  const {settings,MODE_DEEPSEEK,MODE_SERVER}=load(path.join(base,'SettingsStore.ets'));
+  const {settings}=load(path.join(base,'SettingsStore.ets'));
   const {OperationController,throwIfCancelled,cancellationError}=load(path.join(base,'OperationCancellation.ets'));
   settings.getApiKey=()=> 'host-test-key';settings.hasApiKey=()=>true;
   settings.getModel=()=> 'test-model';settings.getBaseUrl=()=> 'https://host-test.invalid';settings.isDeepSeek=()=>true;
@@ -223,7 +223,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const controller=preview.statements.find(node=>ts.isClassDeclaration(node)&&node.name.text==='VeraPreviewController');
     assert(controller,'Preview controller class');
     const prefix=icons.slice(0,icons.indexOf('@Component')).replace(/^import .*$/gm,'').replace(/^export /gm,'')+'\n'+src.slice(0,src.indexOf('@Component')).replace(/^import .*$/gm,'');
-    const code=prefix+'\n'+controller.getText(preview).replace(/^export /,'')+'\nclass Controller { saveIcon = DEFAULT_APP_ICON; previewController = new VeraPreviewController(); '+['beginOperation','resetRunMetrics','startFresh','startNew','openWhole','setFullscreen','doServerGenerate','aboutToDisappear','hostContext','callModel','runAttempt','doRefine','traceEnd','closeRun','doGenerate','tryRoute','traceAgent','showAgent','settleQuestion','askPerson','startAttemptOne','tryStructuralEdit','confirmScreenRemovals','screensKept','refineWithModel','refineByEdits','stopGeneration','originLabel','measuredTotal','noteMetricModel','addMetricUsage','metricWork','collectMetricSideCalls','beginMetricAttempt','recordMetricResult','markMetricsPartial','writeRunLog','countModelCall','finishMetrics','acceptRequest','copyMetrics','modelRequestHistory','prepareRequest','currentBase','ratePerMillion','modeLabel','hasResult','doSave','confirmName','cancelName','afterSave','close','commitSave','keepWidget','versionCount','isSaved'].map(n=>method(src,n)).join('\n')+' } module.exports=Controller;';
+    const code=prefix+'\n'+controller.getText(preview).replace(/^export /,'')+'\nclass Controller { saveIcon = DEFAULT_APP_ICON; previewController = new VeraPreviewController(); '+['beginOperation','resetRunMetrics','startFresh','startNew','openWhole','setFullscreen','aboutToDisappear','hostContext','callModel','runAttempt','doRefine','traceEnd','closeRun','doGenerate','tryRoute','traceAgent','showAgent','settleQuestion','askPerson','startAttemptOne','tryStructuralEdit','confirmScreenRemovals','screensKept','refineWithModel','refineByEdits','stopGeneration','originLabel','measuredTotal','noteMetricModel','addMetricUsage','metricWork','collectMetricSideCalls','beginMetricAttempt','recordMetricResult','markMetricsPartial','writeRunLog','countModelCall','finishMetrics','acceptRequest','copyMetrics','modelRequestHistory','prepareRequest','currentBase','ratePerMillion','modeLabel','hasResult','doSave','confirmName','cancelName','afterSave','close','commitSave','keepWidget','versionCount','isSaved'].map(n=>method(src,n)).join('\n')+' } module.exports=Controller;';
     const compiled=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},reportDiagnostics:true});
     assert.equal((compiled.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Extracted generation controller syntax');
     const versions=[],projects=[],toasts=[],scrollEdges=[];
@@ -239,7 +239,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       OperationController,throwIfCancelled,http,surfaceRouteEnabled:()=>false,refineEditEnabled:()=>false,drawsSurface:()=>false,
       composeEnabled:()=>side.compose,composePlanEnabled:()=>false,templateSelectEnabled:()=>true,
       buildScreen:(...a)=>tpl.build(...a),RouteRequest:route.RouteRequest,OUTCOME_AGENT:route.OUTCOME_AGENT,OUTCOME_CANCELLED:route.OUTCOME_CANCELLED,
-      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,MODE_DEEPSEEK,MODE_SERVER,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
+      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
       GenerateRequest:llama.GenerateRequest,GenerateResult:llama.GenerateResult,compileVeraSource:compiler.compileVeraSource,CompileError:compiler.CompileError,appUsesWidgetError:compiler.appUsesWidgetError,
       repairPrompt:repairMod.repairPrompt,applyRepair:repairMod.applyRepair,smokeRun:load(path.join(base,'VeraSmoke.ets')).smokeRun,
       spliceWidget:compiler.spliceWidget,carryWidget:compiler.carryWidget,widgetRepairNote:load(path.join(base,'VeraWidgetRefine.ets')).widgetRepairNote,validateWidgetOffMain:load(path.join(base,'agent/WidgetCheckTask.ets')).validateWidgetOffMain,
@@ -257,7 +257,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     c.previewController.attach(async()=>'');
     const host={filesDir:'/fixture',resourceManager:{}};
     c.getUIContext=()=>({getHostContext:()=>host,animateTo:(options,update)=>update(),getPromptAction:()=>({showToast:toast=>toasts.push(toast)})});
-    Object.assign(c,{resourcesLoaded:true,runOnOpen:false,projectId:'',baseVersionId:'',baseVersionNumber:0,nextVersionNumber:1,savedVbc2:'',naming:false,saveName:'',iconsOpen:false,leaveAfterSave:false,closing:false,pendingBase:null,acceptedBase:null,versions,projects,toasts,scrollEdges,scroller:{scrollEdge:edge=>scrollEdges.push(edge)},pathStack:{pop(){}},activeOperation:new OperationController(),pageLife:new OperationController(),activeServerAbort:null,activeServerAbortRun:-1,modelReady:true,skillText:'',promptTemplate:skill,surfaceGuide:'',liveState:'',stages:[],sideCalls:[],disposed:false,keyboardWindow:null,lastRequest:'',questionText:'',questionOptions:[],questionFallback:0,answerQuestion:null,mode:'deepseek',attempt:1,systemPrompt:skill,uiSelected:[],grammar:'',previousSource:'',failedSource:'',
+    Object.assign(c,{resourcesLoaded:true,runOnOpen:false,projectId:'',baseVersionId:'',baseVersionNumber:0,nextVersionNumber:1,savedVbc2:'',naming:false,saveName:'',iconsOpen:false,leaveAfterSave:false,closing:false,pendingBase:null,acceptedBase:null,versions,projects,toasts,scrollEdges,scroller:{scrollEdge:edge=>scrollEdges.push(edge)},pathStack:{pop(){}},activeOperation:new OperationController(),pageLife:new OperationController(),skillText:'',promptTemplate:skill,surfaceGuide:'',liveState:'',stages:[],sideCalls:[],disposed:false,keyboardWindow:null,lastRequest:'',questionText:'',questionOptions:[],questionFallback:0,answerQuestion:null,attempt:1,systemPrompt:skill,uiSelected:[],grammar:'',previousSource:'',failedSource:'',
       attempts:[],compiledVbc2:'',cancelRequested:false,completionBase:'',completionBaseVbc2:'',completionComposition:'',compositionJson:'',templateKinds:[],modelWrote:false,runId:0,prompt:'',refinePrompt:'',repairByEdit:true,genStartTime:Date.now(),generatedSource:'',generating:true,
       snapshotRequestId:0,snapshotting:false,
       runMetrics:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},runModelCalls:0,metricTotals:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},metricRunId:-1,metricMode:'',metricModel:'',metricPriced:false,metricRates:[0,0,0],metricSeenSideCalls:new Set(),metricPendingRuns:new Set(),metricStaleRuns:new Set(),
@@ -323,7 +323,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const startNew=c.startNew,resetMetrics=c.resetRunMetrics,originalFactory=transportFactory,owner=c.activeOperation,run=c.runId;
     c.startNew=()=>{starts++;return startNew.call(c);};c.resetRunMetrics=()=>{resets++;return resetMetrics.call(c);};
     const unexpected=()=>{generations++;throw Error('New must not generate');};
-    c.doGenerate=c.doServerGenerate=c.refineWithModel=c.startAttemptOne=c.runAttempt=c.callModel=unexpected;
+    c.doGenerate=c.refineWithModel=c.startAttemptOne=c.runAttempt=c.callModel=unexpected;
     transportFactory=()=>{transports++;throw Error('New must not create a transport');};
     try{
       for(let i=0;i<2;i++){
@@ -345,9 +345,9 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Generate entry points share resetRunMetrics while held transports preserve cumulative and accepted metrics',async()=>{
     let scenarios=0;
-    for(const action of ['doGenerate','doServerGenerate','refineWithModel']){
+    for(const action of ['doGenerate','refineWithModel']){
       reset();const c=page(),clients=[],originalFactory=transportFactory;staleRunMetrics(c);staleAcceptedState(c);c.generating=false;
-      c.mode=action==='doServerGenerate'?'server':'deepseek';c.prompt='A new request';
+      c.prompt='A new request';
       const totals=c.metricTotals,before=structuredClone(totals),accepted=structuredClone(acceptedState(c)),resetMetrics=c.resetRunMetrics;
       let resets=0,pending;
       c.resetRunMetrics=()=>{
@@ -356,23 +356,16 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       };
       transportFactory=()=>{
         assert.equal(resets,1,action+' must use the common reset once');assertRunMetricsCleared(c);
-        if(action!=='doServerGenerate'){const client=transport();clients.push(client);return client;}
-        let finish;const held=new Promise(resolve=>{finish=resolve;});
-        const client={destroyed:0,request(url,options){assert.equal(url,'https://server-test.invalid/compile');requests.push(options.extraData);return held;},
-          destroy(){this.destroyed++;},finish(){finish({responseCode:503,result:'held server response'});}};
-        clients.push(client);return client;
+        const client=transport();clients.push(client);return client;
       };
       try{
-        await patched([[settings,'getServerUrl',()=> 'https://server-test.invalid']],async()=>{
-          if(action==='doServerGenerate')pending=c.doServerGenerate('A server change');
-          else {c[action](...(action==='refineWithModel'?['A model change']:[]));pending=c.pending;}
-          await until(()=>requests.length===1);assertRunMetricsCleared(c);assert.equal(resets,1);assert.equal(c.generating,true);
-          assert.equal(c.metricTotals,totals);assert.deepEqual(acceptedState(c),accepted);
-          assert.equal(c.metricTotals.runs,before.runs+1);assert.equal(c.metricTotals.attempts,before.attempts+1);
-          for(const key of ['elapsedMs','inputTokens','cacheHitTokens','outputTokens','estimatedUsd'])assert.equal(c.metricTotals[key],before[key],action+' '+key);
-          c.stopGeneration();clients.forEach(client=>client.finish());await promptly(pending);
-          assert.deepEqual(acceptedState(c),accepted);assert.equal(clients[0].destroyed,1);scenarios++;
-        });
+        c[action](...(action==='refineWithModel'?['A model change']:[]));pending=c.pending;
+        await until(()=>requests.length===1);assertRunMetricsCleared(c);assert.equal(resets,1);assert.equal(c.generating,true);
+        assert.equal(c.metricTotals,totals);assert.deepEqual(acceptedState(c),accepted);
+        assert.equal(c.metricTotals.runs,before.runs+1);assert.equal(c.metricTotals.attempts,before.attempts+1);
+        for(const key of ['elapsedMs','inputTokens','cacheHitTokens','outputTokens','estimatedUsd'])assert.equal(c.metricTotals[key],before[key],action+' '+key);
+        c.stopGeneration();clients.forEach(client=>client.finish());await promptly(pending);
+        assert.deepEqual(acceptedState(c),accepted);assert.equal(clients[0].destroyed,1);scenarios++;
       }finally{c.activeOperation.cancel();clients.forEach(client=>client.finish());if(pending)await pending;transportFactory=originalFactory;}
     }
     return {scenarios,commonResetCalls:scenarios,heldTransports:true,cumulativeAndAcceptedMetricsPreserved:true};
@@ -389,68 +382,38 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Generate lifecycle Stop and disappearance cancel only their owner and scoped transports',async()=>{
     const originalStop=deep.deepseek.stop;
-    let cloudStops=0,serverAborts=0,ownerCancels=0;
+    let cloudStops=0,ownerCancels=0;
     deep.deepseek.stop=()=>{cloudStops++;};
     try{
       for(const action of ['stopGeneration','aboutToDisappear']){
-        for(const mode of ['deepseek','server']){
+        {
           const c=page();
-          c.mode=mode;c.runId=7;c.metricPendingRuns.add(7);
+          c.runId=7;c.metricPendingRuns.add(7);
           const owner=c.activeOperation;owner.onCancel(()=>{ownerCancels++;});
-          if(mode==='server'){c.activeServerAbort=()=>{serverAborts++;};c.activeServerAbortRun=7;}
           let answer='pending',detached=0;c.answerQuestion=value=>{answer=value;};
           c.keyboardListener=()=>{};
           c.keyboardWindow={off(event,listener){assert.equal(event,'keyboardHeightChange');assert.equal(listener,c.keyboardListener);detached++;}};
-          const before=[cloudStops,serverAborts,ownerCancels];
+          const before=[cloudStops,ownerCancels];
           c[action]();
-          const expected=[before[0],before[1]+(mode==='server'?1:0),before[2]+1];
-          assert.deepEqual([cloudStops,serverAborts,ownerCancels],expected);
+          const expected=[before[0],before[1]+1];
+          assert.deepEqual([cloudStops,ownerCancels],expected);
           assert.equal(owner.isCancelled(),true);assert.equal(c.cancelRequested,true);assert.equal(c.generating,false);
           assert.equal(c.runId,8);assert.equal(c.metricTotals.partial,true);assert(c.metricStaleRuns.has(7));
-          assert.equal(answer,null);assert.equal(c.activeServerAbort,null);
+          assert.equal(answer,null);
           c.aboutToDisappear();c.aboutToDisappear();assert.equal(detached,1);assert.equal(c.keyboardWindow,null);
-          assert.deepEqual([cloudStops,serverAborts,ownerCancels],expected);
+          assert.deepEqual([cloudStops,ownerCancels],expected);
         }
       }
-      for(const mode of ['deepseek','server']){
-        const c=page();c.mode=mode;c.generating=false;
+      {
+        const c=page();c.generating=false;
         let answer='pending';c.answerQuestion=value=>{answer=value;};
-        const before=[cloudStops,serverAborts],run=c.runId;c.aboutToDisappear();
-        assert.deepEqual([cloudStops,serverAborts],before,'Idle disposal must not stop another consumer');
+        const before=cloudStops,run=c.runId;c.aboutToDisappear();
+        assert.equal(cloudStops,before,'Idle disposal must not stop another consumer');
         assert.equal(c.activeOperation.isCancelled(),true);assert.equal(c.disposed,true);
         assert.equal(c.runId,run+1);assert.equal(answer,null);
       }
     }finally{deep.deepseek.stop=originalStop;}
-    return {cloudStops,serverAborts,ownerCancels,idleDisposalSafe:true};
-  });
-  await runAsync('Generate server cancellation preserves a replacement run abort hook and local isolation',async()=>{
-    reset();const clients=[],originalFactory=transportFactory;
-    let localStops=0,globalStops=0;
-    const c=page({stop(){localStops++;}});c.mode='server';
-    transportFactory=()=>{
-      let resolve;
-      const pending=new Promise(done=>{resolve=done;});
-      const client={destroyed:0,request(url,options){assert.equal(url,'https://server-test.invalid/compile');assert.equal(options.extraData,c.pendingHistory);return pending;},destroy(){this.destroyed++;},finish(){resolve({responseCode:200,result:'stale server response'});}};
-      clients.push(client);return client;
-    };
-    let old,next;
-    try{
-      await patched([[settings,'getServerUrl',()=> 'https://server-test.invalid'],[deep.deepseek,'stop',()=>{globalStops++;}]],async()=>{
-        old=c.doServerGenerate('First server request');const owner=c.activeOperation;
-        assert.equal(clients.length,1);c.stopGeneration();assert.equal(owner.isCancelled(),true);assert.equal(clients[0].destroyed,1);
-        next=c.doServerGenerate('Replacement server request');const nextOwner=c.activeOperation,abort=c.activeServerAbort,run=c.runId;
-        clients[0].finish();await promptly(old);
-        assert.equal(c.activeServerAbort,abort);assert.equal(c.activeServerAbortRun,run);assert.equal(clients[1].destroyed,0);
-        assert.equal(nextOwner.isCancelled(),false);assert.equal(c.generating,true);assert.equal(c.compiledSource,'');
-        c.aboutToDisappear();assert.equal(nextOwner.isCancelled(),true);assert.equal(clients[1].destroyed,1);
-        clients[1].finish();await promptly(next);c.aboutToDisappear();
-        assert.equal(c.activeServerAbort,null);assert.equal(c.attempts.length,0);assert.equal(c.compiledSource,'');
-        assert.deepEqual(clients.map(client=>client.destroyed),[1,1]);assert.equal(localStops,0);assert.equal(globalStops,0);
-      });
-    }finally{
-      c.activeOperation.cancel();clients.forEach(client=>client.finish());await Promise.all([old,next]);transportFactory=originalFactory;
-    }
-    return {staleServerIgnored:true,replacementAbortPreserved:true,localStops,globalStops};
+    return {cloudStops,ownerCancels,idleDisposalSafe:true};
   });
   await runAsync('Generate disappearance rejects a late model result',async()=>{
     reset();const c=page();let finishOld;
@@ -576,7 +539,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   await runAsync('Generate stale structural edit cancellation is swallowed after Stop or a new owner',async()=>{
     for(const restart of [false,true]){
       reset();const c=page();c.compositionJson='{"blocks":1}';let rejectOld,owner;
-      side.edit=(_ask,_record,_mode,_select,operation)=>{owner=operation;return new Promise((_,reject)=>{rejectOld=reject;});};
+      side.edit=(_ask,_record,_select,operation)=>{owner=operation;return new Promise((_,reject)=>{rejectOld=reject;});};
       const old=c.tryStructuralEdit('add a chart');assert.equal(owner,c.activeOperation);
       if(restart)stopThenGenerate(c);else c.stopGeneration();
       const snapshot=[c.status,c.generating,c.runId,c.compiledSource,c.lastTemplatePick];

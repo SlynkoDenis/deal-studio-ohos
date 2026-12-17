@@ -57,7 +57,6 @@ const {BlockRequest} = loadVera('SectionFill')
   request.kinds = ['checklist']
   request.prompt = 'packing'
   request.work = 'packing list'
-  request.mode = 'local'
   request.realData = true
   request.offset = 2
   request.live = []

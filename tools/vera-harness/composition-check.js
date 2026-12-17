@@ -106,14 +106,14 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
   // end to end with a stub selector: the added block gets its own text, the screen rebuilds, a "none" falls through
   let asked = 0
   deepseek.extractTemplateContent = async () => { asked++; return JSON.stringify({section1_done_label: 'Ticked', section1_total_label: 'All', section1_left_label: 'To go'}) }
-  let r = await C.editComposition('show how many are done', check, 'deepseek', async () => e = C.readEditAnswer(answer('add_block', 'none', 'list_summary'), check))
+  let r = await C.editComposition('show how many are done', check, async () => e = C.readEditAnswer(answer('add_block', 'none', 'list_summary'), check))
   assert.equal(r.applied, true); assert.equal(asked, 1); assert.match(r.source, /"Ticked"/); assert.ok(r.vbc2.length > 0)
   assert.deepEqual(r.composition.kinds(), ['checklist', 'list_summary'])
-  r = await C.editComposition('make the items shorter', check, 'deepseek', async () => C.readEditAnswer(answer('none', 'none', 'none'), check))
+  r = await C.editComposition('make the items shorter', check, async () => C.readEditAnswer(answer('none', 'none', 'none'), check))
   assert.equal(r.applied, false); assert.equal(r.source, '')
-  r = await C.editComposition('x', check, 'deepseek', async () => { throw Error('selector down') })
+  r = await C.editComposition('x', check, async () => { throw Error('selector down') })
   assert.equal(r.applied, false); assert.match(r.note, /selector down/)
-  r = await C.editComposition('remove the list', check, 'deepseek', async () => C.readEditAnswer(answer('remove_block', 'checklist', 'none'), check))
+  r = await C.editComposition('remove the list', check, async () => C.readEditAnswer(answer('remove_block', 'checklist', 'none'), check))
   assert.equal(r.applied, false, 'the last block stays: the model refines instead')
   console.log('composition-check ok')
 })().catch(e => { console.error(e); process.exit(1) })

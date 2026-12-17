@@ -1,4 +1,4 @@
-import { settings, MODE_DEEPSEEK, MODE_SERVER, SELECTOR_TYPESAFE, SELECTOR_LLM, SELECTOR_LOCAL } from '../vera/SettingsStore'
+import { settings, SELECTOR_TYPESAFE, SELECTOR_LLM, SELECTOR_LOCAL } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
 import { resetLogprobsProbe } from '../vera/JevProxy'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
@@ -21,7 +21,6 @@ export struct SettingsPage {
   params: AppRouteParams = new AppRouteParams()
   @Consume('navPathStack') pathStack: NavPathStack
 
-  @State mode: string = MODE_DEEPSEEK
   @State model: string = ''
   @State selector: string = SELECTOR_TYPESAFE
   @State localSelectorNote: string = ''
@@ -42,7 +41,6 @@ export struct SettingsPage {
   aboutToDisappear(): void { this.stopPoll() }
 
   private reload(): void {
-    this.mode = settings.getMode()
     this.model = settings.getModel()
     this.selector = settings.getSelectorMode()
     this.localSelectorNote = settings.useLocalSelector() ? 'Local experimental: ' + localJev.statusNote() : ''
@@ -66,11 +64,6 @@ export struct SettingsPage {
     if (this.usbNetTimer < 0) { return }
     clearInterval(this.usbNetTimer)
     this.usbNetTimer = -1
-  }
-
-  private pickMode(mode: string): void {
-    settings.setMode(mode)
-    this.mode = settings.getMode()
   }
 
   private pickModel(index: number): void {
@@ -138,29 +131,17 @@ export struct SettingsPage {
     }
   }
 
-  private modeTitle(mode: string): string {
-    if (mode === MODE_DEEPSEEK) { return settings.providerLabel() }
-    return 'Server'
+  private providerDetail(): string {
+    if (this.localOn) { return this.model + ' · on the phone' }
+    return this.model + (settings.hasApiKey() ? ' · key ' + settings.maskedKey() : ' · no key')
   }
 
-  private modeDetail(mode: string): string {
-    if (mode === MODE_DEEPSEEK) {
-      if (this.localOn) { return this.model + ' · on the phone' }
-      return this.model + (settings.hasApiKey() ? ' · key ' + settings.maskedKey() : ' · no key')
-    }
-    return settings.hasServerUrl() ? settings.getServerUrl() : 'no address'
-  }
-
-  /** What is missing for the chosen mode, with the command that supplies it; '' when nothing is. */
+  /** What is missing, with the command that supplies it; '' when nothing is. */
   private missing(): string {
-    if (this.mode === MODE_DEEPSEEK && !settings.hasCloudKey()) {
+    if (!settings.hasCloudKey()) {
       return (this.localOn ? 'No cloud key: new screens are planned by the cloud model' : 'No ' + settings.providerLabel() + ' key') + '. It is given when the app is started, and kept after that:\n' +
         'hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps deepseekKey <key>\n' +
         '(or --ps cloudKey <key> --ps apiBase <url> --ps apiModel <model> for another provider)'
-    }
-    if (this.mode === MODE_SERVER && !settings.hasServerUrl()) {
-      return 'No server address. It is given when the app is started, and kept after that:\n' +
-        'hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps veraServer http://host:port'
     }
     return ''
   }
@@ -176,15 +157,7 @@ export struct SettingsPage {
       Scroll() {
         Column({ space: 16 }) {
           this.section('Generate apps with')
-          Column() {
-            ForEach([MODE_DEEPSEEK, MODE_SERVER], (mode: string, index: number) => {
-              if (index > 0) { Divider().color(app.secondaryFill).margin({ left: 44 }) }
-              this.modeRow(mode)
-            }, (mode: string) => mode)
-          }
-          .width('100%')
-          .backgroundColor(app.surface)
-          .borderRadius(14)
+          this.providerRow()
 
           if (this.missing().length > 0) {
             Text(this.missing()).fontSize(12).fontColor(app.warningInk).width('100%')
@@ -192,7 +165,7 @@ export struct SettingsPage {
           }
 
           // The dashscope models share one key and base URL, so the choice is the model name alone.
-          if (this.mode === MODE_DEEPSEEK && settings.isDashscopeProvider() && settings.hasApiKey()) {
+          if (settings.isDashscopeProvider() && settings.hasApiKey()) {
             this.section('Model')
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(this.modelLabels(), (label: string, index: number) => {
@@ -221,7 +194,7 @@ export struct SettingsPage {
           }
           this.section('Connection')
           Column({ space: 14 }) {
-            // In every mode: Chat, Vera.Ask and Vera.Live ask it whatever generation is set to.
+            // Generate, Chat, Vera.Ask and Vera.Live all ask it.
             this.switchRow(SWITCH_LOCAL)
             Divider().color(app.secondaryFill)
             this.switchRow(SWITCH_USB)
@@ -231,7 +204,7 @@ export struct SettingsPage {
           .backgroundColor(app.surface)
           .borderRadius(14)
 
-          if (this.mode === MODE_DEEPSEEK && settings.hasApiKey() && modelSupportNote().length > 0) {
+          if (settings.hasApiKey() && modelSupportNote().length > 0) {
             Text(modelSupportNote()).fontSize(12).fontColor(app.inkMuted).width('100%')
           }
         }
@@ -261,23 +234,17 @@ export struct SettingsPage {
   }
 
   @Builder
-  modeRow(mode: string) {
-    Row({ space: 12 }) {
-      Radio({ value: mode, group: 'generation-mode' })
-        .checked(this.mode === mode)
-        .width(20).height(20)
-        .hitTestBehavior(HitTestMode.None)
-      Column({ space: 2 }) {
-        Text(this.modeTitle(mode)).fontSize(16).fontColor(app.inkStrong)
-        Text(this.modeDetail(mode)).fontSize(12).fontColor(app.inkMuted).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
+  providerRow() {
+    Column({ space: 2 }) {
+      Text(settings.providerLabel()).fontSize(16).fontColor(app.inkStrong)
+      Text(this.providerDetail()).fontSize(12).fontColor(app.inkMuted).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
+    .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .onClick(() => { this.pickMode(mode) })
+    .backgroundColor(app.surface)
+    .borderRadius(14)
   }
 
   @Builder

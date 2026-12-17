@@ -94,7 +94,7 @@ the box empty -- "What should the widget show?" -- and the **Widget** tab open. 
   with the app's name: the card has no title strip). When the request asks for more, keep what matters most. No button that opens the app.
 - **Held to it:** Make widget's validation refuses more than 2 buttons or 8 texts on a 2x2 card (`cardSize`'s `maxButtons`,
   `maxTexts`; more on the bigger sizes), with a reason the repair loop passes to the next attempt. The card's own budgets are unchanged.
-- **Only the widget is written** (DeepSeek mode, `agent/AgentWidget.ets`): the model is shown the program, the request and
+- **Only the widget is written** (`agent/AgentWidget.ets`): the model is shown the program, the request and
   the card's components only (`languageWith`, the full-screen composition advice left out), and answers with the widget's
   declarations alone (`widgetRefinementPrompt(false)`); a failing answer goes back with its reason, three answers at most,
   the last with thinking on. Host, deepseek-flash, the same five requests on three generated apps (150-211 lines), two

@@ -51,9 +51,6 @@ messages and return suffixes, tool calls and execution measurements. A provider
 does not choose workflow operations, execute tools or rewrite the pipeline's
 logical messages. Unsupported controls reject explicitly.
 
-Server mode delegates an entire workflow remotely via `/compile`; it is not an
-inference transport and does not automatically fall back from another writer.
-
 See [codewriter implementation guide](../entry/src/main/ets/vera/codewriter/README.md)
 for the routing, pipeline and inference contracts and extension points.
 

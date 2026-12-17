@@ -84,10 +84,6 @@ export function writeText(path: string, content: string): void {
   }
 }
 
-/** How a new app is generated: a cloud model or vera-server. */
-export const MODE_DEEPSEEK: string = 'deepseek'
-export const MODE_SERVER: string = 'server'
-
 export const SELECTOR_TYPESAFE: string = 'typesafe'
 export const SELECTOR_LLM: string = 'llm'
 export const SELECTOR_LOCAL: string = 'local'
@@ -97,16 +93,6 @@ export class SettingsStore {
   private apiKey: string = ''
   private model: string = DEFAULT_DEEPSEEK_MODEL
   private baseUrl: string = DEFAULT_DEEPSEEK_BASE_URL
-  /**
-   * Where vera-server lives, for the Server generation mode.
-   *
-   * There is no default. It used to be one person's machine written into the
-   * source -- a bare address that meant nothing to anyone else and had no
-   * business in a shared repository. Supply it the way the key is supplied and
-   * it is remembered; leave it out and Server mode simply says it is not
-   * configured.
-   */
-  private serverUrl: string = ''
   /**
    * The TypeSafe key, for the step that picks which intents a request needs.
    *
@@ -145,8 +131,6 @@ export class SettingsStore {
    * `--ps localModel 1` / `--ps localModel 0`, or the switch in Settings. The cloud key is not needed while it is on.
    */
   private localModel: string = ''
-  /** MODE_DEEPSEEK or MODE_SERVER; chosen on the Settings page and kept. */
-  private mode: string = MODE_DEEPSEEK
   private loaded: boolean = false
 
   init(filesDir: string): void {
@@ -170,7 +154,6 @@ export class SettingsStore {
         this.apiKey = (obj['apiKey'] as string) || ''
         this.model = (obj['model'] as string) || DEFAULT_DEEPSEEK_MODEL
         this.baseUrl = (obj['baseUrl'] as string) || DEFAULT_DEEPSEEK_BASE_URL
-        this.serverUrl = (obj['serverUrl'] as string) || ''
         this.selectorKey = (obj['selectorKey'] as string) || ''
         this.exaKey = (obj['exaKey'] as string) || ''
         this.reasoningEffort = (obj['reasoningEffort'] as string) || ''
@@ -179,8 +162,6 @@ export class SettingsStore {
         this.selectorMode = selector === SELECTOR_LOCAL || selector === SELECTOR_LLM || selector === SELECTOR_TYPESAFE ?
           selector : (this.jevProxy.length > 0 ? SELECTOR_LLM : SELECTOR_TYPESAFE)
         this.localModel = (obj['localModel'] as string) || ''
-        let mode = (obj['mode'] as string) || ''
-        this.mode = mode === MODE_SERVER ? mode : MODE_DEEPSEEK
       } catch (_e) {}
     }
     this.loaded = true
@@ -192,14 +173,12 @@ export class SettingsStore {
     obj['apiKey'] = this.apiKey
     obj['model'] = this.model
     obj['baseUrl'] = this.baseUrl
-    obj['serverUrl'] = this.serverUrl
     obj['selectorKey'] = this.selectorKey
     obj['exaKey'] = this.exaKey
     obj['reasoningEffort'] = this.reasoningEffort
     obj['jevProxy'] = this.jevProxy
     obj['selectorMode'] = this.selectorMode
     obj['localModel'] = this.localModel
-    obj['mode'] = this.mode
     try { writeText(this.path(), JSON.stringify(obj)) } catch (_e) {}
   }
 
@@ -226,30 +205,6 @@ export class SettingsStore {
     this.save()
   }
 
-  getMode(): string {
-    if (!this.loaded) { this.load() }
-    return this.mode
-  }
-
-  setMode(mode: string): void {
-    if (!this.loaded) { this.load() }
-    if (mode !== MODE_DEEPSEEK && mode !== MODE_SERVER) { return }
-    this.mode = mode
-    this.save()
-  }
-
-  getServerUrl(): string {
-    if (!this.loaded) { this.load() }
-    return this.serverUrl
-  }
-
-  hasServerUrl(): boolean { return this.getServerUrl().length > 0 }
-
-  setServerUrl(url: string): void {
-    if (!this.loaded) { this.load() }
-    this.serverUrl = url
-    this.save()
-  }
 
   getSelectorKey(): string {
     if (!this.loaded) { this.load() }
@@ -420,7 +375,7 @@ export class SettingsStore {
 
   /**
    * A short, human-friendly name for the configured cloud provider, derived from
-   * the base URL host so the Generate UI's mode chip shows what is actually
+   * the base URL host so the Generate UI's provider chip shows what is actually
    * configured (e.g. "DashScope", "OpenAI") rather than the hardcoded
    * "DeepSeek" the cloud path used to say. Falls back to the bare host when no
    * known host matches, so a self-hosted or uncommon endpoint still reads as

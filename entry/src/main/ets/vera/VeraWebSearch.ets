@@ -1,7 +1,7 @@
 /**
  * Exa-backed web search, as a tool both VeraChat.ets and DeepSeekEngine.ets can offer a model.
  * Extracted from VeraChat.ets (where it was the only caller) so normal generation
- * (GeneratePage.ets, DeepSeek mode) can offer the same tool Chat already has -- a real-data
+ * (GeneratePage.ets) can offer the same tool Chat already has -- a real-data
  * request that falls through VeraSectionCompose.ets's needs_real_data veto used to land on a
  * model with no way to look anything up at all; this is the fix. Pure extraction for VeraChat.ets:
  * same function bodies, same behavior, same budget.

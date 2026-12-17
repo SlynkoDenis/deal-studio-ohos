@@ -507,7 +507,7 @@ export class EditResult {
  * compile and one run. Never throws; `applied` is false whenever any step does not hold, with the
  * reason in `note`, and the caller then refines with the model as it always did.
  */
-export async function editComposition(request: string, c: Composition, mode: string, select: EditSelector,
+export async function editComposition(request: string, c: Composition, select: EditSelector,
     cancellation?: OperationCancellation): Promise<EditResult> {
   throwIfCancelled(cancellation)
   let result = new EditResult()
@@ -522,14 +522,12 @@ export async function editComposition(request: string, c: Composition, mode: str
       let spec = findSpec(edit.kind)
       if (spec === null) { return result }
       values = defaultValues(spec)
-      if (mode === 'deepseek') {
-        throwIfCancelled(cancellation)
-        let fill = await fillSectionsContent([edit.kind], request, mode, '', null, cancellation)
-        throwIfCancelled(cancellation)
-        let filled = fill.instanceValues[0]
-        if (filled !== undefined) { filled.forEach((v: string, k: string) => { values!.set(k, v) }) }
-        result.note = result.note + ' ' + fill.note
-      }
+      throwIfCancelled(cancellation)
+      let fill = await fillSectionsContent([edit.kind], request, '', null, cancellation)
+      throwIfCancelled(cancellation)
+      let filled = fill.instanceValues[0]
+      if (filled !== undefined) { filled.forEach((v: string, k: string) => { values!.set(k, v) }) }
+      result.note = result.note + ' ' + fill.note
     }
     let next = applyEdit(c, edit, values)
     if (next === null) { result.note = result.note + ' (cannot be applied)'; return result }

@@ -60,20 +60,12 @@ on a device**, so its output has not been checked against the reference
 implementation. First run should confirm the rendered tree matches what
 `vera-bench` produces on the host before any timing is quoted.
 
-## Generation modes
+## Generation
 
-The Generate screen has two ways to turn a prompt into a VERA-L program. The
-button top-left switches between them.
-
-| mode | model | who writes the code |
-|---|---|---|
-| `DeepSeek` | `deepseek-flash` over HTTPS | the device: generate, compile, feed diagnostics back, retry |
-| `Server` | whatever `vera-server` runs | the server, which returns finished vbc2 |
-
-In DeepSeek the agent loop runs on the phone — `compileVeraSource` compiles
-the candidate, compiler diagnostics go back to the model, up to three attempts.
-Server is the original path and is kept for comparison: there the phone only
-ships a prompt and receives bytecode.
+The Generate screen turns a prompt into a VERA-L program with a cloud model
+(`deepseek-flash` over HTTPS by default). The agent loop runs on the phone —
+`compileVeraSource` compiles the candidate, compiler diagnostics go back to the
+model, up to three attempts.
 
 The reply is cleaned up by `extractVeraSource` in case the model wraps the
 program in a markdown fence.
@@ -102,17 +94,6 @@ leaves your hands.
 
 The same file holds `model` and `baseUrl`, so pointing the app at another
 OpenAI-compatible endpoint needs no rebuild.
-
-`vera-server`'s address is supplied the same way and kept in the same file:
-
-```bash
-hdc shell aa start -a EntryAbility -b com.vera.probe.dyn \
-  --ps veraServer http://host:port
-```
-
-There is no default. It used to be one machine's address written into the
-source, which meant nothing to anyone else; with none given, Server mode says
-so and the other two modes are unaffected.
 
 ## Running it
 

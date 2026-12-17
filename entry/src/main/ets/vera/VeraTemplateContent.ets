@@ -4,14 +4,8 @@
  * which sections are chosen, and a failure here never falls through to normal generation -- each field just
  * keeps its literal default.
  *
- * Mode-aware, matching GeneratePage.ets's generation modes:
- *  - 'deepseek': a real HTTP call via DeepSeekEngine.extractTemplateContent
- *    (thinking off, small maxTokens, defensive JSON extraction, never throws).
- *  - 'server': skipped outright -- Server mode's only primitive is the
- *    whole-program /compile endpoint, deliberately independent of any
- *    DeepSeek key, so there is nothing narrower to call into.
- * ChatPage.ets has no mode switch (always DeepSeek-cloud) and always passes
- * 'deepseek'.
+ * The call is DeepSeekEngine.extractTemplateContent (thinking off, small maxTokens, defensive JSON extraction,
+ * never throws), unless the caller passes a content model of its own.
  */
 
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
@@ -387,7 +381,7 @@ export function blockDefaults(kind: string): Map<string, string> {
 }
 
 /** `ask`, when given, is the content model to ask instead of the app's DeepSeek engine (the host harness passes its own). */
-export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, mode: string, searchText: string = '',
+export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, searchText: string = '',
     ask: ContentAsk | null = null, cancellation?: OperationCancellation): Promise<SectionContentFillResult> {
   throwIfCancelled(cancellation)
   let flat: FlatContentField[] = []
@@ -412,14 +406,6 @@ export async function fillSectionsContent(chosenKinds: string[], userPrompt: str
   let globalValues: Map<string, string> = new Map<string, string>()
   let instanceValues: Map<string, string>[] = []
   for (let i = 0; i < chosenKinds.length; i++) { instanceValues.push(new Map<string, string>()) }
-
-  if (mode === 'server') {
-    for (let f of flat) {
-      if (f.slotIndex === -1) { globalValues.set(f.token, f.fallback) } else { instanceValues[f.slotIndex].set(f.token, f.fallback) }
-    }
-    for (let list of lists) { instanceValues[list.slotIndex].set(list.spec.token, expandListRows(undefined, list.spec).text) }
-    return new SectionContentFillResult(globalValues, instanceValues, 'content=default(server mode)')
-  }
 
   let asSpecs: ContentFieldSpec[] = []
   for (let f of flat) { asSpecs.push(new ContentFieldSpec(f.token, f.jsonKey, f.fallback, f.hint, f.maxLength, f.numeric)) }

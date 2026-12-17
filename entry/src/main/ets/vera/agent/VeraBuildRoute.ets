@@ -43,8 +43,6 @@ export function wholeScreenEnabled(): boolean { return wholeScreen }
 export class RouteRequest {
   /** What the agent builds from; null when the agent is not to be tried. */
   agent: AgentRequest | null = null
-  /** The Generate screen's generation mode; the chat is always 'deepseek'. */
-  mode: string = 'deepseek'
 }
 
 export class RouteOutcome {
@@ -57,7 +55,7 @@ export class RouteOutcome {
 
 function canWriteWholeScreen(request: RouteRequest, agent: AgentResult): boolean {
   // A flat fallback would silently erase the screens of a shared module.
-  return wholeScreen && request.agent !== null && request.mode === 'deepseek' &&
+  return wholeScreen && request.agent !== null &&
     agent.composed.appPlan === null && !agent.composed.appPlanFailed
 }
 
@@ -128,7 +126,7 @@ async function writeWholeScreen(request: RouteRequest, host: AgentHost, agent: A
 // A partial scene belongs to the agent. Only a whole surface bypasses composition.
 async function prepareSurface(state: PreparedScreen, host: AgentHost): Promise<void> {
   let agent = state.request.agent
-  if (agent === null || agent.widget || state.request.mode !== 'deepseek') { return }
+  if (agent === null || agent.widget) { return }
   let started = Date.now()
   let brief = await briefSurface(agent.prompt, host)
   checkAgent(host)

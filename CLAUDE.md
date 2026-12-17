@@ -165,10 +165,6 @@ splits through transformers too and needs the same bytes), `local-model-check.js
 against a real GGUF: `cmake -S tools/llama-chat-test -B /tmp/llama-chat-test-build && cmake --build
 /tmp/llama-chat-test-build -j && /tmp/llama-chat-test-build/llama_chat_test MODEL.gguf` (with `REFINE=A.gguf REPAIR=B.gguf`, adapters of that model too).
 
-The same goes for `vera-server`, if the Server generation mode is wanted:
-`--ps veraServer http://host:port`. None of these has a default, and none
-belongs in the source.
-
 Development launch parameters are ignored when another app starts the ability; only native callers such as `hdc shell aa start` are honoured (see `LaunchTrust.ets`).
 
 **Prompts typed into the Generate screen are written in English**, even when the

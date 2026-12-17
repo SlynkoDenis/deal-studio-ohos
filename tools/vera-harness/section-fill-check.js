@@ -5,7 +5,6 @@
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
 const fill = loadVera('SectionFill')
-const {holesOf} = loadVera('VeraHoles')
 const {blockDefaults} = loadVera('VeraTemplateContent')
 const {createCodeRequestHandler} = loadVera('codewriter/CodeRequestHandlers')
 const {HttpInferenceServer} = loadVera('codewriter/inference/implementations/HttpInferenceServer')
@@ -94,16 +93,6 @@ function request(kinds, extra = {}) {
     const c = calls({cancelled: () => true}); c.reply = JSON.stringify({title: 'T'})
     const f = await fill.fillSections(request(['trend_chart']), c)
     assert.equal(f.cancelled, true); assert.equal(c.contents.length, 0)
-  }
-
-  // Holes are written only by the model that writes: another mode leaves the defaults and says so.
-  {
-    const kinds = ['filter_box', 'master_list', 'detail_view']
-    assert.ok(holesOf(kinds, kinds.map(blockDefaults)).some(h => h.spec.byModel), 'a filter beside a list has a hole for the model')
-    let asked = 0
-    const c = calls({handleCodeRequest: createCodeRequestHandler('fixture', new HttpInferenceServer(async () => { asked++; return {text: null, finishReason: ''} }))})
-    const f = await fill.fillSections(request(kinds, {mode: 'server'}), c)
-    assert.equal(asked, 0); assert.equal(f.holesNote, 'holes=default(server)'); assert.equal(f.holeBodies.size, 0)
   }
 
   // The agent's screens count their own blocks first: a request's offset shifts the hole numbering, and compose gets the tokens.

@@ -17,7 +17,7 @@ export class RunLogRecord {
   ts: number = 0
   /** The request text that produced the run (empty for some refinements). */
   prompt: string = ''
-  /** deepseek | server | local (SettingsStore.MODE_*). */
+  /** Always 'deepseek' now; runs logged before the Server and Local modes were removed may say 'server' or 'local'. */
   mode: string = ''
   /** Human label for the provider this run used (the session totals say "Mixed" instead). */
   provider: string = ''

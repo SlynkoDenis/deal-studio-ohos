@@ -27,8 +27,6 @@ export class BlockRequest {
   prompt: string = ''
   /** What the models are shown as the request when it is not the person's own words (a rewrite); '' for the prompt. */
   work: string = ''
-  /** The Generate screen's generation mode: 'deepseek', 'local' or 'server'. Holes are written only in 'deepseek'. */
-  mode: string = 'deepseek'
   /** Their content has to come from a search: real places, prices or facts. */
   realData: boolean = false
   /** How many blocks of its own the screen puts before them: the first section's slot number, less one. */
@@ -181,7 +179,7 @@ export async function prepareSections(request: BlockRequest, calls: BlockCalls):
 
   let contentStart = Date.now()
   throwIfCancelled(cancellation)
-  let content = await fillSectionsContent(request.kinds, work, request.mode, searchText, calls.content, cancellation)
+  let content = await fillSectionsContent(request.kinds, work, searchText, calls.content, cancellation)
   throwIfCancelled(cancellation)
   fill.contentMs = Date.now() - contentStart
   fill.contentNote = content.note
@@ -209,12 +207,12 @@ export async function prepareSections(request: BlockRequest, calls: BlockCalls):
   kinds = kinds.concat(request.kinds)
   padded = padded.concat(values)
   let holes = holesOf(kinds, padded)
-  prepared.writes = request.mode === 'deepseek' && holes.some((h: HoleInstance): boolean => h.spec.byModel)
+  prepared.writes = holes.some((h: HoleInstance): boolean => h.spec.byModel)
   prepared.work = work
   prepared.kinds = kinds
   prepared.padded = padded
   prepared.values = values
-  if (request.mode === 'deepseek' && holes.some((h: HoleInstance): boolean => h.spec.byModel && h.spec.usesSdk)) {
+  if (holes.some((h: HoleInstance): boolean => h.spec.byModel && h.spec.usesSdk)) {
     prepared.sdkContext = await calls.sdkContext(request.prompt)
     throwIfCancelled(cancellation)
   }
@@ -232,24 +230,20 @@ export async function resumeSections(prepared: PreparedSections, request: BlockR
   let padded = prepared.padded
   let holes = holesOf(kinds, padded)
   if (holes.some((h: HoleInstance): boolean => h.spec.byModel)) {
-    if (request.mode !== 'deepseek') {
-      fill.holesNote = 'holes=default(' + request.mode + ')'
-    } else {
-      calls.status('Writing the details...')
-      let holesStart = Date.now()
-      throwIfCancelled(cancellation)
-      let sdkContext = prepared.sdkContext
-      throwIfCancelled(cancellation)
-      let filled: HoleFill = await fillHoles(prepared.work, kinds, calls.handleCodeRequest === null ? async <R extends CodeResponse>(_request: CodeRequest<R>): Promise<R> => emptyCodeResponse(_request) : calls.handleCodeRequest,
-        (bodies: Map<string, string>): string =>
-          request.compose(mergedValues(values, holeValues(kinds, bodies).slice(request.offset)), fill.globals),
-        padded, sdkContext, cancellation)
-      throwIfCancelled(cancellation)
-      values = mergedValues(values, holeValues(kinds, filled.bodies).slice(request.offset))
-      fill.holeBodies = filled.bodies
-      fill.holesMs = Date.now() - holesStart
-      fill.holesNote = filled.note
-    }
+    calls.status('Writing the details...')
+    let holesStart = Date.now()
+    throwIfCancelled(cancellation)
+    let sdkContext = prepared.sdkContext
+    throwIfCancelled(cancellation)
+    let filled: HoleFill = await fillHoles(prepared.work, kinds, calls.handleCodeRequest === null ? async <R extends CodeResponse>(_request: CodeRequest<R>): Promise<R> => emptyCodeResponse(_request) : calls.handleCodeRequest,
+      (bodies: Map<string, string>): string =>
+        request.compose(mergedValues(values, holeValues(kinds, bodies).slice(request.offset)), fill.globals),
+      padded, sdkContext, cancellation)
+    throwIfCancelled(cancellation)
+    values = mergedValues(values, holeValues(kinds, filled.bodies).slice(request.offset))
+    fill.holeBodies = filled.bodies
+    fill.holesMs = Date.now() - holesStart
+    fill.holesNote = filled.note
   }
   throwIfCancelled(cancellation)
   fill.values = values
