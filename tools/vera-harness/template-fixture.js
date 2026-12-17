@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
 
 const {fragments, FragmentSpec, StateFieldSpec, PortSpec} = loadVera('VeraTemplates')
-const {composeProgram, composeFragments, bindPorts, readSectionPick} = loadVera('VeraSectionCompose')
+const {composeProgram, composeFragments, bindPorts} = loadVera('VeraSectionCompose')
 const {expandListRows} = loadVera('VeraTemplateContent')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {VirtualMachine, deserializeVbc2, decodeRuntimeValue} = loadVera('VeraInterpreter')
@@ -82,7 +82,7 @@ function act(h, name, st, ...args) {
 
 module.exports = {
   assert, fragments, FragmentSpec, StateFieldSpec, PortSpec,
-  composeProgram, composeFragments, bindPorts, readSectionPick, expandListRows,
+  composeProgram, composeFragments, bindPorts, expandListRows,
   compileVeraSource, VirtualMachine, deserializeVbc2, decodeRuntimeValue,
   UiHostEnvironment, decodeVeraUi, smokeRun,
   num, str, bool, globals, specOf, values, build, buildFromMaps, walk, nodes, texts, text, act,

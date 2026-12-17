@@ -1,12 +1,10 @@
 // The alignment prototype, live on the host: for each prompt the three readings of align-lib.js side by side.
 //
-//   node tools/vera-harness/align-run.js [-o OUTDIR] [-p PROMPTS.tsv] [-s dev|test|all] [-j JOBS] [-n COUNT] [--plan] [label ...]
+//   node tools/vera-harness/align-run.js [-o OUTDIR] [-p PROMPTS.tsv] [-s dev|test|all] [-j JOBS] [-n COUNT] [label ...]
 //
 // Needs $ARKESTR_API_KEY (DeepSeek, the plan) and $TYPESAFE_API_KEY (Jev); it reads no key from a file and stops without
-// them. Per prompt it makes 1 DeepSeek call for the plan (more if the plan is asked for again), and 3 Jev calls: the
-// composer's choices for the plan, the section pick for the request as typed, and one question per need of the plan
-// (align-lib.js needsOf). --plan adds a 4th: the section pick for the request with its plan text, which the first pilot
-// found to give false matches.
+// them. Per prompt it makes 1 DeepSeek call for the plan (more if the plan is asked for again), and 2 Jev calls: the
+// composer's choices for the plan, and one question per need of the plan (align-lib.js needsOf).
 // Nothing is written, no screen is built, no Exa search is made.
 //
 // Prompts come from tools/vera-bench/prompts.tsv unless -p names a label<TAB>prompt[<TAB>...] file. compose-fresh.tsv
@@ -17,7 +15,6 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {loadVera} = require('./source-loader')
 const lib = require('./align-lib')
-const {compose, sections} = lib
 const needs = loadVera('NeedsChoose')
 
 const args = process.argv.slice(2)
@@ -27,7 +24,6 @@ const promptFile = option('-p', path.join(__dirname, '../vera-bench/prompts.tsv'
 const split = option('-s', 'dev')
 const jobs = Number(option('-j', '3'))
 const limit = Number(option('-n', '0'))
-const withPlan = (() => { const i = args.indexOf('--plan'); if (i < 0) return false; args.splice(i, 1); return true })()
 
 for (const key of ['ARKESTR_API_KEY', 'TYPESAFE_API_KEY']) {
   if (!process.env[key]) { console.error('align-run: $' + key + ' is not set; nothing was asked.'); process.exit(2) }
@@ -59,40 +55,20 @@ async function jev(body) {
   return text
 }
 
-/** The section pick for `text`, as the removed blocks path asked for it. null when Jev did not answer. */
-async function sectionPick(text) {
-  try {
-    const body = await jev(sections.buildSectionRequest(text))
-    const outcome = sections.readSectionPick(body)
-    outcome.rawBody = body
-    return {outcome, body}
-  } catch (e) {
-    return {outcome: null, body: '', error: e.message}
-  }
-}
-
 async function one([label, prompt]) {
   const dir = path.join(out, label)
   fs.mkdirSync(dir, {recursive: true})
   const log = {label, prompt}
   const started = Date.now()
   try {
-    // The composition (the agent's reading) and the pick for the request as typed do not wait for each other.
+    // The composition: the agent's reading.
     const asks = []
     const askJev = async body => { const t = await jev(body); asks.push({body, answer: t}); return t }
-    const [composed, raw] = await Promise.all([
-      needs.composeNeeds(prompt, async (system, user, onText, think) => {
-        const text = await deepseek(system, user, think ? 6000 : 1500, true, think); onText(text); return text
-      }, askJev, () => {}, false, async () => ''),
-      sectionPick(prompt)
-    ])
+    const composed = await needs.composeNeeds(prompt, async (system, user, onText, think) => {
+      const text = await deepseek(system, user, think ? 6000 : 1500, true, think); onText(text); return text
+    }, askJev, () => {}, false, async () => '')
     log.note = composed.note
     const sketch = composed.parsed
-    let plan = {outcome: null}
-    if (sketch !== null && withPlan) {
-      log.planText = lib.alignmentText(prompt, sketch)
-      plan = await sectionPick(log.planText)
-    }
     // One question per need of the plan; a plan with no such need asks nothing.
     let needs = null
     if (sketch !== null) {
@@ -105,16 +81,13 @@ async function one([label, prompt]) {
         } catch (e) { log.error = e.message }
       }
     }
-    log.rawBody = raw.body; log.planBody = plan.body; log.error = log.error || raw.error || plan.error || ''
     fs.writeFileSync(path.join(dir, 'sketch.json'), JSON.stringify(sketch, (k, v) => v instanceof Map ? Object.fromEntries(v) : v, 2))
-    fs.writeFileSync(path.join(dir, 'raw-answer.json'), raw.body)
-    fs.writeFileSync(path.join(dir, 'plan-answer.json'), plan.body || '')
     fs.writeFileSync(path.join(dir, 'needs-answer.json'), log.needBody || '')
     if (asks.length) fs.writeFileSync(path.join(dir, 'composition-answer.json'), asks[asks.length - 1].answer)
-    log.row = lib.row(label, prompt, raw.outcome, plan.outcome, composed.composition, needs)
+    log.row = lib.row(label, prompt, composed.composition, needs)
   } catch (e) {
     log.error = e.message
-    log.row = lib.row(label, prompt, null, null, null)
+    log.row = lib.row(label, prompt, null)
   }
   log.ms = Date.now() - started
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(log, null, 2))
