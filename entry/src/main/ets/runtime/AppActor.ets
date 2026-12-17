@@ -1098,8 +1098,6 @@ export class AppActor implements HostActor {
     return snapshot
   }
 
-  durablePublished(): boolean { return this.durable }
-
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
     if (this.callbacksActive !== 0) { return Promise.reject(new AppActorTurnError('STATE_TURN_PENDING', 'state')) }
     if (this.disposed || this.cancelled) { return Promise.reject(new AppActorTurnError('STATE_UNAVAILABLE', 'state')) }

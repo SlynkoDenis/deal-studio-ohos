@@ -27,7 +27,6 @@
 import { NeedsPlan } from './NeedsPlan'
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { FragmentSpec, StateFieldSpec, PortSpec, VetoSpec, fragments, vetoes, LIVE_KIND, liveFigureNumber } from './VeraTemplates'
-import { composeFragments } from './VeraSectionCompose'
 import { blockDefaults } from './VeraTemplateContent'
 import { askSelector } from './VeraSelector'
 import { ScreenPlan, PlanSlot, PlanComponent, StateItem, assemblePlan, FILL_PART, FILL_BLOCK, FILL_EFFECT, FILL_HOLE, FILL_OPEN,

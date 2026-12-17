@@ -1,5 +1,4 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { util } from '@kit.ArkTS'
 import { SelectorCall } from './SelectorMetrics'
 
 /**
@@ -74,27 +73,4 @@ export function appendRunLog(filesDir: string, rec: RunLogRecord): void {
   } catch (e) {
     console.warn('VERA-RUNLOG append failed: ' + (e as Error).message)
   }
-}
-
-/** Read the whole run log as parsed records (newest last). Empty list on any error. */
-export function readRunLog(filesDir: string): RunLogRecord[] {
-  let out: RunLogRecord[] = []
-  try {
-    let path = filesDir + '/vera/run-log.jsonl'
-    let file = fs.openSync(path, fs.OpenMode.READ_ONLY)
-    try {
-      let stat = fs.statSync(path)
-      let buf = new ArrayBuffer(stat.size)
-      fs.readSync(file.fd, buf)
-      let text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf))
-      for (let line of text.split('\n')) {
-        let s = line.trim()
-        if (s.length === 0) { continue }
-        try { out.push(JSON.parse(s) as RunLogRecord) } catch (_e) {}
-      }
-    } finally {
-      fs.closeSync(file)
-    }
-  } catch (_e) {}
-  return out
 }

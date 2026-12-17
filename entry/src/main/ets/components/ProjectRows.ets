@@ -6,10 +6,6 @@ import { AbilityContext } from '../vera/VeraPermissions'
 import { common } from '@kit.AbilityKit'
 import { app } from './AppStyle'
 
-export class ProjectNavParams {
-  projectId: string = ''
-}
-
 /** A project and what its row shows of it. */
 export class ProjectRow {
   project: Project = new Project()

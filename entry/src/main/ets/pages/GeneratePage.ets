@@ -2131,17 +2131,6 @@ export struct GeneratePage {
     return '$' + value.toFixed(3)
   }
 
-  /**
-   * Output tokens over everything after the prompt was read. Reasoning tokens
-   * are billed as output and take real time, so dividing by the visible
-   * stream alone would report rates the model never reached.
-   */
-  private formatRate(metrics: AttemptMetrics): string {
-    let workMs = metrics.genMs - metrics.ttftMs
-    if (workMs <= 0 || metrics.outputTokens === 0) { return '' }
-    return ' (' + Math.round(metrics.outputTokens * 1000 / workMs) + ' tok/s)'
-  }
-
   private attemptVerdict(a: AttemptMetrics): string {
     if (a.success) { return a.thinking ? '✓ think' : '✓' }
     if (a.failLayer === 'request') { return '✗ request failed' }
@@ -2152,31 +2141,10 @@ export struct GeneratePage {
     return verdict
   }
 
-  private cacheLabel(): string {
-    let cached = this.totalCacheHitTokens()
-    if (cached === 0) { return '' }
-    let percent = Math.round(cached * 100 / this.totalInputTokens())
-    return ' (cached ' + cached + ' · ' + percent + '%)'
-  }
-
-  // Money only where it is actually spent and known: llama runs on the phone,
-  // and what the server pays for a generation is not ours to guess.
-  private programCostLabel(): string {
-    if (this.mode !== MODE_DEEPSEEK) { return '' }
-    return ' · ~' + this.formatUsd(
-      this.costOf(this.program.inputTokens, this.program.cacheHitTokens, this.program.outputTokens))
-  }
-
   private runVerdict(): string {
     if (this.generating) { return 'running attempt ' + this.attempt }
     if (this.compiled) { return 'compiled on attempt ' + this.attempt }
     return 'failed after ' + this.attempts.length + ' attempts'
-  }
-
-  private rateNote(a: AttemptMetrics): string {
-    let workMs = a.genMs - a.ttftMs
-    if (workMs <= 0 || a.outputTokens === 0) { return 'model time' }
-    return Math.round(a.outputTokens * 1000 / workMs) + ' tok/s'
   }
 
   /** Everything except the run on screen, newest first. */
@@ -2225,15 +2193,6 @@ export struct GeneratePage {
       this.costOf(this.program.inputTokens, this.program.cacheHitTokens, this.program.outputTokens))
   }
 
-  private runHeadline(): string {
-    let head = this.compiled
-      ? 'compiled on attempt ' + this.attempt
-      : (this.generating ? 'running' : 'failed after ' + this.attempts.length + ' attempts')
-    head += ' · ' + this.formatMs(this.totalMs)
-    if (this.mode === MODE_DEEPSEEK) { head += ' · ~' + this.formatUsd(this.runCost()) }
-    return head
-  }
-
   /** Wall time inside the model across this run, retries included. */
   private runLlmMs(): number {
     let ms = 0
@@ -2261,17 +2220,6 @@ export struct GeneratePage {
     let workMs = a.genMs - a.ttftMs
     if (workMs <= 0 || a.outputTokens === 0) { return '—' }
     return Math.round(a.outputTokens * 1000 / workMs) + ' tok/s'
-  }
-
-  private attemptTiming(a: AttemptMetrics): string {
-    let parts = a.ttftMs > 0 ? 'wait ' + this.formatMs(a.ttftMs) + ' · ' : ''
-    if (a.thinkMs > 0) { parts += 'think ' + this.formatMs(a.thinkMs) + ' · ' }
-    parts += 'gen ' + this.formatMs(a.genMs) + this.formatRate(a)
-    if (a.compileMs > 0) { parts += ' · compile ' + this.formatMs(a.compileMs) }
-    if (a.inputTokens > 0 || a.outputTokens > 0) {
-      parts += ' · ' + a.inputTokens + '→' + a.outputTokens
-    }
-    return parts
   }
 
   private hasResult(): boolean {

@@ -15,7 +15,6 @@ import { AttemptStat, ReplyStats, costOf, formatUsd, formatMs, speedOf } from '.
 import { chats, StoredChat, StoredMessage } from '../vera/ChatStore'
 import { store } from '../vera/ProjectStore'
 import { AppRouteParams } from '../vera/AppNavigation'
-import { compileVeraSource } from '../vera/VeraCompiler'
 import { appAgentHost } from '../vera/agent/AgentAppHost'
 import { AgentQuestion, PersonAnswer } from '../vera/agent/AgentQuestions'
 import { QuestionCard } from '../components/QuestionCard'
@@ -639,12 +638,6 @@ export struct ChatPage {
     } else if (this.status.startsWith('No cloud API key') || this.status.startsWith('No DeepSeek')) {
       this.status = ''
     }
-  }
-
-  /** What the idle status line shows: the provider, the active model a reply will use, and the masked key. */
-  private readyLine(): string {
-    let model = this.selectedModel.length > 0 ? this.selectedModel : settings.getModel()
-    return settings.providerLabel() + ' · ' + model + ' · key ' + settings.maskedKey()
   }
 
   /**

@@ -286,13 +286,6 @@ const WORLD_EVENTS_PER_FRAME: number = 4
 const STICK_SIZE: number = 128
 const STICK_KNOB: number = 56
 
-/** "#rrggbb" as "#aarrggbb" with this alpha (0..255); any other colour as it is. */
-function withAlpha(color: string, alpha: number): string {
-  if (!/^#[0-9a-fA-F]{6}$/.test(color)) { return color }
-  let a = Math.max(0, Math.min(255, Math.round(alpha))).toString(16)
-  return '#' + (a.length < 2 ? '0' + a : a) + color.substring(1)
-}
-
 /** Whether a moving part's trigger is the one it last had: NaN (a trigger worked out as math.sqrt of a negative number) is the same as NaN, or it would restart every paint. */
 function sameTrigger(a: number, b: number): boolean {
   return a === b || (Number.isNaN(a) && Number.isNaN(b))
@@ -2832,17 +2825,6 @@ export struct VeraPreview {
 
   private handleAction(action: string, value: number, node: LiveNode | null = null): void {
     this.dispatchFieldAction(action, numberPayload(value), true, node)
-  }
-
-  /**
-   * A field commit dispatches directly, not through the deferred-action queue: it must precede any
-   * control action already queued (a pending text commit comes first), and it deliberately does not
-   * flush sibling fields, whose debounce deadlines are independent. A handler that reads another field
-   * sees its last committed value; control actions, surface gestures and slow tickers flush all ready
-   * edits before they dispatch.
-   */
-  private handleStringAction(action: string, value: string): void {
-    this.dispatch(action, stringPayload(value), true, 'FIELD')
   }
 
   /**
