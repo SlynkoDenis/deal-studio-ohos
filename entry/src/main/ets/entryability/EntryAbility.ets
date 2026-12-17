@@ -16,8 +16,6 @@ import { runProbe } from '../vera/IntentProbe'
 import { runSdkProbe, requestSdkSearch } from '../vera/VeraSdkProbe'
 import { requestBenchmark, runVmSafetyBenchmark } from '../vera/VeraSearchBenchmark'
 import { requestSdkEval } from '../vera/VeraSdkEval'
-import { requestUiEval } from '../vera/VeraUiEval'
-import { requestUiAb } from '../vera/VeraUiAb'
 import { setComposeEnabled, setComposePlanEnabled, setCustomSectionsEnabled } from '../vera/VeraCompose'
 import { setWholeScreenEnabled } from '../vera/agent/VeraBuildRoute'
 import { setSurfaceRouteEnabled } from '../vera/agent/AgentSurface'
@@ -252,8 +250,6 @@ export default class EntryAbility extends UIAbility {
     this.extractSdkSearchProbe(want)
     this.extractBenchmark(want)
     this.extractSdkEval(want)
-    this.extractUiEval(want)
-    this.extractUiAb(want)
     this.extractCompose(want)
     this.extractTemplateSelect(want)
     this.extractProof(want)
@@ -582,30 +578,6 @@ export default class EntryAbility extends UIAbility {
     if (flag === null || flag === undefined) { return }
     requestSdkEval()
     hilog.info(DOMAIN, 'VERA', 'VERA-SDKEVAL requested from launch parameter')
-  }
-
-  /**
-   * Development only: scores the UI component selector on the gold prompts
-   * (VeraUiEval.ets). Sets a flag; GeneratePage.ets runs it once the embedding
-   * index is warm.
-   *
-   *   hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps veraUiEval 1
-   */
-  private extractUiEval(want: Want): void {
-    let params = want.parameters as Record<string, Object>
-    let flag = params['veraUiEval']
-    if (flag === null || flag === undefined) { return }
-    requestUiEval()
-    hilog.info(DOMAIN, 'VERA', 'VERA-UI-EVAL requested from launch parameter')
-  }
-
-  /** Development only: `--ps veraUiAb 1` compares the UI selection modes (VeraUiAb.ets). */
-  private extractUiAb(want: Want): void {
-    let params = want.parameters as Record<string, Object>
-    let flag = params['veraUiAb']
-    if (flag === null || flag === undefined) { return }
-    requestUiAb()
-    hilog.info(DOMAIN, 'VERA', 'VERA-UI-AB requested from launch parameter')
   }
 
   private extractCompose(want: Want): void {

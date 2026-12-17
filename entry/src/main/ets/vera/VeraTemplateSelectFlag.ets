@@ -7,8 +7,8 @@
  * or the on-device cloud proxy (settings.useJevProxy()), which answers the same
  * choices with the configured cloud model. `--ps
  * veraTemplateSelect 0` at launch switches it off for that session, for comparing against a plain
- * model refine; `--ps veraTemplateSelect 1` is accepted and changes nothing. Sticky, unlike
- * VeraUiAb.ets's one-shot flag: once switched off it stays off for every generation in the session.
+ * model refine; `--ps veraTemplateSelect 1` is accepted and changes nothing. Sticky: once switched off it stays off
+ * for every generation in the session.
  */
 
 let enabled = true

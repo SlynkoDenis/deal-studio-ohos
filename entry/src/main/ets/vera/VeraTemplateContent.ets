@@ -5,9 +5,8 @@
  * keeps its literal default.
  *
  * Mode-aware, matching GeneratePage.ets's three generation modes:
- *  - 'deepseek': a real HTTP call via DeepSeekEngine.extractTemplateContent,
- *    the same shape as its existing extractUiNeeds (thinking off, small
- *    maxTokens, defensive JSON extraction, never throws).
+ *  - 'deepseek': a real HTTP call via DeepSeekEngine.extractTemplateContent
+ *    (thinking off, small maxTokens, defensive JSON extraction, never throws).
  *  - 'local': a real one-shot call into the already-loaded on-device model
  *    via LlamaEngine's synchronous generate(), no network.
  *  - 'server': skipped outright -- Server mode's only primitive is the

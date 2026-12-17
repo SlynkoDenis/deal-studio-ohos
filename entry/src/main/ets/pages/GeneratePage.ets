@@ -41,9 +41,7 @@ import { modelSupportNote } from '../vera/VeraEmbeddings'
 import { RunLogRecord, appendRunLog } from '../vera/VeraRunLog'
 import { benchmarkRequested, runSearchBenchmark } from '../vera/VeraSearchBenchmark'
 import { sdkSearchRequested, runSdkSearchProbe } from '../vera/VeraSdkProbe'
-import { uiEvalRequested, runUiEval } from '../vera/VeraUiEval'
-import { uiAbRequested, runUiAb } from '../vera/VeraUiAb'
-import { selectUiForPrompt, UI_SELECT_FULL, UI_SELECT_PROMPT, UI_TOOL_NOTE } from '../vera/VeraUiSelect'
+import { selectUiForPrompt, UI_TOOL_NOTE } from '../vera/VeraUiSelect'
 import { sdkEvalRequested, runSdkEval } from '../vera/VeraSdkEval'
 import { composeEnabled, ComposeResult } from '../vera/VeraCompose'
 import { AgentRequest, AgentResult } from '../vera/agent/VeraAgent'
@@ -72,8 +70,6 @@ import { Stage, addStage, appMs, yourMs, byWho, WHO_MODEL, WHO_JEV, WHO_SEARCH, 
 import { SelectorCall, selectorCalls, selectorTotals, selectorStages, selectorLabel } from '../vera/SelectorMetrics'
 import { compositionFromJson, compositionToJson, editComposition, selectEdit, Composition, CompositionEdit, EditResult } from '../vera/VeraComposition'
 
-/** How the system prompt picks the std/ui components it describes: 'full', 'phrases' or 'prompt' (VeraUiSelect.ets). */
-const UI_SELECT_MODE: string = UI_SELECT_PROMPT
 const MAX_RETRIES: number = 3
 /** How long a new app opened full screen keeps the run's line over it. */
 const READY_NOTE_MS: number = 4000
@@ -1262,21 +1258,13 @@ export struct GeneratePage {
       if (!await searchSucceeded(this.pageLife)) { return }  // the page went first
     }
     if (this.disposed) { return }
-    let uiPromise = ensureUiEmbeddings(context.filesDir)
+    ensureUiEmbeddings(context.filesDir)
     if (benchmarkRequested()) {
       await runSearchBenchmark()
     }
     let search = sdkSearchRequested()
     if (search !== null) {
       await runSdkSearchProbe(search)
-    }
-    if (uiEvalRequested()) {
-      await uiPromise
-      await runUiEval(context.resourceManager)
-    }
-    if (uiAbRequested()) {
-      await uiPromise
-      await runUiAb(context.resourceManager, this.handleCodeRequest)
     }
     if (sdkEvalRequested()) {
       await runSdkEval(context.resourceManager)
@@ -1493,8 +1481,8 @@ export struct GeneratePage {
   /**
    * Chooses which std/ui components the system prompt describes for this
    * request, then makes the first attempt. Only DeepSeek mode selects; every
-   * other mode, and any failure on the way (no extraction, embeddings not
-   * ready), describes the whole catalogue. The choice is made once and kept for
+   * other mode, and any failure on the way (embeddings not ready), describes
+   * the whole catalogue. The choice is made once and kept for
    * the retries, which only rewrite the user prompt.
    */
   private async startAttemptOne(userPrompt: string, operation: OperationController,
@@ -1503,12 +1491,12 @@ export struct GeneratePage {
     let run = this.runId
     this.systemPrompt = this.promptTemplate
     this.uiSelected = []
-    if (UI_SELECT_MODE !== UI_SELECT_FULL && this.mode === MODE_DEEPSEEK && this.skillText.length > 0) {
+    if (this.mode === MODE_DEEPSEEK && this.skillText.length > 0) {
       this.status = 'Choosing UI components...'
       let selectStartedAt = Date.now()
       let selected = await this.metricWork(run,
-        (): Promise<Set<string> | null> => selectUiForPrompt(UI_SELECT_MODE, userPrompt, this.previousSource))
-      logStep('ui-select', selectStartedAt, 'mode=' + UI_SELECT_MODE)
+        (): Promise<Set<string> | null> => selectUiForPrompt(userPrompt, this.previousSource))
+      logStep('ui-select', selectStartedAt)
       if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return }
       if (selected === null) {
         console.info('VERA-UI-SELECT fallback to the whole catalogue')
@@ -1520,12 +1508,11 @@ export struct GeneratePage {
           .replace('{{UI_CATALOG}}', describeCatalogForPrompt(selected))
           .replace('{{UI_TOOL_NOTE}}\n', UI_TOOL_NOTE)
         let uiFields: Record<string, Object> = {}
-        uiFields['mode'] = UI_SELECT_MODE
         uiFields['described'] = names
         uiFields['promptChars'] = this.systemPrompt.length
         uiFields['fullChars'] = this.promptTemplate.length
         trace('ui-select', uiFields)
-        console.info('VERA-UI-SELECT mode=' + UI_SELECT_MODE + ' described=' + names.length.toString() +
+        console.info('VERA-UI-SELECT described=' + names.length.toString() +
           ' promptChars=' + this.systemPrompt.length.toString() + ' fullChars=' + this.promptTemplate.length.toString())
       }
     }
