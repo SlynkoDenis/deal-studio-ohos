@@ -305,6 +305,15 @@ export function markSettings(sketch: Sketch, prompt: string): string[] {
   return marked
 }
 
+/** Apply the request's explicit settings before selecting components or restoring a fallback. */
+export function applyRequestSettings(sketch: Sketch, prompt: string): string {
+  let startedOn = startOnRequested(sketch, prompt)
+  markSettings(sketch, prompt)
+  let seeded = seedFromRequest(sketch, prompt)
+  if (seeded.length > 0) { startedOn = startedOn.length > 0 ? startedOn + '; ' + seeded : seeded }
+  return startedOn
+}
+
 class DrawnPlan {
   appAttempted: boolean = false
   text: string = ''
@@ -466,10 +475,7 @@ export async function composeNeeds(prompt: string, askPlan: SketchAsk, askChoice
   }
   let kept = keepAnswers(sketch, answered)
   if (kept.length > 0) { console.info('VERA-COMPOSE answers kept: ' + kept) }
-  let startedOn = startOnRequested(sketch, prompt)
-  markSettings(sketch, prompt)
-  let seeded = seedFromRequest(sketch, prompt)
-  if (seeded.length > 0) { startedOn = startedOn.length > 0 ? startedOn + '; ' + seeded : seeded }
+  let startedOn = applyRequestSettings(sketch, prompt)
   let choose = buildChooseRequest(prompt, plan, sketch)
   let answers: Record<string, Object> | null = null
   let skipped: string[] = choose.settled

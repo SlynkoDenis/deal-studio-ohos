@@ -12,12 +12,14 @@
 import { agentCancellation, checkAgent, AgentHost } from './AgentHost'
 import { BlockRequest, BlockFill } from '../SectionFill'
 import { CustomResult } from './AgentCustom'
-import { writeHole } from './AgentHole'
+import { prepareHole, resumeHole, PreparedHole } from './AgentHole'
+import { PreparedSections } from '../SectionFill'
+import { copyPrepared } from '../PreparedData'
 import { AgentQuestion, Asked, PersonAnswer, askBlocking } from './AgentQuestions'
-import { Replaced, inputsOnlyForCustom, composePlanEnabled, provisionalProgram, sketchPlan, assembleProgram, screenPlan, partCount, customInputs, partsContract, dropProvided, ComposeResult, Composition, Sketch, SketchInput } from '../VeraCompose'
+import { Replaced, inputsOnlyForCustom, composePlanEnabled, provisionalProgram, sketchPlan, assembleProgram, screenPlan, partCount, customInputs, partsContract, dropProvided, ComposeResult, Composition, Sketch, SketchInput, SketchLive } from '../VeraCompose'
 import { ScreenPlan, PlanSlot, PlanComponent, assemblePlan, FILL_BLOCK, FILL_PART, FILL_REPORTED } from '../ScreenPlan'
 import { compileVeraSource } from '../VeraCompiler'
-import { Repaired, settleProgram } from './AgentRepair'
+import { Repaired, settleProgram, checkProgram } from './AgentRepair'
 import { FragmentSpec } from '../VeraTemplates'
 import { buildSlotRequest, readSlotValues, specsOf } from '../VeraSectionCompose'
 import { buttonsOnScreen, claimsDone, claimsUndone, putBack } from './AgentClaims'
@@ -38,6 +40,21 @@ export class AgentRequest {
   scene: string = ''
   /** False when the route asked and was told nothing here is drawn: the plan's scenes are then built as other needs. */
   sceneAllowed: boolean = true
+}
+
+/** Restore plan methods without replacing the snapshot's arrays, maps or slot identities. */
+export function restoreScreenPlan(source: ScreenPlan): ScreenPlan {
+  let plan = new ScreenPlan()
+  plan.appPlan = source.appPlan
+  plan.origin = source.origin
+  plan.prompt = source.prompt
+  plan.widget = source.widget
+  plan.layout = source.layout
+  plan.globals = source.globals
+  plan.state = source.state
+  plan.slots = source.slots
+  plan.components = source.components
+  return plan
 }
 
 export class AgentResult {
@@ -76,6 +93,41 @@ export class AgentResult {
   ms: number = 0
   /** Where the time went, in the order it happened (RunStages.ets); the person's waiting is a stage of its own. */
   stages: Stage[] = []
+
+  /** Restore result methods while keeping the original shallow-copy references. */
+  static fromSnapshot(source: AgentResult): AgentResult {
+    let result = new AgentResult()
+    result.source = source.source
+    result.vbc2 = source.vbc2
+    result.note = source.note
+    result.errors = source.errors
+    result.composed = source.composed
+    result.plan = source.plan
+    result.blocks = source.blocks
+    result.blockFill = source.blockFill
+    result.align = source.align
+    result.custom = source.custom
+    result.repair = source.repair
+    result.whole = source.whole
+    result.asked = source.asked
+    result.screen = source.screen !== null ? restoreScreenPlan(source.screen) : null
+    if (source.record !== null) {
+      // Prepared snapshots carry data, not prototypes. Restore the record used by
+      // Generate/Chat structural edits as well as the outer AgentResult methods.
+      let record = new ScreenRecord()
+      record.layout = source.record.layout
+      record.prompt = source.record.prompt
+      record.globals = source.record.globals
+      record.blocks = source.record.blocks
+      result.record = record
+    }
+    result.firstPreviewMs = source.firstPreviewMs
+    result.previews = source.previews
+    result.checkMs = source.checkMs
+    result.ms = source.ms
+    result.stages = source.stages
+    return result
+  }
 
   /** Time the person spent answering the plan's questions: part of `ms`, and theirs, not the app's. */
   waitedMs(): number {
@@ -131,28 +183,129 @@ function withoutDeadInputs(comp: Composition, values: Map<string, string>[], pla
   return again
 }
 
-export async function runAgent(request: AgentRequest, host: AgentHost): Promise<AgentResult> {
-  checkAgent(host)
-  let cancellation = agentCancellation(host)
-  let result = new AgentResult()
-  let started = Date.now()
-  // The picture of the screen while it is being made: the plan as it streams, then the parts and sections Jev chose, then
-  // those sections with their content. Each is a whole program; one that does not compile is skipped and the next replaces it.
-  let preview = (source: string): void => {
-    if (cancellation.isCancelled() || source.length === 0) { return }
-    try {
-      host.preview(compileVeraSource(source).vbc2)
-      checkAgent(host)
-      result.previews++
-      if (result.firstPreviewMs === 0) { result.firstPreviewMs = Date.now() - started }
-    } catch (_e) {
-      checkAgent(host)
-      if ((_e as Error).name === 'OperationCancelledError') { throw (_e as Error) }
-    }
+/** Data-only snapshot for prepared section filling. The live callback is recreated on resume. */
+export class PreparedBlockRequest {
+  kinds: string[]
+  prompt: string
+  work: string
+  mode: string
+  realData: boolean
+  offset: number
+  live: SketchLive[]
+  slotValues: Map<string, string>[]
+  globals: Map<string, string>
+
+  constructor(request: BlockRequest) {
+    this.kinds = request.kinds
+    this.prompt = request.prompt
+    this.work = request.work
+    this.mode = request.mode
+    this.realData = request.realData
+    this.offset = request.offset
+    this.live = request.live
+    this.slotValues = request.slotValues
+    this.globals = request.globals
   }
+
+  static restore(snapshot: PreparedBlockRequest): BlockRequest {
+    let request = new BlockRequest()
+    request.kinds = snapshot.kinds
+    request.prompt = snapshot.prompt
+    request.work = snapshot.work
+    request.mode = snapshot.mode
+    request.realData = snapshot.realData
+    request.offset = snapshot.offset
+    request.live = snapshot.live
+    request.slotValues = snapshot.slotValues
+    request.globals = snapshot.globals
+    return request
+  }
+}
+
+export class PreparedAgent {
+  schema: string = 'vera-prepared-agent-v1'
+  request: AgentRequest = new AgentRequest()
+  result: AgentResult = new AgentResult()
+  phase: string = 'start'
+  blocks: PreparedBlockRequest | null = null
+  sections: PreparedSections | null = null
+  hole: PreparedHole | null = null
+  values: Map<string, string>[] = []
+  ready: boolean = true
+}
+
+export async function runAgent(request: AgentRequest, host: AgentHost): Promise<AgentResult> {
+  if (host.prepareBlocks !== null && host.resumeBlocks !== null) { return resumeAgent(await prepareAgent(request, host), host) }
+  // Atomic hosts use the same continuations without serializing an intermediate snapshot.
+  let saved = await planAgent(request, host)
+  return continueAgent(saved, host)
+}
+
+export async function prepareAgent(request: AgentRequest, host: AgentHost): Promise<PreparedAgent> {
+  if (host.prepareBlocks === null || host.resumeBlocks === null) { throw new Error('Preparing an agent requires paired block preparation/resume') }
+  return planAgent(request, host)
+}
+
+export async function resumeAgent(state: PreparedAgent, host: AgentHost): Promise<AgentResult> {
+  let fresh = copyPrepared(state)
+  fresh.result = AgentResult.fromSnapshot(fresh.result)
+  if (fresh.hole !== null) { fresh.hole.plan = restoreScreenPlan(fresh.hole.plan) }
+  if (fresh.result.screen !== null && fresh.hole !== null) { fresh.result.screen = fresh.hole.plan }
+  return continueAgent(fresh, host)
+}
+
+/** The phase names the next operation. Only the initial pass can return a checkpoint. */
+async function continueAgent(saved: PreparedAgent, host: AgentHost): Promise<AgentResult> {
+  checkAgent(host)
+  let result = saved.result
+  let started = Date.now() - result.ms
+  switch (saved.phase) {
+    case 'done':
+      return result
+    case 'app':
+      await writeApp(saved, host)
+      break
+    case 'blocks':
+      await resumeAgentBlocks(saved, host, started)
+      break
+    case 'hole':
+      await writeCustom(saved, host)
+      await settleAgent(saved, host)
+      break
+    case 'settle':
+      await settleAgent(saved, host)
+      break
+    default:
+      throw new Error('Unsupported agent phase: ' + saved.phase)
+  }
+  result.ms = Date.now() - started
+  return result
+}
+
+function preview(source: string, host: AgentHost, result: AgentResult, started: number): void {
+  let cancellation = agentCancellation(host)
+  if (cancellation.isCancelled() || source.length === 0) { return }
+  try {
+    host.preview(compileVeraSource(source).vbc2)
+    checkAgent(host)
+    result.previews++
+    if (result.firstPreviewMs === 0) { result.firstPreviewMs = Date.now() - started }
+  } catch (_e) {
+    checkAgent(host)
+    if ((_e as Error).name === 'OperationCancelledError') { throw (_e as Error) }
+  }
+}
+
+async function planAgent(request: AgentRequest, host: AgentHost): Promise<PreparedAgent> {
+  checkAgent(host)
+  let started = Date.now()
+  let saved = new PreparedAgent()
+  saved.request = request
+  let result = saved.result
+  let cancellation = agentCancellation(host)
   host.status(request.widget ? 'Sketching the widget...' : 'Composing...')
   let composed = await composeNeeds(request.prompt, host.askPlan, host.askJev, (partial: Sketch): void => {
-    preview(provisionalProgram(partial, request.widget))
+    preview(provisionalProgram(partial, request.widget), host, result, started)
   }, request.widget, async (sketch: Sketch): Promise<string> => {
     checkAgent(host)
     let settled = await askBlocking(request.prompt, sketch.questions, host.askJev, (q: AgentQuestion): Promise<PersonAnswer> => {
@@ -174,54 +327,89 @@ export async function runAgent(request: AgentRequest, host: AgentHost): Promise<
   addStage(result.stages, 'Your answers', WHO_YOU, waitedOnYou, result.asked.length.toString() + ' question(s)')
   addStage(result.stages, 'Planning, the rest', WHO_PHONE, planning - composed.sketchMs - composed.jevMs - waitedOnYou, 'building the sketch, checks')
   result.plan = composed.parsed !== null && composePlanEnabled() ? sketchPlan(composed.parsed!) : ''
-  // The full app plan has not entered the one-list/one-clock composer. One module, one state and one writer call chain.
+
   if (composed.appPlan !== null) {
-    let app = composed.appPlan!
-    let plan = new ScreenPlan()
-    plan.appPlan = app
-    plan.widget = request.widget
-    plan.prompt = request.prompt
-    plan.globals.set('__HEADER_STYLE__', 'none')
-    plan.globals.set('__TITLE__', typeof app.base['title'] === 'string' ? app.base['title'] as string : 'App')
-    for (let n of app.needs) { plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE) }
-    result.screen = plan
-    result.plan = JSON.stringify(app)
-    try {
-      host.status('Writing the shared app...')
-      let writeStart = Date.now()
-      let writeTools = toolCount()
-      let written = await writeHole(plan, app.request || request.prompt, [], host)
-      checkAgent(host)
-      result.custom = written
-      let wrote = Date.now() - writeStart
-      let lookups = Math.min(toolSpanSince(writeTools), wrote)
-      addStage(result.stages, 'Looking up phone functions', WHO_PHONE, lookups)
-      addStage(result.stages, 'Model writes the shared app', WHO_MODEL, wrote - lookups,
-        written !== null ? written.attempts.toString() + ' attempt(s)' : '')
-      if (written !== null && written.section !== null && plan.open().length === 0 && written.missed.length === 0) {
-        let settled = await settleProgram(assemblePlan(plan), app.request || request.prompt, host, app)
-        checkAgent(host)
-        result.checkMs = settled.checkMs
-        result.repair = settled.repair
-        result.errors = settled.errors
-        result.note += settled.note
-        addStage(result.stages, 'Compile and check app views', WHO_PHONE, settled.checkMs)
-        if (settled.errors.length === 0) {
-          result.source = settled.source
-          result.vbc2 = settled.vbc2
-          composed.source = settled.source
-        }
-      } else { result.errors = written !== null ? written.failed : 'no shared app contribution' }
-      if (result.source.length === 0) { result.note += '; app not built: ' + result.errors }
-      // No flat composition record: structural block edits cannot preserve this app's named views and shared data.
-    } catch (e) {
-      checkAgent(host)
-      result.errors = (e as Error).message
-      result.note += '; shared app failed: ' + result.errors
-    }
-    result.ms = Date.now() - started
-    return result
+    await prepareApp(saved, host)
+  } else {
+    await prepareComposition(saved, host, started)
   }
+  result.ms = Date.now() - started
+  return saved
+}
+
+function appFailure(result: AgentResult, host: AgentHost, error: Error): void {
+  checkAgent(host)
+  result.errors = error.message
+  result.note += '; shared app failed: ' + result.errors
+}
+
+async function prepareApp(saved: PreparedAgent, host: AgentHost): Promise<void> {
+  let request = saved.request
+  let result = saved.result
+  let app = result.composed.appPlan!
+  let plan = new ScreenPlan()
+  plan.appPlan = app
+  plan.widget = request.widget
+  plan.prompt = request.prompt
+  plan.globals.set('__HEADER_STYLE__', 'none')
+  plan.globals.set('__TITLE__', typeof app.base['title'] === 'string' ? app.base['title'] as string : 'App')
+  for (let n of app.needs) { plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE) }
+  result.screen = plan
+  result.plan = JSON.stringify(app)
+  try {
+    host.status('Writing the shared app...')
+    saved.hole = await prepareHole(plan, app.request || request.prompt, [], host)
+    saved.phase = 'app'
+  } catch (e) {
+    appFailure(result, host, e as Error)
+    saved.phase = 'done'
+  }
+}
+
+async function writeApp(saved: PreparedAgent, host: AgentHost): Promise<void> {
+  let request = saved.request
+  let result = saved.result
+  let composed = result.composed
+  let app = composed.appPlan!
+  let hole = saved.hole!
+  let plan = hole.plan
+  try {
+    let writeStart = Date.now()
+    let writeTools = toolCount()
+    let written = await resumeHole(hole, host)
+    checkAgent(host)
+    result.custom = written
+    let wrote = Date.now() - writeStart
+    let lookups = Math.min(toolSpanSince(writeTools), wrote)
+    addStage(result.stages, 'Looking up phone functions', WHO_PHONE, lookups)
+    addStage(result.stages, 'Model writes the shared app', WHO_MODEL, wrote - lookups,
+      written !== null ? written.attempts.toString() + ' attempt(s)' : '')
+    if (written !== null && written.section !== null && plan.open().length === 0 && written.missed.length === 0) {
+      let settled = await settleProgram(assemblePlan(plan), app.request || request.prompt, host, app)
+      checkAgent(host)
+      result.checkMs = settled.checkMs
+      result.repair = settled.repair
+      result.errors = settled.errors
+      result.note += settled.note
+      addStage(result.stages, 'Compile and check app views', WHO_PHONE, settled.checkMs)
+      if (settled.errors.length === 0) {
+        result.source = settled.source
+        result.vbc2 = settled.vbc2
+        composed.source = settled.source
+      }
+    } else { result.errors = written !== null ? written.failed : 'no shared app contribution' }
+    if (result.source.length === 0) { result.note += '; app not built: ' + result.errors }
+    // No flat composition record: structural block edits cannot preserve this app's named views and shared data.
+  } catch (e) {
+    appFailure(result, host, e as Error)
+  }
+}
+
+async function prepareComposition(saved: PreparedAgent, host: AgentHost, started: number): Promise<void> {
+  let request = saved.request
+  let result = saved.result
+  let composed = result.composed
+  let cancellation = agentCancellation(host)
   // What the composition leaves to be written is first offered to the catalogue: a section may do exactly that.
   if (composed.composition !== null && alignIsEnabled() && !host.cancelled() && alignCandidates(composed.composition!).length > 0) {
     host.status('Looking for ready-made parts...')
@@ -234,134 +422,196 @@ export async function runAgent(request: AgentRequest, host: AgentHost): Promise<
       result.note += aligned.note
     }
   }
-  // Sections of the catalogue: their content written for the request (from a search when it needs real data), and
-  // their holes, before the program is assembled.
   if (composed.composition !== null && !host.cancelled()) {
-    let comp: Composition = composed.composition!
-    // What Jev chose, drawn before anything is written for it: the sections show their placeholder content.
-    preview(assembleProgram(comp))
-    let values: Map<string, string>[] = []
-    let ready = true
+    let comp = composed.composition!
+    preview(assembleProgram(comp), host, result, started)
     if (comp.blocks.length > 0) {
-      host.status(comp.realData ? 'Looking up real data...' : 'Filling in the sections...')
-      let blocks = new BlockRequest()
-      blocks.kinds = comp.blocks
-      // What the plan fixed for a section that took a part's place (a countdown's length) is told to the section's writer.
-      let fixed: string[] = comp.replaced.filter((r: Replaced): boolean => r.detail.length > 0).map((r: Replaced): string => r.need + ': ' + r.detail)
-      // The plan's own words for what each section is to hold: the section is written from them, not from the request alone, so
-      // that it does not add what the plan did not (a timer's length, another list's worth of items).
-      let said: string = comp.sketch.ready.length > 0 ? '\n\nThe plan says the sections are for: ' + comp.sketch.ready.join(' | ') : ''
-      blocks.prompt = (fixed.length > 0 ? request.prompt + '\n\nThe plan fixes: ' + fixed.join('; ') : request.prompt) + said
-      blocks.realData = comp.realData
-      blocks.live = comp.live
-      blocks.offset = partCount(comp)
-      blocks.compose = (filled: Map<string, string>[], _globals: Map<string, string>): string => assembleProgram(comp, filled)
-      // What each section is to offer (a button for each item, a calendar) is read from the request, as the blocks' own route
-      // does: the composer counts on the section for what it left out of the plan, and the defaults leave it off.
-      if (specsOf(comp.blocks).some((sp: FragmentSpec | null): boolean => sp !== null && sp.slots.length > 0)) {
-        let slotStart = Date.now()
-        checkAgent(host)
-        let slotReply = await host.askJev(buildSlotRequest(request.prompt, comp.blocks))
-        checkAgent(host)
-        blocks.slotValues = readSlotValues(slotReply, comp.blocks)
-        addStage(result.stages, 'What each section offers', WHO_JEV, Date.now() - slotStart)
-        let specs = specsOf(comp.blocks)
-        let provided: string[] = []
-        for (let i = 0; i < specs.length; i++) {
-          let spec = specs[i]
-          if (spec === null) { continue }
-          for (let slot of spec.slots) {
-            if (blocks.slotValues[i].get(slot.token) === slot.values[1]) { provided = provided.concat(slot.provides) }
-          }
+      let blocks = await planBlocks(saved, host, comp)
+      if (host.prepareBlocks !== null && host.resumeBlocks !== null) {
+        let sections = await host.prepareBlocks!(blocks)
+        saved.sections = sections
+        if (sections.writes) {
+          saved.blocks = new PreparedBlockRequest(blocks)
+          saved.phase = 'blocks'
+          return
         }
-        let gone = dropProvided(comp, provided)
-        if (gone.length > 0) { result.note += '; done by the sections: ' + gone.join('; ') }
       }
-      let fillStart = Date.now()
-      let fillTools = toolCount()
-      checkAgent(host)
-      let fill = await host.fillBlocks(blocks)
-      checkAgent(host)
-      let fillMs = Date.now() - fillStart
-      let named = Math.max(0, fill.searchMs) + Math.max(0, fill.liveMs) + fill.contentMs + fill.holesMs
-      // The phone-function lookups a hole makes before the model writes it are the phone's wait, not the model's.
-      let holeLookups = Math.min(toolSpanSince(fillTools), fill.holesMs)
-      addStage(result.stages, 'Finding a live source', WHO_SEARCH, fill.liveMs, fill.liveNote.substring(0, 300))
-      addStage(result.stages, 'Looking up real data', WHO_SEARCH, fill.searchMs)
-      addStage(result.stages, 'Text of the sections', WHO_MODEL, fill.contentMs)
-      addStage(result.stages, 'Looking up phone functions for the sections', WHO_PHONE, holeLookups)
-      addStage(result.stages, 'Functions of the sections', WHO_MODEL, fill.holesMs - holeLookups)
-      addStage(result.stages, 'Filling the sections, the rest', WHO_PHONE, fillMs - named, 'checks of what was found')
-      result.blocks = comp.blocks
-      result.blockFill = fill
-      result.note += '; ' + (fill.failed.length > 0 ? fill.failed : fill.note)
-      ready = fill.failed.length === 0
-      values = fill.values
+      await fillAgentBlocks(saved, host, blocks)
     }
-    // The plan, and what nothing ready does in it: one section the model writes into the program the rest makes.
-    let plan = screenPlan(comp, values)
-    result.screen = plan
-    if (ready && comp.blocks.length > 0) { preview(assemblePlan(plan, true)) }
-    // What was left out because a section is said to do it is checked against the screen the sections make.
-    let claimStart = Date.now()
-    if (ready && comp.claimed.length > 0 && !host.cancelled()) {
-      let missing = await claimsUndone(comp.claimed, request.prompt, assemblePlan(plan, true), host.askJev, cancellation)
-      checkAgent(host)
-      if (missing.length > 0) {
-        putBack(plan, missing)
-        result.note += '; not done by the sections said to do it: ' + missing.join('; ')
-      }
-    }
-    // What is left to write, read against the screen the sections make: a detail of how a section works or looks (how entries are
-    // labelled, what a chart is drawn from) is the section's own, and is not written again.
-    if (ready && plan.toWrite().length > 0 && !host.cancelled()) {
-      // The screen's own parts count as much as the catalogue's sections: a lap list or a clock they draw is not written again.
-      let own = plan.components.findIndex((c: PlanComponent): boolean => c.fill === FILL_BLOCK)
-      let byPart = own < 0
-      if (byPart) { own = plan.components.findIndex((c: PlanComponent): boolean => c.fill === FILL_PART) }
-      let open = plan.toWrite().filter((s: PlanSlot): boolean => !s.phone && s.id.startsWith('custom.') && !s.need.startsWith('the figure "'))
-      let screenSoFar = assemblePlan(plan, true)
-      // A need that names a button the screen already draws is done by it, whatever Jev reads (Shared costs: Remove last, Start over).
-      // Any open need, an event's as much as an item's: "the remove-last button is tapped" is an event of the plan.
-      let anyOpen = plan.toWrite().filter((s: PlanSlot): boolean => !s.phone)
-      let byButton = own < 0 ? [] : buttonsOnScreen(anyOpen.map((s: PlanSlot): string => s.need), screenSoFar)
-      for (let s of anyOpen) { if (byButton.indexOf(s.need) >= 0 && open.indexOf(s) < 0) { open.push(s) } }
-      let asked = open.filter((s: PlanSlot): boolean => byButton.indexOf(s.need) < 0)
-      let done = own < 0 || asked.length === 0 ? [] : await claimsDone(asked.map((s: PlanSlot): string => s.need), request.prompt, screenSoFar, host.askJev, cancellation)
-      checkAgent(host)
-      done = byButton.concat(done)
-      if (done.length > 0) {
-        for (let slot of open) { if (done.indexOf(slot.need) >= 0) { plan.fillWith(slot, byPart ? FILL_PART : FILL_BLOCK, own, 'already on the screen') } }
-        result.note += '; already on the screen: ' + done.join('; ')
-      }
-    }
-    addStage(result.stages, 'Does a section do it already?', WHO_JEV, Date.now() - claimStart)
-    if (ready && plan.toWrite().length > 0 && !host.cancelled()) {
-      host.status('Writing the rest...')
-      let writeStart = Date.now()
-      let writeTools = toolCount()
-      checkAgent(host)
-      let written = await writeHole(plan, request.prompt, customInputs(comp), host, [], partsContract(comp))
-      checkAgent(host)
-      result.custom = written
-      let wrote = Date.now() - writeStart
-      let lookups = Math.min(toolSpanSince(writeTools), wrote)
-      addStage(result.stages, 'Looking up phone functions', WHO_PHONE, lookups, 'before the model writes')
-      addStage(result.stages, 'Model writes the rest', WHO_MODEL, wrote - lookups,
-        written !== null ? written.attempts.toString() + ' attempt(s)' : '')
-      ready = plan.toWrite().length === 0
-      // Nothing written, only a notice: the inputs kept for what was to be written have nothing to do and are left off.
-      if (ready && written !== null && written.section === null && inputsOnlyForCustom(comp).length > 0) {
-        plan = withoutDeadInputs(comp, values, plan)
-        result.screen = plan
-      }
-      if (written !== null) {
-        result.note += '; ' + (written.section !== null ? 'custom section in ' + written.attempts.toString() + ' attempt(s)' :
-          'reported on the screen (' + written.failed + ')')
-      }
-    }
-    if (ready) { composed.source = assemblePlan(plan) }
+    await planRemaining(saved, host, started)
+    if (saved.phase === 'hole') { return }
   }
+  if (composed.source.length > 0 && checkProgram(composed.source) !== '') {
+    saved.phase = 'settle'
+    return
+  }
+  await settleAgent(saved, host)
+  saved.phase = 'done'
+}
+
+async function planBlocks(saved: PreparedAgent, host: AgentHost, comp: Composition): Promise<BlockRequest> {
+  let request = saved.request
+  let result = saved.result
+  host.status(comp.realData ? 'Looking up real data...' : 'Filling in the sections...')
+  let blocks = new BlockRequest()
+  blocks.kinds = comp.blocks
+  // What the plan fixed for a section that took a part's place (a countdown's length) is told to the section's writer.
+  let fixed: string[] = comp.replaced.filter((r: Replaced): boolean => r.detail.length > 0).map((r: Replaced): string => r.need + ': ' + r.detail)
+  // The plan's own words for what each section is to hold: the section is written from them, not from the request alone, so
+  // that it does not add what the plan did not (a timer's length, another list's worth of items).
+  let said: string = comp.sketch.ready.length > 0 ? '\n\nThe plan says the sections are for: ' + comp.sketch.ready.join(' | ') : ''
+  blocks.prompt = (fixed.length > 0 ? request.prompt + '\n\nThe plan fixes: ' + fixed.join('; ') : request.prompt) + said
+  blocks.realData = comp.realData
+  blocks.live = comp.live
+  blocks.offset = partCount(comp)
+  blocks.compose = (filled: Map<string, string>[], _globals: Map<string, string>): string => assembleProgram(comp, filled)
+  // What each section is to offer (a button for each item, a calendar) is read from the request, as the blocks' own route
+  // does: the composer counts on the section for what it left out of the plan, and the defaults leave it off.
+  if (specsOf(comp.blocks).some((sp: FragmentSpec | null): boolean => sp !== null && sp.slots.length > 0)) {
+    let slotStart = Date.now()
+    checkAgent(host)
+    let slotReply = await host.askJev(buildSlotRequest(request.prompt, comp.blocks))
+    checkAgent(host)
+    blocks.slotValues = readSlotValues(slotReply, comp.blocks)
+    addStage(result.stages, 'What each section offers', WHO_JEV, Date.now() - slotStart)
+    let specs = specsOf(comp.blocks)
+    let provided: string[] = []
+    for (let i = 0; i < specs.length; i++) {
+      let spec = specs[i]
+      if (spec === null) { continue }
+      for (let slot of spec.slots) {
+        if (blocks.slotValues[i].get(slot.token) === slot.values[1]) { provided = provided.concat(slot.provides) }
+      }
+    }
+    let gone = dropProvided(comp, provided)
+    if (gone.length > 0) { result.note += '; done by the sections: ' + gone.join('; ') }
+  }
+  return blocks
+}
+
+// The first writer was a block writer. Finish any later planning and writing in this run.
+async function resumeAgentBlocks(saved: PreparedAgent, host: AgentHost, started: number): Promise<void> {
+  let comp = saved.result.composed.composition!
+  let blocks = PreparedBlockRequest.restore(saved.blocks!)
+  blocks.compose = (filled: Map<string, string>[], _globals: Map<string, string>): string => assembleProgram(comp, filled)
+  await fillAgentBlocks(saved, host, blocks)
+  await planRemaining(saved, host, started)
+  if (saved.phase === 'hole') { await writeCustom(saved, host) }
+  await settleAgent(saved, host)
+}
+
+async function fillAgentBlocks(saved: PreparedAgent, host: AgentHost, blocks: BlockRequest): Promise<void> {
+  let result = saved.result
+  let comp = result.composed.composition!
+  let fillStart = Date.now()
+  let fillTools = toolCount()
+  checkAgent(host)
+  let fill = saved.sections !== null ? await host.resumeBlocks!(saved.sections, blocks) : await host.fillBlocks(blocks)
+  checkAgent(host)
+  let fillMs = Date.now() - fillStart
+  let named = Math.max(0, fill.searchMs) + Math.max(0, fill.liveMs) + fill.contentMs + fill.holesMs
+  // The phone-function lookups a hole makes before the model writes it are the phone's wait, not the model's.
+  let holeLookups = Math.min(toolSpanSince(fillTools), fill.holesMs)
+  addStage(result.stages, 'Finding a live source', WHO_SEARCH, fill.liveMs, fill.liveNote.substring(0, 300))
+  addStage(result.stages, 'Looking up real data', WHO_SEARCH, fill.searchMs)
+  addStage(result.stages, 'Text of the sections', WHO_MODEL, fill.contentMs)
+  addStage(result.stages, 'Looking up phone functions for the sections', WHO_PHONE, holeLookups)
+  addStage(result.stages, 'Functions of the sections', WHO_MODEL, fill.holesMs - holeLookups)
+  addStage(result.stages, 'Filling the sections, the rest', WHO_PHONE, fillMs - named, 'checks of what was found')
+  result.blocks = comp.blocks
+  result.blockFill = fill
+  result.note += '; ' + (fill.failed.length > 0 ? fill.failed : fill.note)
+  saved.ready = fill.failed.length === 0
+  saved.values = fill.values
+}
+
+async function planRemaining(saved: PreparedAgent, host: AgentHost, started: number): Promise<void> {
+  let request = saved.request
+  let result = saved.result
+  let comp = result.composed.composition!
+  let cancellation = agentCancellation(host)
+  let ready = saved.ready
+  // The plan, and what nothing ready does in it: one section the model writes into the program the rest makes.
+  let plan = screenPlan(comp, saved.values)
+  result.screen = plan
+  if (ready && comp.blocks.length > 0) { preview(assemblePlan(plan, true), host, result, started) }
+  // What was left out because a section is said to do it is checked against the screen the sections make.
+  let claimStart = Date.now()
+  if (ready && comp.claimed.length > 0 && !host.cancelled()) {
+    let missing = await claimsUndone(comp.claimed, request.prompt, assemblePlan(plan, true), host.askJev, cancellation)
+    checkAgent(host)
+    if (missing.length > 0) {
+      putBack(plan, missing)
+      result.note += '; not done by the sections said to do it: ' + missing.join('; ')
+    }
+  }
+  // What is left to write, read against the screen the sections make: a detail of how a section works or looks (how entries are
+  // labelled, what a chart is drawn from) is the section's own, and is not written again.
+  if (ready && plan.toWrite().length > 0 && !host.cancelled()) {
+    // The screen's own parts count as much as the catalogue's sections: a lap list or a clock they draw is not written again.
+    let own = plan.components.findIndex((c: PlanComponent): boolean => c.fill === FILL_BLOCK)
+    let byPart = own < 0
+    if (byPart) { own = plan.components.findIndex((c: PlanComponent): boolean => c.fill === FILL_PART) }
+    let open = plan.toWrite().filter((s: PlanSlot): boolean => !s.phone && s.id.startsWith('custom.') && !s.need.startsWith('the figure "'))
+    let screenSoFar = assemblePlan(plan, true)
+    // A need that names a button the screen already draws is done by it, whatever Jev reads (Shared costs: Remove last, Start over).
+    // Any open need, an event's as much as an item's: "the remove-last button is tapped" is an event of the plan.
+    let anyOpen = plan.toWrite().filter((s: PlanSlot): boolean => !s.phone)
+    let byButton = own < 0 ? [] : buttonsOnScreen(anyOpen.map((s: PlanSlot): string => s.need), screenSoFar)
+    for (let s of anyOpen) { if (byButton.indexOf(s.need) >= 0 && open.indexOf(s) < 0) { open.push(s) } }
+    let asked = open.filter((s: PlanSlot): boolean => byButton.indexOf(s.need) < 0)
+    let done = own < 0 || asked.length === 0 ? [] : await claimsDone(asked.map((s: PlanSlot): string => s.need), request.prompt, screenSoFar, host.askJev, cancellation)
+    checkAgent(host)
+    done = byButton.concat(done)
+    if (done.length > 0) {
+      for (let slot of open) { if (done.indexOf(slot.need) >= 0) { plan.fillWith(slot, byPart ? FILL_PART : FILL_BLOCK, own, 'already on the screen') } }
+      result.note += '; already on the screen: ' + done.join('; ')
+    }
+  }
+  addStage(result.stages, 'Does a section do it already?', WHO_JEV, Date.now() - claimStart)
+  if (ready && plan.toWrite().length > 0 && !host.cancelled()) {
+    host.status('Writing the rest...')
+    checkAgent(host)
+    saved.hole = await prepareHole(plan, request.prompt, customInputs(comp), host, [], partsContract(comp))
+    saved.phase = 'hole'
+  } else if (ready) {
+    result.composed.source = assemblePlan(plan)
+  }
+}
+
+async function writeCustom(saved: PreparedAgent, host: AgentHost): Promise<void> {
+  let result = saved.result
+  let comp = result.composed.composition!
+  let hole = saved.hole!
+  let plan = hole.plan
+  let writeStart = Date.now()
+  let writeTools = toolCount()
+  checkAgent(host)
+  let written = await resumeHole(hole, host)
+  checkAgent(host)
+  result.custom = written
+  let wrote = Date.now() - writeStart
+  let lookups = Math.min(toolSpanSince(writeTools), wrote)
+  addStage(result.stages, 'Looking up phone functions', WHO_PHONE, lookups, 'before the model writes')
+  addStage(result.stages, 'Model writes the rest', WHO_MODEL, wrote - lookups,
+    written !== null ? written.attempts.toString() + ' attempt(s)' : '')
+  let ready = plan.toWrite().length === 0
+  // Nothing written, only a notice: the inputs kept for what was to be written have nothing to do and are left off.
+  if (ready && written !== null && written.section === null && inputsOnlyForCustom(comp).length > 0) {
+    plan = withoutDeadInputs(comp, saved.values, plan)
+    result.screen = plan
+  }
+  if (written !== null) {
+    result.note += '; ' + (written.section !== null ? 'custom section in ' + written.attempts.toString() + ' attempt(s)' :
+      'reported on the screen (' + written.failed + ')')
+  }
+  if (ready) { result.composed.source = assemblePlan(plan) }
+}
+
+async function settleAgent(saved: PreparedAgent, host: AgentHost): Promise<void> {
+  let result = saved.result
+  let request = saved.request
+  let composed = result.composed
   if (composed.source.length > 0) {
     let settleStart = Date.now()
     checkAgent(host)
@@ -384,6 +634,4 @@ export async function runAgent(request: AgentRequest, host: AgentHost): Promise<
     }
   }
   checkAgent(host)
-  result.ms = Date.now() - started
-  return result
 }

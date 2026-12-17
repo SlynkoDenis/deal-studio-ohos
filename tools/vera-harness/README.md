@@ -10,6 +10,18 @@ Use an available TypeScript installation with Node module resolution.
 Alternatively, set `VERA_TYPESCRIPT_PATH` to the TypeScript module entry file before these commands.
 No dependency installation is required when that module is available.
 
+## Code writers
+
+Codewriter operations share typed request/response contracts and application
+workflows. The default and trained-model pipeline strategies are independent of
+the inference execution target.
+
+See [codewriter architecture](../../docs/code-writers.md) for application wiring,
+host writer selection and extension points. The
+[benchmark suite](../codewriter-benchmarks/README.md) freezes planner/Jev
+responses, then continues the real workflow through a
+selected writer on host or OHOS.
+
 ## Running the checks
 
 `run-all.js` discovers every `*-check.js` and `*-suite.js` in this folder and runs it in its own process, then reports pass/fail/skip with timing:

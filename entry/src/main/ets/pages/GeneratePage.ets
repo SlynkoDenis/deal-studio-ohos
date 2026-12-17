@@ -14,6 +14,9 @@ import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
 import { hasWidgetFunction } from '../vera/WidgetStatus'
 import { engine, LlamaEngine, GenerateRequest, GenerateResult, loadRawfileText } from '../vera/LlamaEngine'
+import { CodeRequestHandler, CodeResponse, ProgramInitialRequest, ProgramEditRequest, ProgramRepairRequest } from '../vera/codewriter/routing/CodeRequestRouter'
+import { LlamaPrefixInferenceServer } from '../vera/codewriter/inference/implementations/LlamaPrefixInferenceServer'
+import { createReplacementProgramRouter } from '../vera/codewriter/routing/implementations/ReplacementProgramRouter'
 import { compileVeraSource, CompileError, spliceWidget, appUsesWidgetError, carryWidget, withoutWidget, widgetRefinementError } from '../vera/VeraCompiler'
 import { applyRepair, repairPrompt } from '../vera/VeraRepair'
 import { smokeRun } from '../vera/VeraSmoke'
@@ -509,6 +512,11 @@ export struct GeneratePage {
   private activeOperation: OperationController = new OperationController()
   /** Cancelled when the page goes, so its wait for the search (ensureEmbeddingsReady) does not outlive it. */
   private pageLife: OperationController = new OperationController()
+  /** Optional operation writer injection; unset preserves the selected mode's production default. */
+  private handleCodeRequest: CodeRequestHandler | undefined = undefined
+  private programWriter: CodeRequestHandler | undefined = undefined
+  private programWriterOwner: OperationController | null = null
+  private programOnToken: (token: string) => void = (_token: string): void => {}
   // The server request is the only GeneratePage operation whose transport is
   // owned directly by this page; retain its destroy function so Stop and page
   // disposal can interrupt the in-flight HTTP request, not only ignore its result.
@@ -1260,7 +1268,7 @@ export struct GeneratePage {
     }
     if (uiAbRequested()) {
       await uiPromise
-      await runUiAb(context.resourceManager)
+      await runUiAb(context.resourceManager, this.handleCodeRequest)
     }
     if (sdkEvalRequested()) {
       await runSdkEval(context.resourceManager)
@@ -1376,7 +1384,7 @@ export struct GeneratePage {
       if (run !== this.runId || this.cancelRequested) { return }
       this.previewVbc2 = vbc2
       this.previewNote = 'Sketching the screen...'
-    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation)
+    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
     host.worldGuide = this.worldGuide
     host.ask = (question: AgentQuestion): Promise<PersonAnswer> => this.askPerson(question, run, operation)
     let outcome: RouteOutcome
@@ -1520,6 +1528,9 @@ export struct GeneratePage {
     this.runAttempt(plan.length > 0 ? contextPrompt + '\n\n' + plan : contextPrompt, '', operation)
   }
 
+  /** Explicit remote-workflow delegation, NOT a code writer. /compile owns planning, coding and checking
+   * on another host, so writer injection and writer-only benchmarks deliberately do not include Server mode.
+   * It remains separately labelled; never fall back to it after a selected writer fails. */
   private async doServerGenerate(ask: string = ''): Promise<void> {
     let submitted = ask.length > 0 ? ask : this.prompt.trim()
     this.prepareRequest(submitted)
@@ -1663,13 +1674,15 @@ export struct GeneratePage {
    * The one place that knows which model is behind the loop. Everything after
    * it -- compile, collect diagnostics, retry -- is identical for both.
    */
-  private async callModel(request: GenerateRequest, onToken: (token: string) => void, run: number,
+  private async callModel(request: GenerateRequest | ProgramInitialRequest | ProgramEditRequest | ProgramRepairRequest,
+      onToken: (token: string) => void, run: number,
       operation: OperationController): Promise<GenerateResult> {
     throwIfCancelled(operation)
     // One model request, whether it is the first attempt, a repair after a
     // compile error, or the local engine's write.
     this.countModelCall(run)
     if (this.mode === MODE_DEEPSEEK) {
+      if (!(request instanceof GenerateRequest)) { throw new Error('Cloud workflow requires conversation inputs') }
       // Initial generation, refinement, and retries share reasoning and output settings.
       await ensureCapabilities(this.hostContext())
       if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
@@ -1680,7 +1693,7 @@ export struct GeneratePage {
       let saved = false
       let shownBefore = ''
       let shownWaiting = ''
-      return deepseek.generate(request, onToken, (progress: GenerateProgress): void => {
+      return deepseek.runCodeWorkflow(request, onToken, (progress: GenerateProgress): void => {
         if (run !== this.runId) { return }
         if (progress.phase === 'search') {
           if (!saved) { saved = true; shownBefore = this.status }
@@ -1691,14 +1704,46 @@ export struct GeneratePage {
           if (this.status === shownWaiting) { this.status = shownBefore }
           saved = false
         }
-      }, operation)
+      }, operation, this.handleCodeRequest)
     }
-    let unsubscribe = operation.onCancel((): void => { engine.stop() })
-    try {
-      return engine.generate(request, onToken)
-    } finally {
-      unsubscribe()
+    if (request instanceof GenerateRequest) { throw new Error('Whole-program writing requires an operation request') }
+    if (this.programWriterOwner !== operation) {
+      this.programWriterOwner = operation
+      this.programWriter = this.handleCodeRequest !== undefined ? this.handleCodeRequest :
+        createReplacementProgramRouter(new LlamaPrefixInferenceServer((token: string): void => {
+          if (this.programWriterOwner === operation) { this.programOnToken(token) }
+        }, engine), operation).handleCodeRequest
     }
+    this.programOnToken = onToken
+    let handleCodeRequest = this.programWriter!
+    // Narrow before invoking the generic handler, preserving each operation's paired response type.
+    let answer: CodeResponse
+    let edits = false
+    if (request instanceof ProgramInitialRequest) {
+      answer = await handleCodeRequest(request)
+    } else if (request instanceof ProgramEditRequest) {
+      let edited = await handleCodeRequest(request)
+      edits = edited.format !== 'program'
+      answer = edited
+    } else {
+      let repaired = await handleCodeRequest(request)
+      edits = repaired.format !== 'program'
+      answer = repaired
+    }
+    let result = new GenerateResult()
+    result.text = answer.text ?? ''
+    if (!(request instanceof ProgramInitialRequest) && edits && result.text.trim().length > 0) {
+      let applied = applyRepair(request.source, result.text)
+      if (applied.error.length > 0) { throw new Error('Program edits did not apply: ' + applied.error) }
+      result.text = applied.source
+    }
+    result.finishReason = answer.finishReason
+    result.inputTokens = answer.metadata.inputTokens
+    result.outputTokens = answer.metadata.outputTokens
+    result.cacheHitTokens = answer.metadata.cacheHitTokens
+    result.prefillMs = answer.metadata.prefillMs
+    result.thinkMs = answer.metadata.thinkMs
+    return result
   }
 
   /**
@@ -1740,31 +1785,45 @@ export struct GeneratePage {
     let metrics = new AttemptMetrics()
     metrics.attempt = this.attempt
 
-    let request = new GenerateRequest()
-    request.systemPrompt = this.systemPrompt + (this.makeWidget ? '\n\n' + widgetRefinementPrompt() : '') + appRefinementNote(this.previousSource)
-    request.uiSelected = this.uiSelected
-    request.uiTool = this.uiSelected.length > 0
-    request.grammar = this.grammar
-    request.maxTokens = 2048
-    request.temperature = 0.2
-
+    let language = this.systemPrompt + (this.makeWidget ? '\n\n' + widgetRefinementPrompt() : '') + appRefinementNote(this.previousSource)
+    let request: GenerateRequest | ProgramInitialRequest | ProgramEditRequest | ProgramRepairRequest
     if (errorFeedback.length === 0) { this.repairByEdit = true }
     // Only DeepSeek is asked for edits; the local model rewrites as before.
     let editing = errorFeedback.length > 0 && this.repairByEdit && this.mode === MODE_DEEPSEEK
-    if (errorFeedback.length > 0) {
-      // Hand back the program that failed, not the last one that worked: the
-      // diagnostics carry line and column numbers, and they only mean
-      // something against the text they were produced from. Sending the last
-      // good program instead made every retry a blind rewrite -- which is how
-      // three attempts in a row used to trip over the same operator.
-      request.previousSource = this.failedSource
-      request.repairByEdit = editing
-      request.userPrompt = repairPrompt(userPrompt, errorFeedback, editing, this.failedSource)
-    } else if (this.previousSource.length > 0) {
-      request.previousSource = this.previousSource
-      request.userPrompt = userPrompt
+    if (this.mode !== MODE_DEEPSEEK) {
+      // Diagnostics must refer to the failed candidate, never the last accepted source.
+      if (errorFeedback.length > 0) {
+        let repair = new ProgramRepairRequest(2048)
+        repair.source = this.failedSource
+        repair.prompt = userPrompt
+        repair.problem = errorFeedback
+        request = repair
+      } else if (this.previousSource.length > 0) {
+        let edit = new ProgramEditRequest(2048)
+        edit.source = this.previousSource
+        edit.change = userPrompt
+        request = edit
+      } else {
+        let initial = new ProgramInitialRequest(2048)
+        initial.prompt = userPrompt
+        request = initial
+      }
+      request.language = language
+      request.sampling.grammar = this.grammar
     } else {
-      request.userPrompt = userPrompt
+      let cloud = new GenerateRequest()
+      cloud.systemPrompt = language
+      cloud.baseLanguage = this.promptTemplate
+      cloud.uiSelected = this.uiSelected
+      cloud.uiTool = this.uiSelected.length > 0
+      cloud.grammar = this.grammar
+      cloud.maxTokens = 2048
+      cloud.temperature = 0.2
+      cloud.previousSource = errorFeedback.length > 0 ? this.failedSource : this.previousSource
+      cloud.repairByEdit = errorFeedback.length > 0 && editing
+      cloud.userPrompt = errorFeedback.length > 0 ?
+        repairPrompt(userPrompt, errorFeedback, editing, this.failedSource) : userPrompt
+      request = cloud
     }
 
     let genStart = Date.now()
@@ -2397,7 +2456,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
     host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let record: Composition | null = this.compositionJson.length > 0 ? compositionFromJson(this.compositionJson) : null
@@ -2528,7 +2587,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
 host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let made: SurfaceEdit
@@ -2594,7 +2653,7 @@ host.worldGuide = this.worldGuide
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
     // Redo: neither the old widget nor what it was asked to show goes to the model, or it makes the same one again.
     let base = this.widgetFresh ? withoutWidget(this.compiledSource) : this.compiledSource
     let madeFor = this.modelRequestHistory()

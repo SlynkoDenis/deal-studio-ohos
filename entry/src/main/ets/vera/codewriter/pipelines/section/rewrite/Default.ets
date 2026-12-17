@@ -1,0 +1,54 @@
+import { extractVeraSource } from '../../SourceText'
+import { SECTION_CONTRACT, phoneRule, foundTargets } from '../SectionRules'
+import { ASK_RULE } from '../../../../VeraAsk'
+import { isScene } from '../../../../VeraCompose'
+import { SCENE_GUIDE } from '../../../../agent/AgentScene'
+import { APP_CONTRACT, appContext, appPresentation } from '../../../../agent/AgentAppContract'
+import { copyInferenceMetrics, SectionRewritePipeline, SectionRewriteRequest, SectionRewriteResponse } from '../../../routing/CodeRequestRouter'
+import { InferenceServer, InferenceOptions, inferencePrompt } from '../../../inference/InferenceServer'
+import { OperationCancellation, throwIfCancelled } from '../../../../OperationCancellation'
+
+/** Existing prompt implementation of SectionRewritePipeline. Other implementations may use different stages. */
+export class PromptSectionRewritePipeline implements SectionRewritePipeline {
+  private unwrapSource: boolean
+  constructor(unwrapSource: boolean = false) { this.unwrapSource = unwrapSource }
+  async handle(request: SectionRewriteRequest, inference: InferenceServer,
+      cancellation?: OperationCancellation): Promise<SectionRewriteResponse> {
+    throwIfCancelled(cancellation)
+    let section = request.section
+    let phone = foundTargets(section.phone).length > 0 ? section.phone : ''
+    let scene = section.needs.some((need: string): boolean => isScene(need))
+    let system = section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
+      phoneRule(phone) + ASK_RULE + (scene ? SCENE_GUIDE : '')
+    let user = 'Request: ' + section.prompt + '\n\nThe section must do:\n- ' + section.needs.join('\n- ') +
+      (section.inputs.length > 0 ? '\n\nThe person sets these on the screen and nothing else uses them yet; the section uses them:\n- ' +
+        section.inputs.join('\n- ') : '') +
+      (section.parts.length > 0 ? '\n\nThe program already has these: use them, do not make your own:\n- ' + section.parts.join('\n- ') +
+        '\n\nNothing they show is shown again: no second list, total, chart, Remove last or Start over button. While what the section ' +
+        'works from is still empty, it shows one plain line saying what will appear and when, never a ui.EmptyState: the list above ' +
+        'already has one (two empty states one under the other read as a broken screen).' : '') +
+      (section.facts.length > 0 ? '\n\nFixed numbers the app uses:\n- ' + section.facts.join('\n- ') : '') +
+      (phone.length > 0 ? '\n\nPhone functions found (the only targets the section may call):\n' + phone : '') +
+      (section.appPlan !== null ? appContext(section.appPlan!) :
+        (section.whole ? '\n\nThe program has nothing yet but its header: your section is the whole screen, everything the request ' +
+          'asks for. It may push several ui.Section(...) in its view.' : '')) +
+      (section.previous.length > 0 ? '\n\nThe section as it is now. Change it as the section must do above, and keep everything ' +
+        'else it does, its look and the names and types of its fields; write the whole section again, changed, in the same form:\n' +
+        section.previous : '') +
+      '\n\nThe program so far, which the section joins (do not repeat it):\n' + section.program
+    user += '\n\nYour section was:\n' + request.previous + '\n\nIt failed:\n' + request.problem + '\n\nWrite the whole section again, fixed, in the same form.'
+    let prefix = inferencePrompt(system, user)
+    let options = new InferenceOptions(request.maxOutputTokens, request.thinking)
+    options.observation.label = request.thinking ? 'A section of its own, thinking' : 'A section of its own'
+    let suffix = await inference.complete(prefix, options, cancellation)
+    throwIfCancelled(cancellation)
+    let result = new SectionRewriteResponse()
+    result.text = suffix.text
+    result.finishReason = suffix.finishReason
+    copyInferenceMetrics(result.metadata, suffix)
+    result.metadata.template = 'production-section-prompts-v1'
+    result.metadata.outputContract = 'production-section-v1'
+    if (this.unwrapSource && result.text !== null) { result.text = extractVeraSource(result.text) }
+    return result
+  }
+}

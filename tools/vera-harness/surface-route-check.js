@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const {loadVera} = require('./source-loader')
+const {loadVera} = require('./codeask-test-loader')
 const S = loadVera('agent/AgentSurface')
 const {AgentHost} = loadVera('agent/AgentHost')
 const route = loadVera('agent/VeraBuildRoute')
@@ -151,7 +151,17 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
 ;(async () => {
   // A game: designed, written, checked, served without the agent.
   let host = mockHost({brief, code: ['```vera\n' + example + '\n```']})
-  let outcome = await route.buildScreen(request('a game where I catch falling stars'), host)
+  const game = request('a game where I catch falling stars')
+  let outcome
+  if (route.prepareScreen) {
+    const prepared = await route.prepareScreen(game, host)
+    assert.equal(prepared.phase, 'surface')
+    assert.equal(prepared.agent, null)
+    assert.equal(host.calls.code.length, 0)
+    outcome = await route.resumeScreen(prepared, host)
+  } else {
+    outcome = await route.buildScreen(game, host)
+  }
   assert.equal(outcome.kind, route.OUTCOME_AGENT, 'the game is served')
   assert.equal(outcome.agent.source, example)
   assert.ok(outcome.agent.vbc2.length > 0)

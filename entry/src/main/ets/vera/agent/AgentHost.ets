@@ -7,8 +7,8 @@
 import { OperationCancellation, PredicateCancellation, throwIfCancelled, cancellationError } from '../OperationCancellation'
 import { SketchAsk, JevAsk } from '../VeraCompose'
 import { blockDefaults } from '../VeraTemplateContent'
-import { BlockRequest, BlockFill } from '../SectionFill'
-import { CodeAsk } from './AgentCustom'
+import { BlockRequest, BlockFill, PreparedSections } from '../SectionFill'
+import { CodeRequestHandler } from '../codewriter/routing/CodeRequestRouter'
 import { AgentQuestion, PersonAnswer } from './AgentQuestions'
 
 /** The catalogue's defaults for every section: what a host with no model to ask gives. */
@@ -59,10 +59,11 @@ export class AgentHost {
   preview: (vbc2: string) => void = (_vbc2: string): void => {}
   /** The content, real data and holes of the sections the plan asked for. */
   fillBlocks: (request: BlockRequest) => Promise<BlockFill> = defaultBlockFill
-  /** The model that writes a custom section, null when there is none to ask: then a need nothing does refuses the screen. */
-  askCode: CodeAsk | null = null
-  /** Why the model stopped its last askCode reply: "length" at the token limit, "stop" when it ended it; "" when not known. */
-  lastCodeFinish: string = ''
+  /** Paired production seam; null retains compatibility with hosts supplying an atomic fillBlocks. */
+  prepareBlocks: ((request: BlockRequest) => Promise<PreparedSections>) | null = null
+  resumeBlocks: ((prepared: PreparedSections, request: BlockRequest) => Promise<BlockFill>) | null = null
+  /** One injected writing function for every kind, initial attempt, repair and fallback. */
+  handleCodeRequest: CodeRequestHandler | null = null
   /**
    * Make widget's checks of a program with its widget (AgentWidget.checkWidgetProgram): '' when it passes, else why not. Null runs
    * them where they are called; the app runs them off the UI thread (WidgetCheckTask), since they play the app's clock.
@@ -73,11 +74,6 @@ export class AgentHost {
    * answer for the need, as text with each result's call; '' when nothing can be looked up (then nothing is called).
    */
   lookup: (need: string) => Promise<string> = async (_need: string): Promise<string> => ''
-  /**
-   * The model is the one on the phone: it is shown a program's handlers with __PASSTHROUGH__ for the fields they keep, and
-   * edits that (LocalPassthrough.ets). Nothing about the cloud's requests changes.
-   */
-  collapse: boolean = false
   /** The language as generation is shown it (the skill prompt with the UI catalogue), for the custom section. */
   language: string = ''
   /** How a full-canvas program is written (rawfile vera-surface-skill.txt), for a game; '' sends every request to the agent. */

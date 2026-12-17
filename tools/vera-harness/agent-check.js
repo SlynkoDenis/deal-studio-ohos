@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const {loadVera} = require('./source-loader')
+const {loadVera} = require('./codeask-test-loader')
 const {needsOf, asPlan} = require('./needs-lib')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')

@@ -1,0 +1,69 @@
+{
+  "schema": "codewriter-benchmarks-planning-checkpoint",
+  "id": "sc-06-descriptive",
+  "controls": "true,true,true,true,true,true,true,true",
+  "input": {
+    "entry": "buildScreen",
+    "prompt": "Record who hosted each group dinner. Recommend the next host by fewest past turns, breaking ties by who hosted least recently, with never-hosted people first.",
+    "source": "",
+    "change": "",
+    "saved": "",
+    "widget": false,
+    "composition": null,
+    "generation": null,
+    "program": null,
+    "thinking": false
+  },
+  "responses": [
+    {
+      "role": "plan",
+      "key": "6435:-47671d77:-429abb6d",
+      "value": "{\"surface\":\"none\",\"engine\":\"flat\",\"travel\":\"none\",\"title\":\"\",\"design\":\"\",\"scene\":\"\"}"
+    },
+    {
+      "role": "plan",
+      "key": "14973:158dc586:-77ffd790",
+      "value": "{\"title\": \"Dinner Host Rotation\", \"eyebrow\": \"HOST TRACKER\", \"subtitle\": \"Log each dinner's host and see who should host next.\", \"inputs\": [], \"constants\": [], \"needs\": [{\"type\": \"entries\", \"id\": \"dinners\", \"label\": \"Group dinners\", \"fields\": [{\"id\": \"host\", \"label\": \"Host\", \"kind\": \"text\", \"value\": \"\"}, {\"id\": \"dinnerDate\", \"label\": \"Date\", \"kind\": \"date\", \"value\": \"\"}]}, {\"type\": \"figure\", \"id\": \"nextHost\", \"label\": \"Next host\", \"means\": \"The person with the fewest past turns; ties go to whoever hosted least recently, and people who have never hosted come first.\", \"format\": \"plain\", \"formula\": \"0\", \"example\": {\"given\": {}, \"result\": 0}}, {\"type\": \"content\", \"what\": \"A short explanation of the rotation rule: the next host is the person with the fewest past turns, ties are broken by who hosted least recently, and anyone who has never hosted goes first.\", \"from\": \"Recommend the next host by fewest past turns, breaking ties by who hosted least recently, with never-hosted people first.\"}], \"questions\": [{\"id\": \"hostList\", \"ask\": \"Who are the people in the dinner group?\", \"options\": [\"Alex, Sam, Jordan, Priya\", \"Alex, Sam, Jordan\", \"Alex, Sam, Jordan, Priya, Marco\"], \"default\": 0}]}"
+    },
+    {
+      "role": "selector",
+      "key": "752:-121ac380:-1cf95c8a",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"blocking.0\":{\"type\":\"choice\",\"choice\":\"ask\",\"confidence\":0.76,\"probabilities\":{\"ask\":0.88,\"skip\":0.12}}},\"usage\":{\"input_tokens\":452,\"output_tokens\":33}}"
+    },
+    {
+      "role": "person",
+      "key": "169:387596c5:167e2409",
+      "value": null
+    },
+    {
+      "role": "selector",
+      "key": "8517:-25f654ca:-2c605898",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"list.part\":{\"type\":\"choice\",\"choice\":\"part\",\"confidence\":0.93,\"probabilities\":{\"part\":0.94,\"record_log\":0.03,\"reminders\":0,\"quick_log\":0,\"dose_schedule\":0,\"due_items\":0,\"points_ledger\":0.03,\"reading_status\":0}},\"ready.0\":{\"type\":\"choice\",\"choice\":\"spotlight\",\"confidence\":0.4,\"probabilities\":{\"checklist\":0,\"key_facts\":0.4,\"trend_chart\":0,\"spotlight\":0.45,\"search_list\":0,\"data_table\":0,\"timeline\":0,\"bar_chart\":0,\"itinerary\":0,\"idea_deck\":0,\"none\":0.15}},\"whose.0\":{\"type\":\"choice\",\"choice\":\"written\",\"confidence\":0.98,\"probabilities\":{\"own\":0.01,\"written\":0.99}},\"real_data\":{\"type\":\"choice\",\"choice\":\"false\",\"confidence\":0.52,\"probabilities\":{\"true\":0.24,\"false\":0.76}}},\"usage\":{\"input_tokens\":2354,\"output_tokens\":248}}"
+    },
+    {
+      "role": "selector",
+      "key": "4876:535b0cac:40d8f986",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"clean\",\"confidence\":0.73,\"probabilities\":{\"clean\":0.78,\"soft\":0.11,\"expressive\":0,\"technical\":0.08,\"playful\":0.03}},\"asked.value.nextHost\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.66,\"probabilities\":{\"asked\":0.83,\"added\":0.17}},\"written.nextHost\":{\"type\":\"choice\",\"choice\":\"wrong\",\"confidence\":0.64,\"probabilities\":{\"right\":0.18,\"wrong\":0.82}},\"expr.nextHost\":{\"type\":\"choice\",\"choice\":\"unavailable\",\"confidence\":0.98,\"probabilities\":{\"copy:entryCount:\":0.01,\"multiply:entryCount:entryCount\":0,\"unavailable\":0.99}},\"steps.nextHost\":{\"type\":\"choice\",\"choice\":\"more\",\"confidence\":0.98,\"probabilities\":{\"one\":0.01,\"more\":0.99}},\"show.nextHost\":{\"type\":\"choice\",\"choice\":\"hero\",\"confidence\":0.53,\"probabilities\":{\"stat\":0.3,\"hero\":0.69,\"progress\":0.01}},\"asked.field.host\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.06,\"probabilities\":{\"asked\":0.53,\"added\":0.47}},\"asked.field.dinnerDate\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.3,\"probabilities\":{\"asked\":0.35,\"added\":0.65}},\"within.value.nextHost\":{\"type\":\"choice\",\"choice\":\"ready.0\",\"confidence\":0.4,\"probabilities\":{\"ready.0\":0.7,\"none\":0.3}}},\"usage\":{\"input_tokens\":1586,\"output_tokens\":360}}"
+    },
+    {
+      "role": "selector",
+      "key": "7807:29c1895c:7d6ccd2e",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"need.0\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":0.62,\"probabilities\":{\"checklist\":0,\"timer\":0,\"calendar_event\":0,\"progress_goal\":0,\"key_facts\":0.03,\"trend_chart\":0,\"note\":0.18,\"rating\":0,\"spotlight\":0.09,\"search_list\":0,\"data_table\":0.01,\"timeline\":0,\"bar_chart\":0,\"record_log\":0.05,\"itinerary\":0,\"reminders\":0,\"quick_log\":0,\"dose_schedule\":0,\"due_items\":0,\"points_ledger\":0,\"idea_deck\":0,\"interval_timer\":0,\"reading_status\":0,\"none\":0.64}},\"whose.0\":{\"type\":\"choice\",\"choice\":\"written\",\"confidence\":0.88,\"probabilities\":{\"own\":0.06,\"written\":0.94}},\"real_data\":{\"type\":\"choice\",\"choice\":\"false\",\"confidence\":0,\"probabilities\":{\"true\":0.5,\"false\":0.5}}},\"usage\":{\"input_tokens\":2242,\"output_tokens\":270}}"
+    },
+    {
+      "role": "selector",
+      "key": "5546:16eceb57:-3c92571b",
+      "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"does.0\":{\"type\":\"choice\",\"choice\":\"no\",\"confidence\":0.96,\"probabilities\":{\"yes\":0.02,\"no\":0.98}}},\"usage\":{\"input_tokens\":1860,\"output_tokens\":33}}"
+    },
+    {
+      "role": "lookup",
+      "key": "198:-3db4107d:25ddc215",
+      "value": ""
+    },
+    {
+      "role": "lookup",
+      "key": "218:5400aa75:-5e7aae45",
+      "value": ""
+    }
+  ]
+}

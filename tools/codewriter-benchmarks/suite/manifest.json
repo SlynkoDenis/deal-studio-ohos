@@ -1,0 +1,162 @@
+{
+  "schema": "codewriter-benchmarks-suite",
+  "id": "codewriter-benchmarks",
+  "captureComplete": true,
+  "workflowLockSha256": "b6dba10fb19f8efadeb094e30ef7756d54832d3bf68fa5a15f231f943d2a320c",
+  "source": {
+    "path": "requests.json",
+    "sha256": "eae32b2889751804649a925c0dbb8344d263fbaccf31ab7762baea53967d9186"
+  },
+  "cases": [
+    {
+      "id": "hf-01-terse",
+      "directory": "cases/hf-01-terse",
+      "checkpointSha256": "805d9c4a63606b7d489a15a15dedfa610d032ab18f6b3815ad7fb0c7467b722f"
+    },
+    {
+      "id": "hf-02-descriptive",
+      "directory": "cases/hf-02-descriptive",
+      "checkpointSha256": "1e989a1f56375334eeb44650afb9c771b18567334aeb0a6ce386a0d43719450e"
+    },
+    {
+      "id": "hf-05-descriptive",
+      "directory": "cases/hf-05-descriptive",
+      "checkpointSha256": "c42240904bbc4f18df87705fc7e404b2cd23e584b704227c28fc0f6104a4018c"
+    },
+    {
+      "id": "pf-01-terse",
+      "directory": "cases/pf-01-terse",
+      "checkpointSha256": "53217ed7f9d287a690162935678683debc34d784b2fa2b82604072bf582fdb12"
+    },
+    {
+      "id": "pf-03-terse",
+      "directory": "cases/pf-03-terse",
+      "checkpointSha256": "76b81cec21c99890a34d7d91b647ee09987b8cf910347023a5ce832984c83741"
+    },
+    {
+      "id": "pf-06-descriptive",
+      "directory": "cases/pf-06-descriptive",
+      "checkpointSha256": "1ce573398afca5b7e8597550f848142d692ec6a43d7aeb919d65a4c7622d3464"
+    },
+    {
+      "id": "pt-01-terse",
+      "directory": "cases/pt-01-terse",
+      "checkpointSha256": "3db7179d5a8cf429ff433d7fcd57455313a9863791df2efee797cae08dae757d"
+    },
+    {
+      "id": "pt-02-descriptive",
+      "directory": "cases/pt-02-descriptive",
+      "checkpointSha256": "115176086037f4cda41d9ef1de7476dc0fdd4d510309f65ae2183da697ad1154"
+    },
+    {
+      "id": "pt-06-descriptive",
+      "directory": "cases/pt-06-descriptive",
+      "checkpointSha256": "82303852859bba7a1495c6d591cbafccd4f60c624b0bfb9ba8161e9074909207"
+    },
+    {
+      "id": "hc-02-descriptive",
+      "directory": "cases/hc-02-descriptive",
+      "checkpointSha256": "e26a98791523c6df43335c0573d8ed9989266db6c5f27ba6039185ff78147db4"
+    },
+    {
+      "id": "hc-05-descriptive",
+      "directory": "cases/hc-05-descriptive",
+      "checkpointSha256": "1f373fcc0158a3a0a89b96bc12665e3df6a365f6254647cee8c0c4ba83a05352"
+    },
+    {
+      "id": "hc-06-descriptive",
+      "directory": "cases/hc-06-descriptive",
+      "checkpointSha256": "1d187754a907dda99e5a482573c045b0ae088d2993a31add745bdbbabcae9e09"
+    },
+    {
+      "id": "tp-01-terse",
+      "directory": "cases/tp-01-terse",
+      "checkpointSha256": "e6c6a650e0b4d3192ceff9a49764dbd340c1cc7bbd84d3149e264b805259cb06"
+    },
+    {
+      "id": "tp-02-descriptive",
+      "directory": "cases/tp-02-descriptive",
+      "checkpointSha256": "d819bbbfdde58015466dceaab004f7d96e4f9323cf358353c4aa4d02c52caf25"
+    },
+    {
+      "id": "tp-06-descriptive",
+      "directory": "cases/tp-06-descriptive",
+      "checkpointSha256": "2ca5c3ea4f3591deaba7a4065510d7e7a4e7b9af133ddefec9a94fd7d11b896d"
+    },
+    {
+      "id": "el-01-terse",
+      "directory": "cases/el-01-terse",
+      "checkpointSha256": "e3cdefca2c342779e15d691d5d7f6a9d482a9fabcb6cc91ac3d649f651024543"
+    },
+    {
+      "id": "el-02-descriptive",
+      "directory": "cases/el-02-descriptive",
+      "checkpointSha256": "84b52be69527543c091378fcf5453a1c27c23c76a87cd9ca3a0433f5e5010ebe"
+    },
+    {
+      "id": "el-05-descriptive",
+      "directory": "cases/el-05-descriptive",
+      "checkpointSha256": "b18c4b4caf10ec2421fd46c7092e21bfd76d6a1e09fe68e04c12b6c490dfaac4"
+    },
+    {
+      "id": "gs-01-terse",
+      "directory": "cases/gs-01-terse",
+      "checkpointSha256": "9328c73a7bcde4b143f8425eb7be491b60762dcd5ddd1ead9265e5539659480e"
+    },
+    {
+      "id": "gs-05-descriptive",
+      "directory": "cases/gs-05-descriptive",
+      "checkpointSha256": "e446913f55d84333ca195f4bd1fcd40159bfb1990f73de01ae9c0658fdc85601"
+    },
+    {
+      "id": "gs-06-descriptive",
+      "directory": "cases/gs-06-descriptive",
+      "checkpointSha256": "965ebc26bbad753d5bf0e0552cde5443a9627af4ab05ad49521268d8042c8c6e"
+    },
+    {
+      "id": "sc-01-terse",
+      "directory": "cases/sc-01-terse",
+      "checkpointSha256": "c33acbd8b6788d5b6d12450a91a342c502dc2045a49d4fc493723ffec37742fa"
+    },
+    {
+      "id": "sc-05-descriptive",
+      "directory": "cases/sc-05-descriptive",
+      "checkpointSha256": "2bdd65b83a3dfbe4d113b3fa81455aca6c5a95e504ad4c6ff3f49cd7ad9a363c"
+    },
+    {
+      "id": "sc-06-descriptive",
+      "directory": "cases/sc-06-descriptive",
+      "checkpointSha256": "750d55362a0cd944deaf572caa9d00f029b7c3ef7b8011e4b9bb3eb187cbc331"
+    },
+    {
+      "id": "si-01-terse",
+      "directory": "cases/si-01-terse",
+      "checkpointSha256": "f3afae0dfce8c7404c4be0d800a3d4afe75f94f18e801f1bc5bd131e8bf194c8"
+    },
+    {
+      "id": "si-02-descriptive",
+      "directory": "cases/si-02-descriptive",
+      "checkpointSha256": "e39963b822f7bb628621b9ca3a7b0a441b128f538adb1d1142bb0df79d2b5bb8"
+    },
+    {
+      "id": "si-05-descriptive",
+      "directory": "cases/si-05-descriptive",
+      "checkpointSha256": "7ca8cb5aeeea80986da81952f6b94310f6798b6e8f280a20435fd422ffbc39be"
+    },
+    {
+      "id": "ts-01-terse",
+      "directory": "cases/ts-01-terse",
+      "checkpointSha256": "188ceec0c17ef48ca9a1a20ceeadd74ffbd59b41b707046b61b0b8f133b234b8"
+    },
+    {
+      "id": "ts-04-descriptive",
+      "directory": "cases/ts-04-descriptive",
+      "checkpointSha256": "bb7fc01ae91535e169e515c9e79b6424ff1d2d5f0c1d979b79b365b2423ce95c"
+    },
+    {
+      "id": "ts-06-descriptive",
+      "directory": "cases/ts-06-descriptive",
+      "checkpointSha256": "a0f3e2287285525796dc3ebb67c570b64b277b2b3dd699f189f68e78bfc79978"
+    }
+  ]
+}

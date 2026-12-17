@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const {loadVera} = require('./source-loader')
+const {loadVera} = require('./codeask-test-loader')
 const {needsOf} = require('./needs-lib')
 const {AgentHost, defaultBlockFill} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
@@ -18,7 +18,7 @@ const {settings} = loadVera('SettingsStore')
 const {serviceNotes} = loadVera('ServiceHealth')
 const {toolCalls} = loadVera('ToolLog')
 const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript')
-const {sourceRoot} = require('./source-loader')
+const {sourceRoot} = require('./codeask-test-loader')
 
 const fixture = (label, file) => fs.readFileSync(path.join(__dirname, 'compose', label, file), 'utf8')
 const says = (choice, confidence = 0.9) => ({type: 'choice', choice, confidence})
@@ -363,12 +363,20 @@ async function appHostOwnershipChecks() {
     deepseek.clearSideCalls()
     assert.equal(await host.askPlan('system', 'plan', text => streamed.push(text), false), '{"title":"Ownership"}')
     assert.deepEqual(streamed, ['{"title":"Ownership"}'])
-    assert.equal(await host.askCode('system', 'code', 100, false), '{"title":"Ownership"}')
+    const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+    const {FunctionBodiesRequest} = loadVera('codewriter/routing/CodeRequestRouter');const {SectionInitialRequest} = loadVera('codewriter/routing/CodeRequestRouter');const {SurfaceRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+    const codeTask = Object.assign(new SectionWriterRequest(), {language: 'system', prompt: 'code'})
+    const codeRequest = Object.assign(new SectionInitialRequest(100), {section: codeTask})
+    assert.equal((await host.handleCodeRequest(codeRequest)).text, '{"title":"Ownership"}')
+    assert.equal(typeof host.handleCodeRequest, 'function', 'production host uses one typed callback')
     const filled = await host.fillBlocks(Object.assign(new BlockRequest(), {kinds: ['checklist'], prompt: 'packing checklist'}))
     assert.equal(filled.globals.get('__TITLE__'), 'Ownership')
     assert.equal(await calls.content('system', 'content', 100), '{"title":"Ownership"}')
-    assert.equal(await calls.hole('system', 'hole'), '{"title":"Ownership"}')
-    await otherHost.askCode('system', 'independent', 100, false)
+    const {HoleRequest, HoleTask} = loadVera('codewriter/routing/CodeRequestRouter')
+    const task = new HoleRequest('hole', [new HoleTask('testHole', 'function testHole(): boolean', 'Test ownership.', false)])
+    const holeRequest = Object.assign(new FunctionBodiesRequest(500), {functionHoles: task})
+    assert.equal((await calls.handleCodeRequest(holeRequest)).holeBodies.size, 0, 'cloud JSON without holes yields an empty body map')
+    await otherHost.handleCodeRequest(codeRequest)
     const owned = deepseek.getSideCalls(originalController)
     assert.deepEqual(owned.map(call => call.purpose), [
       'Plan of needs', 'A section of its own', 'Text for the blocks', 'Text for the blocks', 'Function bodies for the blocks'
@@ -391,9 +399,10 @@ async function appHostOwnershipChecks() {
         const guardedCalls = appBlockCalls(false, text => seen.push(text), () => cancelled, cancellation)
         for (const invoke of [
           () => guardedHost.askPlan('system', 'plan', text => seen.push(text), false),
-          () => guardedHost.askCode('system', 'code', 100, false),
+          () => guardedHost.handleCodeRequest(codeRequest),
+          () => guardedHost.handleCodeRequest(new SurfaceRequest(100)),
           () => guardedCalls.content('system', 'content', 100),
-          () => guardedCalls.hole('system', 'hole')
+          () => guardedCalls.handleCodeRequest(holeRequest)
         ]) {
           cancelled = !late
           beforeReply = () => { cancelled = true }

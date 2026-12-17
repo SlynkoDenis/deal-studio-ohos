@@ -8,7 +8,14 @@ const {fragments} = loadVera('VeraTemplates')
 const {expandListRows} = loadVera('VeraTemplateContent')
 const {composeProgram} = loadVera('VeraSectionCompose')
 const {compileVeraSource} = loadVera('VeraCompiler')
-const {holesOf, holeValues, holeSpans, mapDiagnostics, fillHoles, parseHoleAnswer} = loadVera('VeraHoles')
+const core = loadVera('VeraHoles')
+const {holesOf, holeValues, holeSpans, mapDiagnostics} = core
+const {parseFunctionHoleResponse} = loadVera('codewriter/pipelines/function/FunctionBodyFormat')
+const {functionHoleFixtureWriter} = require('./function-hole-fixture')
+const parseHoleAnswer = (raw, holes) => core.acceptHoleBodies(
+  parseFunctionHoleResponse(raw, core.holeRequest('', holes).holes), core.holeRequest('', holes).holes)
+// Existing cases exercise the cloud adapter plus provider-neutral core.
+const fillHoles = (prompt, kinds, ask, ...args) => core.fillHoles(prompt, kinds, functionHoleFixtureWriter(ask), ...args)
 const {VirtualMachine, deserializeVbc2, decodeRuntimeValue} = loadVera('VeraInterpreter')
 const {UiHostEnvironment, decodeVeraUi} = loadVera('VeraUi')
 const str = v => decodeRuntimeValue(['s', v])

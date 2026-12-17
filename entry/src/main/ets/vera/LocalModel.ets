@@ -157,6 +157,17 @@ function enqueue<T>(job: () => Promise<T>): Promise<T> {
  */
 export function localChat(payload: Record<string, Object>, onShown: (piece: string) => void,
     cancellation?: OperationCancellation): Promise<LocalCompletion> {
+  return executeLocalChat(payload, onShown, cancellation, null)
+}
+
+/** Codewriter pipelines supply the final logical messages and explicit adapter selection. */
+export function localChatPrepared(payload: Record<string, Object>, adapter: string, onShown: (piece: string) => void,
+    cancellation?: OperationCancellation): Promise<LocalCompletion> {
+  return executeLocalChat(payload, onShown, cancellation, adapter)
+}
+
+function executeLocalChat(payload: Record<string, Object>, onShown: (piece: string) => void,
+    cancellation: OperationCancellation | undefined, preparedAdapter: string | null): Promise<LocalCompletion> {
   let id = ++nextId
   return enqueue<LocalCompletion>(async (): Promise<LocalCompletion> => {
     throwIfCancelled(cancellation)
@@ -164,12 +175,13 @@ export function localChat(payload: Record<string, Object>, onShown: (piece: stri
     if (!ok) { throw new Error('The on-device model did not load') }
     throwIfCancelled(cancellation)
     // As this release was trained to be asked (LocalRequest.ets).
-    let messages = localRequest(payload['messages'] as Record<string, Object>[], LOCAL_MODEL.requestsV2)
+    let inputMessages = payload['messages'] as Record<string, Object>[]
+    let messages = preparedAdapter === null ? localRequest(inputMessages, LOCAL_MODEL.requestsV2) : inputMessages
     let tools = Array.isArray(payload['tools']) ? payload['tools'] as Object[] : null
     let toolsCallable = tools !== null && payload['tool_choice'] !== 'none'
     let params: Record<string, Object> = {}
     params['prompt'] = renderPrompt(messages, tools)
-    params['adapter'] = adapterFor(messages)
+    params['adapter'] = preparedAdapter === null ? adapterFor(messages) : preparedAdapter
     params['max_tokens'] = Math.max(1, Math.round(numberOr(payload, 'max_tokens', DEFAULT_MAX_TOKENS)))
     params['temperature'] = numberOr(payload, 'temperature', 0.2)
     params['top_p'] = numberOr(payload, 'top_p', 0.95)

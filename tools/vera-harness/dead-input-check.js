@@ -2,7 +2,7 @@
 // notice is. Through runAgent with the plan and Jev's answers given. No network.
 'use strict'
 const assert = require('node:assert/strict')
-const {loadVera} = require('./source-loader')
+const {loadVera} = require('./codeask-test-loader')
 const {AgentHost, defaultBlockFill} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
 const nc = loadVera('NeedsChoose')

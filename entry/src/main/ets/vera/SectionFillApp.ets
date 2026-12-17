@@ -1,4 +1,5 @@
 import { BlockCalls } from './SectionFill'
+import { CodeRequest, CodeRequestHandler, CodeResponse } from './codewriter/routing/CodeRequestRouter'
 import { deepseek, discoveryToolResult } from './DeepSeekEngine'
 import { webSearch } from './VeraWebSearch'
 import { OperationCancellation, PredicateCancellation, throwIfCancelled } from './OperationCancellation'
@@ -7,7 +8,8 @@ import { appSourceCalls } from './SourceAppCalls'
 import { traceLookup } from './VeraTiming'
 
 export function appBlockCalls(canSearch: boolean, status: (text: string) => void = (_text: string): void => {},
-    cancelled: () => boolean = (): boolean => false, cancellation?: OperationCancellation): BlockCalls {
+    cancelled: () => boolean = (): boolean => false, cancellation?: OperationCancellation,
+    handleCodeRequest?: CodeRequestHandler): BlockCalls {
   let calls = new BlockCalls()
   /** This step's own status line, put back after a search has waited for its model. */
   let shown = ''
@@ -43,13 +45,10 @@ export function appBlockCalls(canSearch: boolean, status: (text: string) => void
       check()
     }
   }
-  calls.hole = async (system: string, user: string): Promise<string | null> => {
+  let ask = handleCodeRequest !== undefined ? handleCodeRequest : deepseek.codeRequestHandler(operation)
+  calls.handleCodeRequest = async <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> => {
     check()
-    try {
-      return await deepseek.extractTemplateContent(system, user, 500, 'Function bodies for the blocks', false, operation)
-    } finally {
-      check()
-    }
+    try { return await ask(request) } finally { check() }
   }
   calls.sdkContext = async (prompt: string): Promise<string> => {
     check()

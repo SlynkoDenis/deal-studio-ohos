@@ -28,7 +28,7 @@ export const DEV_PARAMETER_NAMES: string[] = [
   'probeTarget', 'probeParams', 'probeMode', 'probeSdkTarget', 'probeSdkParams',
   'probeSdkSearch', 'veraBenchmark', 'veraVmSafetyBenchmark', 'veraSdkEval', 'veraUiEval', 'veraUiAb',
   'veraCompose', 'veraComposePlan', 'veraCustom', 'veraAlign', 'veraWhole',
-  'veraTemplateSelect', 'worldFloorGain', 'stageTrace', 'localModel'
+  'veraTemplateSelect', 'worldFloorGain', 'stageTrace', 'localModel', 'codewriterBenchmarks'
 ]
 
 function textParam(params: Record<string, Object>, key: string): string {

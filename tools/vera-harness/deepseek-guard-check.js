@@ -225,7 +225,7 @@ async function searchBudget() {
       return {role: 'tool', tool_call_id: call.id, content: 'found'}
     }]
   ], async () => {
-    const result = await engine.generate(request('x'), () => {})
+    const result = await engine.runCodeWorkflow(request('x'), () => {})
     assert.equal(result.text, 'fn view() {}')
     assert.equal(ran, 2, 'web searches that ran in one generation')
     assert.equal(engine.lastToolRounds(), 2)
@@ -236,12 +236,12 @@ async function searchBudget() {
 async function overlappingGenerations() {
   await withTransport(async (engine, clients) => {
     const aTokens = [], bTokens = [], aProgress = [], bProgress = []
-    const a = observe(engine.generate(request('old'), t => aTokens.push(t), p => aProgress.push({...p})))
+    const a = observe(engine.runCodeWorkflow(request('old'), t => aTokens.push(t), p => aProgress.push({...p})))
     await until(() => clients[0]?.body, 'first generation starts')
     const aBytes = new TextEncoder().encode(sse({content: 'old café'}))
     const split = aBytes.indexOf(0xc3) + 1
     clients[0].emit(aBytes.slice(0, split))
-    const b = observe(engine.generate(request('new'), t => bTokens.push(t), p => bProgress.push({...p})))
+    const b = observe(engine.runCodeWorkflow(request('new'), t => bTokens.push(t), p => bProgress.push({...p})))
     await until(() => clients[1]?.body, 'second generation starts')
     const bLine = sse({content: 'new '})
     clients[1].emit(bLine.slice(0, 19))
@@ -276,7 +276,7 @@ async function sideCallsOverlap() {
   await withTransport(async (engine, clients) => {
     engine.setThinking(true)
     const tokens = [], progress = [], sketchText = []
-    const generation = observe(engine.generate(request('program'), t => tokens.push(t), p => progress.push({...p})))
+    const generation = observe(engine.runCodeWorkflow(request('program'), t => tokens.push(t), p => progress.push({...p})))
     await until(() => clients[0]?.body, 'generation starts')
     const line = sse({content: 'program '})
     clients[0].emit(line.slice(0, 17))
@@ -313,7 +313,7 @@ async function sideCallsOverlap() {
 }
 
 const operations = [
-  ['generate', (engine, owner, tokens, progress) => engine.generate(request('generate'), t => tokens.push(t), p => progress.push({...p}), owner)],
+  ['generate', (engine, owner, tokens, progress) => engine.runCodeWorkflow(request('generate'), t => tokens.push(t), p => progress.push({...p}), owner)],
   ['sketch', (engine, owner, tokens) => engine.extractSketch('system', 'sketch', t => tokens.push(t), false, owner)],
   ['template', (engine, owner) => engine.extractTemplateContent('system', 'template', 100, 'Text', false, owner)]
 ]
@@ -351,7 +351,7 @@ async function oldCancellationCannotStopNew() {
     const old = observe(engine.extractSketch('system', 'chat plan', t => oldText.push(t), false, oldOwner))
     await until(() => clients[0]?.body, 'old chat-side operation starts')
     clients[0].emit(sse({content: 'old'}))
-    const next = observe(engine.generate(request('Generate handoff'), t => newText.push(t), p => newProgress.push({...p}), newOwner))
+    const next = observe(engine.runCodeWorkflow(request('Generate handoff'), t => newText.push(t), p => newProgress.push({...p}), newOwner))
     await until(() => clients[1]?.body, 'new Generate operation starts')
     oldOwner.cancel()
     await cancelled(old, 'old chat-side operation')
@@ -379,7 +379,7 @@ async function scopedStop() {
     const owner = new OperationController(), other = new OperationController()
     const first = observe(engine.extractSketch('system', 'first', () => {}, false, owner))
     const second = observe(engine.extractTemplateContent('system', 'second', 100, 'Text', false, owner))
-    const third = observe(engine.generate(request('other'), () => {}, () => {}, other))
+    const third = observe(engine.runCodeWorkflow(request('other'), () => {}, () => {}, other))
     const unowned = observe(engine.extractTemplateContent('system', 'unowned', 100))
     await until(() => clients.length === 4 && clients.every(c => c.body), 'scoped operations start')
     engine.stop(new OperationController())
@@ -396,7 +396,7 @@ async function scopedStop() {
     await cancelled(unowned, 'unscoped stop unowned operation')
     assert.deepEqual(clients.map(c => c.destroyed), [1, 1, 1, 1])
     engine.stop()
-    const fresh = observe(engine.generate(request('fresh'), () => {}, () => {}, owner))
+    const fresh = observe(engine.runCodeWorkflow(request('fresh'), () => {}, () => {}, owner))
     await until(() => clients[4]?.body, 'stopped owner can start a fresh worker')
     clients[4].answer('fresh')
     assert.equal((await promptly(fresh, 'fresh worker')).value.text, 'fresh')
@@ -411,7 +411,7 @@ async function cancellationBeforeStart() {
       await cancelled(observe(start(engine, owner, [], [])), name + ' pre-cancelled owner')
     }
     const immediateOwner = new OperationController()
-    const immediate = observe(engine.generate(request('not started'), () => assert.fail('cancelled token'), () => assert.fail('cancelled progress'), immediateOwner))
+    const immediate = observe(engine.runCodeWorkflow(request('not started'), () => assert.fail('cancelled token'), () => assert.fail('cancelled progress'), immediateOwner))
     immediateOwner.cancel()
     await cancelled(immediate, 'cancelled before operation microtask')
     assert.equal(clients.length, 0, 'cancelled operations never create a transport')
@@ -423,7 +423,7 @@ async function cancellationInsideCallbacks() {
     await withTransport(async (engine, clients) => {
       const owner = new OperationController()
       const tokens = [], progress = []
-      const result = observe(engine.generate(request(phase), token => {
+      const result = observe(engine.runCodeWorkflow(request(phase), token => {
         tokens.push(token)
         if (phase === 'token') owner.cancel()
       }, p => {
@@ -592,7 +592,7 @@ async function cancelledDiscoveryCannotResumeGeneration() {
     ], async () => {
       await withTransport(async (engine, clients) => {
         const owner = new OperationController(), progress = [], tokens = []
-        const result = observe(engine.generate(request('discover'), t => tokens.push(t), p => progress.push({...p}), owner))
+        const result = observe(engine.runCodeWorkflow(request('discover'), t => tokens.push(t), p => progress.push({...p}), owner))
         await until(() => clients[0]?.body, 'discovery generation starts')
         clients[0].emit(sse({tool_calls: [{index: 0, id: 'lookup', function: {name, arguments: '{"need":"need"}'}}]}, 'tool_calls'))
         clients[0].finish()
@@ -614,8 +614,81 @@ async function cancelledDiscoveryCannotResumeGeneration() {
   }
 }
 
+async function typedWriterTurns() {
+  const {ConversationTurnResponse: CodeResponse} = loadVera('codewriter/routing/CodeRequestRouter');
+  const engine=new DeepSeekEngine(),requests=[],tokens=[]
+  const selected=async task=>{
+    requests.push(structuredClone(task))
+    const answer=new CodeResponse()
+    answer.text='return source only'
+    answer.finishReason='stop'
+    answer.metadata.inputTokens=7;answer.metadata.outputTokens=3
+    return answer
+  }
+  await patched([[globalThis,'__veraHttp',()=>assert.fail('Injected writer must not use default inference')]],async()=>{
+    const prepared=JSON.parse(JSON.stringify(engine.prepareCodeWorkflow(request('typed generation'))))
+    const result=await engine.resumeCodeWorkflow(prepared,t=>tokens.push(t),()=>{},undefined,selected)
+    assert.equal(requests.length,1)
+    assert.equal('kind' in requests[0],false)
+    assert.equal(requests[0].conversation.messages.at(-1).content,'typed generation')
+    assert.equal(result.inputTokens,7);assert.equal(result.outputTokens,3)
+    await engine.resumeCodeWorkflow(prepared,()=>{},()=>{},undefined,selected)
+    assert.deepEqual(requests[0],requests[1],'Legacy tool workflow JSON resumes must match until coder response')
+  })
+}
+
+async function inferenceServerContract() {
+  const {inferencePrompt: chatPrefix, InferenceOptions} = loadVera('codewriter/inference/InferenceServer')
+  const {createApplicationCodeRequestHandler} = loadVera('codewriter/CodeRequestHandlers')
+  const {SectionInitialRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+  const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+  const engine = new DeepSeekEngine(), owner = new OperationController(), seen = []
+  const server = engine.codeInferenceServer(owner)
+  const task = Object.assign(new SectionInitialRequest(4321, true), {
+    section: Object.assign(new SectionWriterRequest(), {language: 'language', prompt: 'task'})
+  })
+  await patched([[globalThis, '__veraHttp', () => {
+    let receive
+    return {
+      on(_event, listener) { receive = listener }, off() {}, destroy() {},
+      async requestInStream(_url, options) {
+        seen.push(JSON.parse(options.extraData))
+        const bytes = Buffer.from(sse({content: '```vera\nraw code\n```'}, 'length', {prompt_tokens: 11, completion_tokens: 5}))
+        receive(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+        return 200
+      }
+    }
+  }]], async () => {
+    const raw = await server.complete(chatPrefix('system', 'user'), new InferenceOptions(321))
+    assert.equal(raw.text, '```vera\nraw code\n```', 'HTTP server must not decode code')
+    assert.equal(raw.inputTokens, 11)
+    assert.equal(raw.outputTokens, 5)
+    assert.equal(raw.finishReason, 'length')
+    const decoded = await createApplicationCodeRequestHandler(server, owner)(task)
+    assert.equal(decoded.text, 'raw code', 'application pipeline retains historical source extraction')
+    assert.equal(seen.at(-1).max_tokens, 4321)
+    assert.equal(seen.at(-1).stream, true)
+    assert.equal(seen.at(-1).temperature, .2)
+  })
+  await patched([[globalThis, '__veraHttp', () => ({on() {}, off() {}, destroy() {},
+    async requestInStream() { throw Error('HTTP offline') }})]], async () => {
+    await assert.rejects(server.complete(chatPrefix('s', 'u'), new InferenceOptions(100)), /HTTP offline/)
+    assert.equal((await createApplicationCodeRequestHandler(server, owner)(task)).text, null, 'historical application failure policy stays in pipeline')
+  })
+  const waiting = deferred(), started = deferred(); let destroyed = 0
+  await patched([[globalThis, '__veraHttp', () => ({on() {}, off() {}, destroy() { destroyed++ },
+    async requestInStream() { started.resolve(); return waiting.promise }})]], async () => {
+    const pending = observe(server.complete(chatPrefix('s', 'u'), new InferenceOptions(100)))
+    await started.promise
+    owner.cancel()
+    await cancelled(pending, 'inference cancellation')
+    assert.equal(destroyed, 1)
+    waiting.resolve(200)
+  })
+}
+
 ;(async () => {
-  const tests = [cancellationContract, searchBudget, overlappingGenerations, sideCallsOverlap,
+  const tests = [inferenceServerContract,typedWriterTurns,cancellationContract, searchBudget, overlappingGenerations, sideCallsOverlap,
     cancellationDestroysTransport, oldCancellationCannotStopNew, scopedStop, cancellationBeforeStart,
     cancellationInsideCallbacks, staleSideCalls, discoveryBoundaries, discoveryUnavailable, intentLimitPerModel,
     cancelledDiscoveryCannotResumeGeneration]

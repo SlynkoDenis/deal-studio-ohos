@@ -1,8 +1,9 @@
+import { toolSchemas } from './codewriter/tools/AppToolDeclarations'
 /**
  * DeepSeek chat-completions client.
  *
  * Same shape as LlamaEngine, so GeneratePage.runAttempt drives either provider:
- * generate() takes a GenerateRequest and streams tokens through a callback. The
+ * runCodeWorkflow() takes a GenerateRequest and streams tokens through a callback. The
  * difference is that the model is remote, so the call is a Promise. Everything
  * downstream -- compiling with VeraCompiler, feeding diagnostics back, retrying
  * -- still happens on the device.
@@ -37,6 +38,14 @@ import { http } from '@kit.NetworkKit'
 import { modelUnreachableError } from './ModelUnreachable'
 import { util } from '@kit.ArkTS'
 import { GenerateRequest, GenerateResult, TokenCallback } from './LlamaEngine'
+import { CodeRequestHandler, CodeResponse, CodeConversation, ConversationTurnRequest } from './codewriter/routing/CodeRequestRouter'
+import { extractVeraSource } from './codewriter/pipelines/SourceText'
+import { HttpInferenceServer, HttpInferenceExecutor } from './codewriter/inference/implementations/HttpInferenceServer'
+import { InferenceServer, InferencePrompt, InferenceOptions, InferenceSuffix, InferenceToolCall } from './codewriter/inference/InferenceServer'
+import { requirePlainChatCompletion } from './codewriter/inference/implementations/ChatCompletionsProtocol'
+import { LlamaChatInferenceServer } from './codewriter/inference/implementations/LlamaChatInferenceServer'
+import { installedTrainedModelPipelines } from './codewriter/routing/implementations/InstalledTrainedModelRouter'
+import { createApplicationCodeRequestHandler, createCodeRequestHandler } from './codewriter/CodeRequestHandlers'
 import { settings } from './SettingsStore'
 import { SdkEntry } from './VeraSdkIndex'
 import { sdkContract } from './VeraSdkContracts'
@@ -49,11 +58,22 @@ import { searchReady, SearchStatusListener, SEARCH_INTENTS, SEARCH_SDK, TOOL_WAI
 import { findUiComponentsByEmbedding } from './VeraUiIndex'
 import { describeComponents, optionalComponents } from './VeraUiCatalog'
 import { TurnTiming, logTurn, logStep, trace, traceTurn } from './VeraTiming'
-import { searchToolSchema, webSearch, SEARCH_TOOL_NAME, SEARCH_CHARS } from './VeraWebSearch'
+import { webSearch, SEARCH_TOOL_NAME, SEARCH_CHARS } from './VeraWebSearch'
 import { OperationCancellation, OperationController, isCancelled, throwIfCancelled, cancellationError } from './OperationCancellation'
 import { noteService, httpFailure, SERVICE_DEEPSEEK, SERVICE_SEARCH } from './ServiceHealth'
 import { noteTool } from './ToolLog'
 import { localChatStream } from './LocalModel'
+
+
+/** Named ArkTS implementation of the original observing callback; no added validation or error wrapping. */
+class LocalObservedInferenceServer implements InferenceServer {
+  private execute: HttpInferenceExecutor
+  constructor(execute: HttpInferenceExecutor) { this.execute = execute }
+  complete(prefix: InferencePrompt, options: InferenceOptions,
+      cancellation?: OperationCancellation): Promise<InferenceSuffix> {
+    return this.execute(prefix, options, cancellation)
+  }
+}
 
 // Application generation uses this budget for both reasoning and source on every attempt.
 export const DEEPSEEK_GENERATION_MAX_TOKENS: number = 32768
@@ -110,7 +130,7 @@ const UI_NEEDS_PROMPT = "Extract only UI needs required by the request. Return a
  * tools. Each round is a full request-response cycle against DeepSeek, so
  * this bounds latency and cost, not just correctness. Seen live at 4: a
  * model still legitimately refining its search on the last allowed round --
- * generate() forces one final, tools-off request in that case rather than
+ * runCodeWorkflow() forces one final, tools-off request in that case rather than
  * ending with nothing, so this bounds cost without risking "produced empty
  * output" the way just stopping cold would.
  */
@@ -179,6 +199,20 @@ function plainMessage(role: string, content: string): Record<string, Object> {
   return m
 }
 
+function initialCodeMessages(request: GenerateRequest, canSearch: boolean): Record<string, Object>[] {
+  let messages: Record<string, Object>[] = []
+  if (request.systemPrompt.length > 0) {
+    messages.push(plainMessage('system', (canSearch ? SEARCH_NOTE_GEN : '') + request.systemPrompt))
+  }
+  if (request.previousSource.length > 0) {
+    messages.push(plainMessage('assistant', request.previousSource))
+    messages.push(plainMessage('user', request.repairByEdit ? request.userPrompt :
+      'Return a complete replacement of the program above. Preserve unrelated behavior and compatible state field names and types. ' +
+      'Use source code only, without a patch, explanation, or continuation. Apply this request and any repair diagnostics: ' + request.userPrompt))
+  } else { messages.push(plainMessage('user', request.userPrompt)) }
+  return messages
+}
+
 /** The assistant turn that asked for tools, replayed so the model sees its own request. */
 /**
  * The assistant turn that asked for tools, replayed before their results. Its
@@ -215,50 +249,7 @@ function toolResultMessage(toolCallId: string, content: string): Record<string, 
   return m
 }
 
-function needParameter(description: string): Record<string, Object> {
-  let need: Record<string, Object> = {}
-  need['type'] = 'string'
-  need['description'] = description
-  let properties: Record<string, Object> = {}
-  properties['need'] = need
-  let parameters: Record<string, Object> = {}
-  parameters['type'] = 'object'
-  parameters['properties'] = properties
-  parameters['required'] = ['need']
-  return parameters
-}
 
-/** The tools DeepSeek is offered (web search only when a key is set), each describing itself well enough to be found without a system-prompt mention. */
-export function toolSchemas(withUiTool: boolean, withSearchTool: boolean = false): Record<string, Object>[] {
-  let sdkFn: Record<string, Object> = {}
-  sdkFn['name'] = SDK_TOOL_NAME
-  sdkFn['description'] = "Find SDK functions by the required capability. Returns targets, parameter signatures, return types, and descriptions. Use only discovered targets and parameter names. Supply user data where the signature allows it. Use documented enum values. Match behavior, not only names. Every result has a runtime adapter on this device; if none fits, the capability is not available, so say so instead of guessing. Show the actual result text, errors included."
-  sdkFn['parameters'] = needParameter('Plain-language description of the platform capability needed, e.g. "read the free internal storage space".')
-  let sdkTool: Record<string, Object> = {}
-  sdkTool['type'] = 'function'
-  sdkTool['function'] = sdkFn
-
-  let intentFn: Record<string, Object> = {}
-  intentFn['name'] = INTENT_TOOL_NAME
-  intentFn['description'] = "Find actions in other apps as sdk.call candidates. Catalog results have specification or device evidence. Raw results come from an unverified device registry. Prefer a suitable catalog result. Copy discovered targets, parameter names, modes, and enum values exactly. Adapt data values to the request where the signature permits. Acceptance does not prove the device completed the action. Show returned results and refusals. Returns intents only; the phone's own platform functions are found by find_sdk_function. If no result here does the action itself (one that only opens an app is not it), call find_sdk_function before settling for a different action."
-  intentFn['parameters'] = needParameter('Plain-language description of what another app needs to do, e.g. "start navigation to a place" or "send a text message".')
-  let intentTool: Record<string, Object> = {}
-  intentTool['type'] = 'function'
-  intentTool['function'] = intentFn
-
-  let uiFn: Record<string, Object> = {}
-  uiFn['name'] = UI_TOOL_NAME
-  uiFn['description'] = "Find a std/ui component by what the UI must show or do. Returns its signature and use. Search before using a constructor absent from the supplied catalogue. Use only constructors and arguments described by the catalogue or this tool."
-  uiFn['parameters'] = needParameter('Plain-language description of the screen element needed, e.g. "a vertical timeline of events" or "a stopwatch that ticks".')
-  let uiTool: Record<string, Object> = {}
-  uiTool['type'] = 'function'
-  uiTool['function'] = uiFn
-
-  let tools: Record<string, Object>[] = withUiTool ? [sdkTool, intentTool, uiTool] : [sdkTool, intentTool]
-  // The system prompt tells the model to call web_search first (SEARCH_NOTE_GEN) whenever a key is set, so the tool has to be
-  // offered then; it was imported and handled in runToolCall but never put in this list.
-  return withSearchTool ? tools.concat(searchToolSchema()) : tools
-}
 
 /**
  * A copyable sdk.call for an SDK result: its required parameters as name and
@@ -458,22 +449,6 @@ function httpErrorMessage(code: number, body: string): string {
 }
 
 /**
- * Pull the program out of a model reply. A well-behaved reply is already bare
- * source; this only earns its keep when the model adds a markdown fence.
- */
-export function extractVeraSource(text: string): string {
-  let trimmed = text.trim()
-  let fence = trimmed.indexOf('```')
-  if (fence < 0) { return trimmed }
-  let afterOpen = trimmed.indexOf('\n', fence)
-  if (afterOpen < 0) { return trimmed }
-  let rest = trimmed.substring(afterOpen + 1)
-  let close = rest.indexOf('```')
-  if (close < 0) { return rest.trim() }
-  return rest.substring(0, close).trim()
-}
-
-/**
  * What a generation is doing while it is not writing program text, for a
  * caller that shows progress. Program text itself still arrives through the
  * token callback.
@@ -493,6 +468,33 @@ export class GenerateProgress {
 export type ProgressCallback = (progress: GenerateProgress) => void
 
 function noProgress(_progress: GenerateProgress): void {}
+
+/** Explicit execution metadata mapping: never expose mutable stream timing/accumulator implementation objects. */
+function inferenceSuffix(turn: StreamTurn): InferenceSuffix {
+  let suffix = new InferenceSuffix()
+  suffix.text = turn.content
+  suffix.finishReason = turn.finishReason
+  suffix.reasoning = turn.reasoning
+  suffix.toolCalls = turn.toolCalls.map((call: ToolCallAccumulator): InferenceToolCall => {
+    let copied = new InferenceToolCall()
+    copied.id = call.id
+    copied.name = call.name
+    copied.arguments = call.arguments
+    return copied
+  })
+  suffix.inputTokens = turn.inputTokens
+  suffix.outputTokens = turn.outputTokens
+  suffix.cacheHitTokens = turn.cacheHitTokens
+  return suffix
+}
+
+export class PreparedCodeWorkflow {
+  schema: string = 'vera-prepared-code-workflow-v1'
+  request: GenerateRequest = new GenerateRequest()
+  thinking: boolean = false
+  canSearch: boolean = false
+  messages: Record<string, Object>[] = []
+}
 
 export class DeepSeekEngine {
   private client: http.HttpRequest | null = null
@@ -651,16 +653,52 @@ export class DeepSeekEngine {
     this.firstContentAt = worker.firstContentAt
   }
 
-  async generate(request: GenerateRequest, onToken: TokenCallback,
-      onProgress: ProgressCallback = noProgress, cancellation?: OperationCancellation): Promise<GenerateResult> {
+  /** Owns tool execution, round limits and accumulation. Each model turn crosses the selected CodeRequestHandler. */
+  async runCodeWorkflow(request: GenerateRequest, onToken: TokenCallback,
+      onProgress: ProgressCallback = noProgress, cancellation?: OperationCancellation,
+      handleCodeRequest?: CodeRequestHandler): Promise<GenerateResult> {
+    return this.resumeCodeWorkflow(this.prepareCodeWorkflow(request), onToken, onProgress, cancellation, handleCodeRequest)
+  }
+
+  /** Synchronous, serializable preparation: resource/catalogue selection is already in request. */
+  prepareCodeWorkflow(request: GenerateRequest): PreparedCodeWorkflow {
+    let out = new PreparedCodeWorkflow()
+    out.request = JSON.parse(JSON.stringify(request)) as GenerateRequest
+    out.thinking = this.thinking
+    out.canSearch = settings.hasExaKey()
+    out.messages = initialCodeMessages(out.request, out.canSearch)
+    return out
+  }
+
+  async resumeCodeWorkflow(prepared: PreparedCodeWorkflow, onToken: TokenCallback,
+      onProgress: ProgressCallback = noProgress, cancellation?: OperationCancellation,
+      handleCodeRequest?: CodeRequestHandler): Promise<GenerateResult> {
     throwIfCancelled(cancellation)
-    if (!settings.hasApiKey()) {
+    if (prepared.schema !== 'vera-prepared-code-workflow-v1') { throw new Error('Unsupported code workflow state') }
+    let state = JSON.parse(JSON.stringify(prepared)) as PreparedCodeWorkflow
+    if (handleCodeRequest === undefined && !settings.hasApiKey()) {
       throw new Error('No cloud API key. Send one with: aa start -a EntryAbility -b com.vera.probe.dyn --ps deepseekKey <key> (or --ps cloudKey <key>)')
     }
     let worker = this.newOperation(cancellation)
+    worker.thinking = state.thinking
     let version = ++this.generationVersion
     worker.onProgress = onProgress
-    return this.runOperation<GenerateResult>(worker, (): Promise<GenerateResult> => worker.generateRounds(request, onToken), (): void => {
+    // Select once. Repairs/tool rounds never select another writer. The workflow retains tool execution and budgets.
+    let writer = handleCodeRequest !== undefined ? handleCodeRequest : (settings.useLocalModel() ?
+      createCodeRequestHandler('local-conversation', new LlamaChatInferenceServer((piece: string): void => {
+        if (worker.firstAnyAt === 0) { worker.firstAnyAt = Date.now() }
+        if (worker.firstContentAt === 0) { worker.firstContentAt = Date.now() }
+        onToken(piece)
+      }), worker.operationCancellation, false, installedTrainedModelPipelines()) :
+      createCodeRequestHandler('cloud-conversation',
+      new HttpInferenceServer(async (prefix: InferencePrompt, options: InferenceOptions): Promise<InferenceSuffix> => {
+        requirePlainChatCompletion(prefix, options)
+        let turn = await worker.streamOnce(prefix.messages, options.temperature, options.maxOutputTokens, onToken,
+          options.tools.length === 0 ? TOOLS_OFF : (options.toolChoice === 'none' ? TOOLS_NONE : TOOLS_AUTO),
+          options.observation.label, options.observation.index, options.tools, false)
+        return inferenceSuffix(turn)
+      }), worker.operationCancellation))
+    return this.runOperation<GenerateResult>(worker, (): Promise<GenerateResult> => worker.generateRounds(state, writer), (): void => {
       if (version === this.generationVersion) { this.publishMetrics(worker) }
     })
   }
@@ -671,8 +709,34 @@ export class DeepSeekEngine {
     this.onProgress(this.progress)
   }
 
-  private async generateRounds(request: GenerateRequest, onToken: TokenCallback): Promise<GenerateResult> {
+  private async writingTurn(messages: Record<string, Object>[], request: GenerateRequest,
+      tools: string, round: number, handleCodeRequest: CodeRequestHandler): Promise<StreamTurn> {
+    let task = new ConversationTurnRequest(request.maxTokens, this.thinking)
+    let input = new CodeConversation()
+    // Snapshot before invoking the callback: later tool results cannot mutate an outstanding request.
+    input.messages = JSON.parse(JSON.stringify(messages)) as Record<string, Object>[]
+    input.language = request.baseLanguage ?? ''
+    input.temperature = request.temperature
+    input.tools = tools
+    input.uiTool = this.uiToolOffered
+    input.searchTool = this.searchToolOffered
+    input.round = round
+    task.conversation = input
+    let answer = await handleCodeRequest(task)
+    throwIfCancelled(this.operationCancellation)
+    let turn = new StreamTurn()
+    turn.content = answer.text ?? ''
+    turn.reasoning = answer.reasoning
+    turn.toolCalls = answer.toolCalls
+    turn.finishReason = answer.finishReason
+    turn.inputTokens = answer.metadata.inputTokens
+    turn.outputTokens = answer.metadata.outputTokens
+    turn.cacheHitTokens = answer.metadata.cacheHitTokens
+    return turn
+  }
 
+  private async generateRounds(prepared: PreparedCodeWorkflow, handleCodeRequest: CodeRequestHandler): Promise<GenerateResult> {
+    let request = prepared.request
     this.text = ''
     this.inputTokens = 0
     this.outputTokens = 0
@@ -686,30 +750,10 @@ export class DeepSeekEngine {
     this.firstAnyAt = 0
     this.firstContentAt = 0
 
-    let canSearch = settings.hasExaKey()
+    let canSearch = prepared.canSearch
     let searches = 0
     console.info('VERA-SEARCH-GATE canSearch=' + canSearch.toString())
-
-    let messages: Record<string, Object>[] = []
-    if (request.systemPrompt.length > 0) {
-      // Prepended, not appended -- see SEARCH_NOTE_GEN's own comment for why placement mattered
-      // in practice, not just wording.
-      let systemPrompt = (canSearch ? SEARCH_NOTE_GEN : '') + request.systemPrompt
-      messages.push(plainMessage('system', systemPrompt))
-    }
-    // Mirrors LlamaEngine.buildPrompt: an existing program is replayed as the
-    // assistant's own last turn, so the model edits it instead of restarting.
-    if (request.previousSource.length > 0 && request.repairByEdit) {
-      // The repair prompt itself says how to write the edits (VeraRepair).
-      messages.push(plainMessage('assistant', request.previousSource))
-      messages.push(plainMessage('user', request.userPrompt))
-    } else if (request.previousSource.length > 0) {
-      messages.push(plainMessage('assistant', request.previousSource))
-      messages.push(plainMessage('user', 'Return a complete replacement of the program above. Preserve unrelated behavior and compatible state field names and types. ' +
-        'Use source code only, without a patch, explanation, or continuation. Apply this request and any repair diagnostics: ' + request.userPrompt))
-    } else {
-      messages.push(plainMessage('user', request.userPrompt))
-    }
+    let messages = prepared.messages
 
     let round = 0
     let cachedTokens = 0
@@ -725,8 +769,8 @@ export class DeepSeekEngine {
         // An edit repair fixes diagnostics in a program whose lookups are done;
         // offered tools, the model re-ran a search it already had (egg-3, 5 s).
         // Defined but not callable, so the cached prompt prefix still matches.
-        turn = await this.streamOnce(messages, request.temperature, request.maxTokens, onToken,
-          request.repairByEdit || request.toolsOff ? TOOLS_NONE : TOOLS_AUTO, 'gen', round)
+        turn = await this.writingTurn(messages, request,
+          request.repairByEdit || request.toolsOff ? TOOLS_NONE : TOOLS_AUTO, round, handleCodeRequest)
       } catch (e) {
         this.generating = false
         throw e as Error
@@ -789,7 +833,7 @@ export class DeepSeekEngine {
         'Write the complete program now from the results you already have; where something is still unknown, ' +
         'use what the catalogue offers and show the limitation in the app.'))
       try {
-        let final = await this.streamOnce(messages, request.temperature, request.maxTokens, onToken, TOOLS_NONE, 'gen', round + 1)
+        let final = await this.writingTurn(messages, request, TOOLS_NONE, round + 1, handleCodeRequest)
         throwIfCancelled(this.operationCancellation)
         this.inputTokens = this.inputTokens + final.inputTokens
         this.outputTokens = this.outputTokens + final.outputTokens
@@ -1014,6 +1058,70 @@ export class DeepSeekEngine {
     return answer.text
   }
 
+  /** Operation-scoped HTTP inference implementation. Pipelines own code rendering and source extraction. */
+  codeRequestHandler(cancellation?: OperationCancellation): CodeRequestHandler {
+    if (settings.useLocalModel()) {
+      return createApplicationCodeRequestHandler(this.localCodeInferenceServer(cancellation), cancellation, 'local-code-v2', installedTrainedModelPipelines(true))
+    }
+    return createApplicationCodeRequestHandler(this.codeInferenceServer(cancellation), cancellation)
+  }
+
+  private localCodeInferenceServer(cancellation?: OperationCancellation): InferenceServer {
+    let server = new LlamaChatInferenceServer()
+    let inference: InferenceServer = new LocalObservedInferenceServer(
+      async (prefix: InferencePrompt, options: InferenceOptions, callCancellation?: OperationCancellation): Promise<InferenceSuffix> => {
+        let worker = this.newOperation(callCancellation !== undefined ? callCancellation : cancellation)
+        let version = this.sideCallsVersion
+        worker.lastOnPhone = true
+        worker.lastModel = settings.getModel()
+        return this.runOperation<InferenceSuffix>(worker, async (): Promise<InferenceSuffix> => {
+          let started = Date.now()
+          try {
+            let suffix = await server.complete(prefix, options, worker.operationCancellation)
+            let turn = new StreamTurn()
+            turn.inputTokens = suffix.inputTokens
+            turn.outputTokens = suffix.outputTokens
+            turn.cacheHitTokens = suffix.cacheHitTokens
+            worker.recordSideCall(options.observation.label, started, turn)
+            return suffix
+          } catch (e) {
+            throwIfCancelled(worker.operationCancellation)
+            worker.recordSideCall(options.observation.label, started, null)
+            throw e as Error
+          }
+        }, (): void => { this.publishSideCalls(worker, version) })
+      })
+    return inference
+  }
+
+  codeInferenceServer(cancellation?: OperationCancellation): InferenceServer {
+    return new HttpInferenceServer(async (prefix: InferencePrompt, options: InferenceOptions,
+        callCancellation?: OperationCancellation): Promise<InferenceSuffix> => {
+      requirePlainChatCompletion(prefix, options)
+      let owner = callCancellation !== undefined ? callCancellation : cancellation
+      throwIfCancelled(owner)
+      if (!settings.hasApiKey()) { return new InferenceSuffix() }
+      let worker = this.newOperation(owner)
+      let version = this.sideCallsVersion
+      worker.thinking = options.thinking
+      return this.runOperation<InferenceSuffix>(worker, async (): Promise<InferenceSuffix> => {
+        let startedAt = Date.now()
+        try {
+          let turn = await worker.streamOnce(prefix.messages, options.temperature, options.maxOutputTokens,
+            (_token: string): void => {}, options.tools.length === 0 ? TOOLS_OFF :
+              (options.toolChoice === 'none' ? TOOLS_NONE : TOOLS_AUTO), 'template', options.observation.index, options.tools, false)
+          throwIfCancelled(worker.operationCancellation)
+          worker.recordSideCall(options.observation.label, startedAt, turn)
+          return inferenceSuffix(turn)
+        } catch (e) {
+          throwIfCancelled(worker.operationCancellation)
+          worker.recordSideCall(options.observation.label, startedAt, null)
+          throw e as Error
+        }
+      }, (): void => { this.publishSideCalls(worker, version) })
+    })
+  }
+
   /** extractTemplateContent with why the model stopped: "length" when it ran out of tokens, "stop" when it ended the reply. */
   async extractTemplateAnswer(systemPrompt: string, userPrompt: string, maxTokens: number,
       purpose: string = 'Text for the blocks', thinking: boolean = false,
@@ -1098,7 +1206,8 @@ export class DeepSeekEngine {
 
   /** One request/response cycle: sends `messages`, returns what streamed back. */
   private async streamOnce(messages: Record<string, Object>[], temperature: number,
-      maxTokens: number, onToken: TokenCallback, tools: string, src: string, round: number): Promise<StreamTurn> {
+      maxTokens: number, onToken: TokenCallback, tools: string, src: string, round: number,
+      declarations?: Record<string, Object>[], localOverride?: boolean): Promise<StreamTurn> {
     throwIfCancelled(this.operationCancellation)
     let key = settings.getApiKey()
     this.buffer = ''
@@ -1106,14 +1215,14 @@ export class DeepSeekEngine {
     let turn = new StreamTurn()
     let pending: Map<number, ToolCallAccumulator> = new Map<number, ToolCallAccumulator>()
 
-    let local = settings.useLocalModel() && CLOUD_ONLY.indexOf(src) < 0
+    let local = localOverride !== undefined ? localOverride : (settings.useLocalModel() && CLOUD_ONLY.indexOf(src) < 0)
     this.lastOnPhone = local
     this.lastModel = local ? settings.getModel() : settings.getCloudModel()
     if (!local && key.length === 0) {
       throw new Error('The plan is written by the cloud model, and there is no cloud key. Send one with: aa start -a EntryAbility ' +
         '-b com.vera.probe.dyn --ps deepseekKey <key> (or --ps cloudKey <key>)')
     }
-    let body = this.buildBody(messages, temperature, maxTokens, tools, local)
+    let body = this.buildBody(messages, temperature, maxTokens, tools, local, declarations)
     turn.timing.bodyChars = body.length
     turn.timing.sentAt = Date.now()
     if (local) {
@@ -1208,7 +1317,7 @@ export class DeepSeekEngine {
   }
 
   private buildBody(messages: Record<string, Object>[], temperature: number,
-      maxTokens: number, tools: string, local: boolean = settings.useLocalModel()): string {
+      maxTokens: number, tools: string, local: boolean = settings.useLocalModel(), declarations?: Record<string, Object>[]): string {
     let payload: Record<string, Object> = {}
     payload['model'] = local ? settings.getModel() : settings.getCloudModel()
     payload['messages'] = messages
@@ -1243,10 +1352,10 @@ export class DeepSeekEngine {
     }
     payload['temperature'] = temperature
     payload['max_tokens'] = maxTokens
-    // TOOLS_NONE is the forced final round (generate()): the model still sees
+    // TOOLS_NONE is the forced final round (runCodeWorkflow()): the model still sees
     // the tools it was using but cannot call them, so it answers with the
     // results it already has. TOOLS_OFF is a request that never had tools.
-    if (tools !== TOOLS_OFF) { payload['tools'] = toolSchemas(this.uiToolOffered, this.searchToolOffered) }
+    if (tools !== TOOLS_OFF) { payload['tools'] = declarations !== undefined ? declarations : toolSchemas(this.uiToolOffered, this.searchToolOffered) }
     if (tools === TOOLS_NONE) { payload['tool_choice'] = 'none' }
     return JSON.stringify(payload)
   }
