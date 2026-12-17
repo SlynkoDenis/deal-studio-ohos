@@ -1277,6 +1277,41 @@ test('a persistent UI resume refreshes when the coverage throws', async () => {
   assert.equal((await snapshot(h, a)).refreshes, before + 1)
 })
 
+test('a committed UI resume fallback suppresses the queued APP refresh only for its version', async () => {
+  const { APP_REFRESH_MIN_INTERVAL_MS } = load(path.join(root, 'runtime/WidgetBackground.ets'))
+  const program = compile(fixture({ refresh: 'state.refreshes = state.refreshes + 1;' }))
+  const { actors, factory } = delayedActors(), h = host(factory), p = probe()
+  const a = await acquire(h, p, program, persistent())
+  h.configureAppRefreshCoverage(async () => true)
+  const request = (appId = a.appId) => h.postAppRefresh('project', async () => ({
+    appId, program, options: persistent(appId), current: () => true
+  }), () => true)
+
+  advance(APP_REFRESH_MIN_INTERVAL_MS)
+  const failed = actors[0].hold('runWidgetAction')
+  request()
+  await until(() => actors[0].calls.includes('runWidgetAction'))
+  failed.reject(Error('temporary refresh failure'))
+  await finish(h.whenIdle())
+
+  const before = (await snapshot(h, a)).refreshes
+  const resume = actors[0].hold('resume')
+  accepted(h.postRefresh(a, 'APP'))
+  await until(() => actors[0].calls.includes('resume'))
+  try {
+    request()
+    await until(() => actors[0].owner.mailbox.some(entry => entry.kind === 'APP_REFRESH'))
+  } finally { resume.resolve() }
+  await finish(h.whenIdle())
+  assert.equal((await snapshot(h, a)).refreshes, before + 1)
+
+  const newer = 'project/newer'
+  external(program, encoded(), newer)
+  request(newer)
+  await finish(h.whenIdle())
+  assert.equal(stateOf(h.committedState(newer).encoded).refreshes, 1)
+})
+
 test('reentrant frame callback posts enqueue non-recursively after async admission returns', async () => {
   const h = host(), p = probe(), a = await acquire(h, p)
   let depth = 0, maxDepth = 0, returned = false, nestedResult

@@ -543,8 +543,10 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
    */
   private async resumeActor(record: ActorRecord, entry: MailboxEntry): Promise<void> {
     let refresh = record.options.mode !== 'LIVE_PERSISTENT'
+    let fallback = false
     if (!refresh && entry.lease.ui) {
-      if (this.appRefreshFailed.delete(record.appId)) {
+      fallback = this.appRefreshFailed.delete(record.appId)
+      if (fallback) {
         refresh = true
       } else {
         try {
@@ -554,7 +556,10 @@ export class InProcessHost implements EffectResultHost, ProjectStateLifecyclePor
         }
       }
     }
-    return record.actor!.resume(refresh)
+    let refreshed = await record.actor!.resume(refresh)
+    if (fallback && refreshed === true) {
+      this.widgetEvents.markAppRefreshed(record.appId, this.now())
+    }
   }
 
   postRefresh(handle: ActorHandle, source: 'APP'): AdmissionResult {

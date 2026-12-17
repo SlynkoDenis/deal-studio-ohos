@@ -309,16 +309,16 @@ export class HostWidgetEvents {
     })
   }
 
-  /** Records a completed refresh and drops the marks that no longer throttle anything, so the map stays small. */
-  markAppRefreshed(projectId: string, at: number): void {
+  /** Accepts a project ID for the normal throttle or an app ID for a version-specific UI fallback. */
+  markAppRefreshed(key: string, at: number): void {
     this.appRefreshCompleted.forEach((completed: number, id: string): void => {
       if (at - completed >= APP_REFRESH_MIN_INTERVAL_MS) { this.appRefreshCompleted.delete(id) }
     })
-    this.appRefreshCompleted.set(projectId, at)
+    this.appRefreshCompleted.set(key, at)
   }
 
-  private appRefreshThrottled(projectId: string, at: number): boolean {
-    let completed = this.appRefreshCompleted.get(projectId)
+  private appRefreshThrottled(key: string, at: number): boolean {
+    let completed = this.appRefreshCompleted.get(key)
     return completed !== undefined && at - completed < APP_REFRESH_MIN_INTERVAL_MS
   }
 
@@ -341,7 +341,8 @@ export class HostWidgetEvents {
   private async runAppRefresh(request: AppRefreshRequest): Promise<void> {
     while (this.appRefreshAdmitted(request)) {
       let target = await request.resolveTarget()
-      if (target === null || !this.appRefreshAdmitted(request) || !target.current() ||
+      if (target === null || !this.appRefreshAdmitted(request) ||
+          this.appRefreshThrottled(target.appId, this.port.now()) || !target.current() ||
           target.options.mode !== 'LIVE_PERSISTENT' || target.options.persistKey !== target.appId ||
           !target.appId.startsWith(request.projectId + '/')) { return }
       let event: AppRefreshChain | null = null
@@ -529,7 +530,8 @@ export class HostWidgetEvents {
         if (result.effects > 0) { context.enqueue('WIDGET_EFFECT') }
         else { refresh.succeeded = true }
       } else {
-        if (!actor.hasWidgetRefresh?.() || !this.appRefreshAdmitted(refresh.request) || !refresh.current()) { return }
+        if (!actor.hasWidgetRefresh?.() || !this.appRefreshAdmitted(refresh.request) ||
+            this.appRefreshThrottled(refresh.target.appId, this.port.now()) || !refresh.current()) { return }
         let validate = (): void => {
           checkDeadline()
           if (!refresh.current()) { throw new WidgetActionValidationError('TARGET_MISMATCH') }

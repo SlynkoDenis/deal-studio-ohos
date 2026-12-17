@@ -1484,13 +1484,13 @@ export class AppActor implements HostActor {
     })
   }
 
-  resume(refresh: boolean = true): Promise<void> {
-    return this.enqueue(async (): Promise<void> => {
-      if (!this.ready() || this.mode === 'PREVIEW') { return }
+  resume(refresh: boolean = true): Promise<boolean> {
+    return this.enqueue(async (): Promise<boolean> => {
+      if (!this.ready() || this.mode === 'PREVIEW') { return false }
       let result = await this.coordinator!.resume()
       this.align()
       if (result.status === 'UNCHANGED') { await this.render(this.version()) }
-      if (refresh) { await this.refreshWidget() }
+      return refresh ? this.refreshWidget() : false
     })
   }
 

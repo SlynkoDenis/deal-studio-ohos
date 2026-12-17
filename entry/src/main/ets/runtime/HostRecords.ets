@@ -14,7 +14,7 @@ export interface HostActor extends WidgetTurnActor {
   initialize(program: ProgramRef, options: AcquireOptions, refresh?: boolean, validate?: () => void): void | Promise<void>
   promote(options: AcquireOptions): void | Promise<void>
   reconcileState(): void | Promise<void>
-  resume(refresh?: boolean): void | Promise<void>
+  resume(refresh?: boolean): boolean | void | Promise<boolean | void>
   snapshot(): string | Promise<string>
   committedState?(): StateSnapshot | null
   notifyStateSnapshot(): void | Promise<void>
