@@ -106,7 +106,7 @@ function rel(at: number, from: number): string {
   return at > 0 ? (at - from).toString() : '-'
 }
 
-/** One line per model request: `src` says who asked (gen, chat, uineeds), `round` which round of its loop. */
+/** One line per model request: `src` says who asked (gen, chat, sketch), `round` which round of its loop. */
 export function logTurn(src: string, round: number, t: TurnTiming): void {
   console.info('VERA-T turn src=' + src + ' round=' + round.toString() +
     ' firstByte=' + rel(t.firstByteAt, t.sentAt) +

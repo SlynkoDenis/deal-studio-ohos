@@ -3,7 +3,6 @@
 'use strict'
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
-const compose = loadVera('VeraSectionCompose')
 const {deepseek} = loadVera('DeepSeekEngine')
 const {settings} = loadVera('SettingsStore')
 const C = loadVera('VeraComposition')
@@ -18,12 +17,9 @@ const rowsAnswer = {title: 'Books', section2_items: [['Dune', 'Sand.'], ['Emma',
 const lower = 'return query.length() === 0 || strings.contains(strings.toLowerCase(label), strings.toLowerCase(query));'
 deepseek.extractTemplateContent = async () => JSON.stringify(Object.assign({holes: {rowMatches2: lower}}, rowsAnswer))
 
-function jev(sections, layout) {
-  const answers = {}
-  sections.forEach((k, i) => { answers['section' + (i + 1)] = {choice: k, confidence: 0.9} })
-  if (layout) answers.__LAYOUT__ = {choice: layout, confidence: 0.9}
-  for (const k of ['needs_integration', 'needs_real_data', 'needs_search_or_form', 'needs_live_ticking', 'needs_multiple_counters', 'needs_multiple_series', 'needs_logic']) answers['veto.' + k] = {noul: 0}
-  return compose.readSectionPick(JSON.stringify({answers}))
+// The blocks of a screen in order, 'none' for an empty slot, as the removed section pick handed them over.
+function blocks(kinds, layout) {
+  return {sections: kinds.filter(k => k !== 'none').map(kind => ({kind})), layout: layout || 'stack'}
 }
 // A record for the given kinds, the way the composer stores one: the master list carries the rule a model wrote for it.
 const built = async (outcome) => {
@@ -45,7 +41,7 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
 
 ;(async () => {
   // the record rebuilds what the pipeline built, holes and layout included
-  let b = await built(jev(['filter_box', 'master_list', 'detail_view', 'none'], 'master_detail'))
+  let b = await built(blocks(['filter_box', 'master_list', 'detail_view', 'none'], 'master_detail'))
   assert.equal(b.action, 'template'); assert.equal(b.layout, 'master_detail')
   let c = C.compositionFromJson(b.composition)
   assert.deepEqual(c.kinds(), ['filter_box', 'master_list', 'detail_view'])
@@ -56,7 +52,7 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
   assert.equal(C.compositionFromJson(b.composition.replace('master_list', 'no_such_kind')), null)
 
   // a one-block screen
-  b = await built(jev(['checklist', 'none', 'none', 'none']))
+  b = await built(blocks(['checklist', 'none', 'none', 'none']))
   const check = C.compositionFromJson(b.composition)
   assert.deepEqual(check.kinds(), ['checklist']); assert.equal(C.composeFrom(check), b.source)
 
@@ -80,7 +76,7 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
   let six = ['key_facts', 'metrics', 'note', 'rating', 'timer'].reduce((acc, k) => C.applyEdit(acc, edit(C.OP_ADD, '', k)), check)
   assert.equal(six.kinds().length, 6); assert.equal(C.applyEdit(six, edit(C.OP_ADD, '', 'spotlight')), null)
   // a layout: removing the detail drops the layout to the stack, holes of the kept blocks survive a move
-  const md = C.compositionFromJson((await built(jev(['filter_box', 'master_list', 'detail_view'], 'master_detail'))).composition)
+  const md = C.compositionFromJson((await built(blocks(['filter_box', 'master_list', 'detail_view'], 'master_detail'))).composition)
   const noDetail = C.applyEdit(md, edit(C.OP_REMOVE, 'detail_view'))
   assert.equal(noDetail.layout, 'stack'); assert.deepEqual(noDetail.kinds(), ['filter_box', 'master_list'])
   assert.equal(C.applyEdit(md, edit(C.OP_TOP, 'detail_view')), null, 'no moves inside a layout')

@@ -283,7 +283,6 @@ async function sideCallsOverlap() {
     const sketch = observe(engine.extractSketch('system', 'sketch', text => sketchText.push(text)))
     const template = observe(engine.extractTemplateContent('system', 'template', 100))
     await until(() => clients.length === 3 && clients.every(c => c.body), 'side calls overlap generation')
-    assert.equal(await engine.extractUiNeeds('busy'), null, 'UI-needs retains its idle-only gate')
     assert.equal(clients.length, 3)
     assert.equal(clients[0].body.thinking.type, 'enabled')
     assert.equal(clients[1].body.thinking.type, 'disabled')
@@ -305,10 +304,6 @@ async function sideCallsOverlap() {
     assert.deepEqual(engine.getSideCalls().map(c => [c.purpose, c.inputTokens, c.ok]), [
       ['Text for the blocks', 2, true], ['Plan of needs', 3, true]
     ])
-    const uiNeeds = observe(engine.extractUiNeeds('idle'))
-    await until(() => clients[3]?.body, 'idle UI-needs starts')
-    clients[3].answer('["numeric value display"]')
-    assert.deepEqual((await promptly(uiNeeds, 'UI-needs')).value, ['numeric value display'])
   })
 }
 

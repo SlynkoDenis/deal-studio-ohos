@@ -4,7 +4,7 @@
 // if any fails, so a single broken block is still identifiable.
 const {
   assert, fragments, specOf, values, build, buildFromMaps, walk, nodes, texts, text, act, num, str, bool,
-  composeProgram, composeFragments, bindPorts, readSectionPick, expandListRows, compileVeraSource,
+  composeProgram, composeFragments, bindPorts, expandListRows, compileVeraSource,
   VirtualMachine, deserializeVbc2, UiHostEnvironment, decodeVeraUi, globals,
   FragmentSpec, StateFieldSpec, PortSpec,
 } = require('./template-fixture')
@@ -550,19 +550,6 @@ function reminders() {
   }
 
   compileVeraSource(composeProgram(['reminders', 'reminders'], globals, [valuesFor('reminders'), valuesFor('reminders')]))
-
- {
-    const body = (slot, vetoes) => {
-      const answers = {section1: {choice: 'reminders', confidence: 0.9}, 'section1.reminders.calendar': {noul: slot}}
-      for (const k of ['needs_integration', 'needs_real_data', 'needs_search_or_form', 'needs_live_ticking', 'needs_multiple_counters', 'needs_multiple_series', 'needs_logic'])
-        answers['veto.' + k] = {noul: vetoes[k] || 0}
-      return JSON.stringify({answers})
-    }
-    let o = readSectionPick(body(0.9, {needs_integration: 0.8, needs_search_or_form: 0.95}))
-    assert.equal(o.sections[0].slotValues.get(CAL), 'true'); assert.equal(o.needsLogic, false, 'calendar on: both vetoes are covered')
-    o = readSectionPick(body(0.1, {needs_integration: 0.8, needs_search_or_form: 0.95}))
-    assert.equal(o.sections[0].slotValues.get(CAL), 'false'); assert.equal(o.needsLogic, true, 'calendar off: an integration is still the model\'s'); assert.doesNotMatch(o.note, /needs_search_or_form/)
-  }
 }
 
 function ledger() {
@@ -901,17 +888,6 @@ async function timer() {
   let asked = 0
   fill = await fillHoles('countdown only', ['timer'], async () => { asked++; return reply }, buildFor, [new Map([[FINISH, 'false']])])
   assert.equal(asked, 0); assert.equal(fill.note, '')
-
-  const body = (slot, vetoes = {}) => {
-    const answers = {section1: {choice: 'timer', confidence: 0.9}, 'section1.timer.finish_action': {noul: slot}}
-    for (const k of ['needs_integration', 'needs_real_data', 'needs_search_or_form', 'needs_live_ticking', 'needs_multiple_counters', 'needs_multiple_series', 'needs_logic'])
-      answers['veto.' + k] = {noul: vetoes[k] || 0}
-    return JSON.stringify({answers})
-  }
-  let o = readSectionPick(body(0.9, {needs_integration: 0.82}))
-  assert.equal(o.sections[0].slotValues.get(FINISH), 'true'); assert.equal(o.needsLogic, false, 'a finish action is covered by the hole')
-  o = readSectionPick(body(0.1, {needs_integration: 0.82}))
-  assert.equal(o.sections[0].slotValues.get(FINISH), 'false'); assert.equal(o.needsLogic, true, 'an integration the block does not cover still goes to the model')
 }
 
 function intervalTimer() {

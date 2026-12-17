@@ -40,8 +40,8 @@ export const DEFAULT_DEEPSEEK_MODEL: string = 'deepseek-flash'
 export const DEFAULT_REASONING_EFFORT: string = 'low'
 
 /**
- * The dashscope OpenAI-compatible endpoint and the three models it fronts that
- * this app is used with, as model/label pairs across two arrays (ArkTS does not
+ * The three models the dashscope OpenAI-compatible endpoint fronts that this
+ * app is used with, as model/label pairs across two arrays (ArkTS does not
  * take to object-literal records, and the rest of the file builds Records by
  * assignment for the same reason). glm-5.2 is GLM's own model; the two
  * deepseek-v4 models are DeepSeek models served through dashscope, so
@@ -51,7 +51,6 @@ export const DEFAULT_REASONING_EFFORT: string = 'low'
  * -- the base URL is already dashscope when the picker is shown, and the stored
  * key is shared, so nothing else has to change with the selection.
  */
-export const DASHSCOPE_BASE_URL: string = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 const MODEL_CANDIDATE_MODELS: string[] = ['glm-5.2', 'deepseek-v4-flash-0731', 'deepseek-v4.1-flash-1017']
 const MODEL_CANDIDATE_LABELS: string[] = ['glm-5.2', 'ds-v4-flash', 'ds-v4.1-flash']
 
@@ -321,8 +320,6 @@ export class SettingsStore {
     return this.jevProxy
   }
 
-  hasJevProxy(): boolean { return this.getJevProxy().length > 0 }
-
   setJevProxy(url: string): void {
     if (!this.loaded) { this.load() }
     this.jevProxy = url.trim()
@@ -384,15 +381,6 @@ export class SettingsStore {
   modelCandidateModel(index: number): string { return MODEL_CANDIDATE_MODELS[index] }
 
   modelCandidateLabel(index: number): string { return MODEL_CANDIDATE_LABELS[index] }
-
-  /** Index of the active model among the candidates, or -1 if it is not one of them. */
-  currentModelIndex(): number {
-    let m = this.getModel()
-    for (let i = 0; i < MODEL_CANDIDATE_MODELS.length; i++) {
-      if (MODEL_CANDIDATE_MODELS[i] === m) { return i }
-    }
-    return -1
-  }
 
   /**
    * Pick a candidate by index. Persisted, so it survives restarts and applies to

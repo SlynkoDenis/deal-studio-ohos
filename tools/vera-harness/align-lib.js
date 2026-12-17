@@ -1,45 +1,17 @@
-// The alignment prototype, pure parts (no network): what Jev is shown when it is asked to pick blocks for a *plan*
-// rather than for the raw request, and one comparison row per prompt of the three readings that exist today --
+// The alignment prototype, pure parts (no network): one comparison row per prompt of two readings of a plan --
 //
-//   raw   Jev's section pick (VeraSectionCompose.ets) for the request as typed: what the removed blocks path did;
-//   plan  the same pick for the request plus the plan DeepSeek drew (Sketch, described by describeSketch);
 //   comp  Jev's choices for the plan (VeraCompose.ets readComposition): the composer's parts, and the sections of the
 //         plan's `ready` needs: what the agent does now;
 //   need  one Jev question per need of the plan (list, countdown, event, ready, other), whose answers include `part`
 //         (the screen's own pieces do it) and `none` (nothing ready does it, so it is written): the candidate.
 //
+// A third reading, Jev's section pick for the request as typed (the removed blocks path), went with its code.
 // The point of the prototype is to see where they disagree before any pipeline is built on one of them, so a row
-// states facts only (kinds, layout, vetoes, what is left over); it does not say which reading is right.
+// states facts only (kinds, what is left over); it does not say which reading is right.
 'use strict'
 const {loadVera} = require('./source-loader')
 
 const compose = loadVera('VeraCompose')
-const sections = loadVera('VeraSectionCompose')
-
-/**
- * The request as the section pick is asked about it when a plan exists: the person's words first, then what the plan
- * says the screen has. The words stay, because the pick's vetoes and its "real data" gate read the request itself.
- */
-function alignmentText(prompt, sketch) {
-  const plan = compose.describeSketch(sketch)
-  return plan.length === 0 ? prompt : prompt + '\n\nThe screen is planned to have:\n' + plan
-}
-
-/** What a section pick said, as plain data: the kinds in order, the layout, what fired. */
-function describePick(outcome) {
-  if (outcome === null || outcome === undefined) return null
-  const kinds = outcome.sections === null ? [] : outcome.sections.map(s => s.kind).filter(k => k !== 'none')
-  return {
-    kinds,
-    layout: outcome.layout,
-    soft: outcome.softVetoes.slice(),
-    realData: outcome.needsRealData,
-    weak: outcome.weakKinds.slice(),
-    wanted: outcome.wanted,
-    // Nothing chosen: the note says why (a hard veto, no answer, nothing above the bar).
-    why: kinds.length === 0 ? outcome.note : ''
-  }
-}
 
 /** What the composition has: the composer's own parts, the catalogue's sections for the ready needs, and what is left over. */
 function describeComposition(comp) {
@@ -117,24 +89,10 @@ function readNeedAnswers(body, needs) {
   })
 }
 
-const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
-
-/** One row: the three readings, and what differs between them. */
-function row(label, prompt, raw, plan, comp, needs = null) {
-  const r = describePick(raw), p = describePick(plan), c = describeComposition(comp)
+/** One row: the two readings, and where they differ. */
+function row(label, prompt, comp, needs = null) {
+  const c = describeComposition(comp)
   const notes = []
-  if (r !== null && p !== null) {
-    if (!same(r.kinds, p.kinds)) notes.push('the plan changes the pick: ' + (r.kinds.join('+') || 'none') + ' -> ' + (p.kinds.join('+') || 'none'))
-    if (r.layout !== p.layout) notes.push('layout ' + r.layout + ' -> ' + p.layout)
-    if (!same(r.soft, p.soft)) notes.push('vetoes ' + (r.soft.join(',') || '-') + ' -> ' + (p.soft.join(',') || '-'))
-  }
-  // The reading to hold the composition against: the plan's pick when there is one, else the request's; none when nothing was picked at all.
-  const pickKinds = p !== null ? p.kinds : r !== null ? r.kinds : null
-  if (c !== null && pickKinds !== null) {
-    // Sections the pick names that the composition does not, and the reverse: where the two builders would build different screens.
-    for (const k of pickKinds) if (!c.blocks.includes(k)) notes.push('pick has ' + k + ', composition does not')
-    for (const k of c.blocks) if (!pickKinds.includes(k)) notes.push('composition has ' + k + ', pick does not')
-  }
   if (needs !== null) {
     for (const n of needs) {
       // A section for a need the agent's composition builds with parts (or the reverse) is where the two would build different screens.
@@ -147,30 +105,26 @@ function row(label, prompt, raw, plan, comp, needs = null) {
       }
     }
   }
-  return {label, prompt, raw: r, plan: p, comp: c, needs, notes}
+  return {label, prompt, comp: c, needs, notes}
 }
 
 /** The rows as text, one block per prompt, then the counts. */
 function table(rows) {
   const out = []
-  const count = {prompts: rows.length, planChanges: 0, disagree: 0, pickOnly: 0, compOnly: 0, leftOver: 0}
+  const count = {prompts: rows.length, disagree: 0, weak: 0, leftOver: 0}
   for (const r of rows) {
     out.push(r.label + ': ' + r.prompt.slice(0, 90))
-    if (r.raw) out.push('  raw   ' + (r.raw.kinds.join('+') || 'none') + ' [' + r.raw.layout + ']' + (r.raw.soft.length ? ' soft=' + r.raw.soft.join(',') : '') + (r.raw.why ? '  (' + r.raw.why.slice(0, 70) + ')' : ''))
-    if (r.plan) out.push('  plan  ' + (r.plan.kinds.join('+') || 'none') + ' [' + r.plan.layout + ']' + (r.plan.soft.length ? ' soft=' + r.plan.soft.join(',') : ''))
     if (r.needs) out.push('  needs ' + (r.needs.length ? r.needs.map(n => n.source + ':' + (n.decision === 'section' || n.decision === 'weak' ? n.decision + ' ' + n.choice + '@' + n.p.toFixed(2) : n.decision)).join(' | ') : '(none)'))
     if (r.comp) out.push('  comp  parts=' + (r.comp.parts.join('+') || '-') + ' blocks=' + (r.comp.blocks.join('+') || '-') +
       (r.comp.custom.length ? ' custom=' + r.comp.custom.length : '') + (r.comp.unbound.length ? ' UNBOUND=' + r.comp.unbound.join('; ') : ''))
     for (const n of r.notes) out.push('  ! ' + n)
-    if (r.notes.some(n => n.startsWith('the plan changes'))) count.planChanges++
-    if (r.notes.some(n => n.includes('composition does not') || n.includes('pick does not'))) count.disagree++
-    if (r.notes.some(n => n.includes('composition does not'))) count.pickOnly++
-    if (r.notes.some(n => n.includes('pick does not'))) count.compOnly++
+    if (r.notes.some(n => n.includes('composition does not') || n.startsWith('ready need'))) count.disagree++
+    if (r.notes.some(n => n.includes('-> written'))) count.weak++
     if (r.comp && (r.comp.custom.length || r.comp.phone.length || r.comp.unbound.length)) count.leftOver++
   }
-  out.push('', 'prompts ' + count.prompts + ' | the plan changes the pick ' + count.planChanges + ' | pick and composition disagree on sections ' + count.disagree +
-    ' (pick-only ' + count.pickOnly + ', composition-only ' + count.compOnly + ') | something left over for the model to write ' + count.leftOver)
+  out.push('', 'prompts ' + count.prompts + ' | a need and the composition disagree ' + count.disagree + ' | a weak need written ' + count.weak +
+    ' | something left over for the model to write ' + count.leftOver)
   return {text: out.join('\n'), count}
 }
 
-module.exports = {NEED_BAR, standaloneKinds, needsOf, buildNeedRequest, readNeedAnswers, alignmentText, describePick, describeComposition, row, table, compose, sections}
+module.exports = {NEED_BAR, standaloneKinds, needsOf, buildNeedRequest, readNeedAnswers, describeComposition, row, table, compose}

@@ -1,50 +1,15 @@
-// align-lib.js without the network: what Jev is shown for a plan, and the comparison of the three readings (the section pick for
-// the request as typed, the same for the request plus its plan, the composition the agent builds), on the recorded plans in
-// tools/vera-harness/compose/.
+// align-lib.js without the network: the comparison of the two readings of a plan (the composition the agent builds, and one
+// Jev question per need), on the recorded plans in tools/vera-harness/compose/.
 'use strict'
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const lib = require('./align-lib')
-const {compose, sections} = lib
+const {compose} = lib
 
 const dir = path.join(__dirname, 'compose')
 const sketchOf = label => compose.parseSketch(fs.readFileSync(path.join(dir, label, 'sketch.json'), 'utf8'))
 const compositionOf = label => compose.readComposition(fs.readFileSync(path.join(dir, label, 'jev-answer.json'), 'utf8'), sketchOf(label))
-
-// A pick as Jev would give it for these kinds, in order, with the vetoes quiet unless named.
-const VETOES = ['needs_integration', 'needs_real_data', 'needs_search_or_form', 'needs_live_ticking', 'needs_multiple_counters', 'needs_multiple_series', 'needs_logic']
-function pick(kinds, fired = []) {
-  const answers = {}
-  kinds.forEach((k, i) => { answers['section' + (i + 1)] = {choice: k, confidence: 0.9} })
-  for (const v of VETOES) answers['veto.' + v] = {noul: fired.includes(v) ? 0.95 : 0}
-  return sections.readSectionPick(JSON.stringify({answers}))
-}
-
-// The plan is part of what Jev reads, after the person's words and never in place of them.
-{
-  const prompt = 'tip calculator'
-  for (const label of fs.readdirSync(dir)) {
-    const sketch = sketchOf(label)
-    assert.notEqual(sketch, null, label)
-    const text = lib.alignmentText(prompt, sketch)
-    assert.ok(text.startsWith(prompt), label)
-    assert.match(text, /The screen is planned to have:\n- /, label)
-    assert.ok(text.includes(compose.describeSketch(sketch)), label)
-  }
-  assert.equal(lib.alignmentText('x', new compose.Sketch()), 'x', 'an empty plan adds nothing')
-}
-
-// A pick as plain data.
-{
-  const d = lib.describePick(pick(['checklist', 'metrics'], ['needs_logic']))
-  assert.deepEqual(d.kinds, ['checklist', 'metrics'])
-  assert.deepEqual(d.soft, ['needs_logic'])
-  assert.equal(d.why, '')
-  const none = lib.describePick(pick([]))
-  assert.deepEqual(none.kinds, []); assert.notEqual(none.why, '', 'a pick of nothing says why')
-  assert.equal(lib.describePick(null), null)
-}
 
 // A composition as plain data, on a recorded plan: the sections Jev chose for its ready needs, and what is left to write.
 {
@@ -56,35 +21,6 @@ function pick(kinds, fired = []) {
   const todos = lib.describeComposition(compositionOf('own-todos'))
   assert.ok(todos.custom.length > 0, 'the person\'s own records are left for the model to write')
   assert.deepEqual(lib.describeComposition(compositionOf('egg')).blocks, [])
-}
-
-// The row says where the readings differ, and says nothing when they agree.
-{
-  const comp = compositionOf('sections-tipping')
-  let r = lib.row('t', 'tipping around the world', pick(['key_facts']), pick(['key_facts']), comp)
-  assert.deepEqual(r.notes, [])
-  r = lib.row('t', 'tipping around the world', pick(['key_facts']), pick(['checklist']), comp)
-  assert.ok(r.notes.some(n => /the plan changes the pick: key_facts -> checklist/.test(n)))
-  assert.ok(r.notes.some(n => /pick has checklist, composition does not/.test(n)))
-  assert.ok(r.notes.some(n => /composition has key_facts, pick does not/.test(n)))
-  r = lib.row('t', 'x', pick(['key_facts'], []), pick(['key_facts'], ['needs_logic']), comp)
-  assert.ok(r.notes.some(n => /vetoes - -> needs_logic/.test(n)))
-  // No composition (the agent had no plan): only the two picks are compared.
-  r = lib.row('t', 'x', pick(['checklist']), pick(['metrics']), null)
-  assert.ok(r.notes.every(n => !/composition/.test(n)))
-}
-
-// The table counts what the rows say.
-{
-  const rows = [
-    lib.row('same', 'a', pick(['key_facts']), pick(['key_facts']), compositionOf('sections-tipping')),
-    lib.row('moved', 'b', pick(['key_facts']), pick(['checklist']), compositionOf('sections-tipping')),
-    lib.row('left', 'c', pick([]), pick([]), compositionOf('own-todos'))
-  ]
-  const t = lib.table(rows)
-  assert.equal(t.count.prompts, 3); assert.equal(t.count.planChanges, 1); assert.equal(t.count.disagree, 1)
-  assert.equal(t.count.pickOnly, 1); assert.equal(t.count.compOnly, 1); assert.equal(t.count.leftOver, 1)
-  assert.match(t.text, /prompts 3 \| the plan changes the pick 1/)
 }
 
 // Per need: what a plan asks for that is not plainly a part, the one batched request, and how its answers are read.
@@ -120,16 +56,26 @@ function pick(kinds, fired = []) {
   // The row says where a need's section is not what the composition builds, and where a ready need's section differs.
   const comp = compositionOf('sections-tipping')
   const tipNeeds = lib.needsOf(sketchOf('sections-tipping'))
-  let r = lib.row('t', 'x', null, null, comp, lib.readNeedAnswers(answer(['key_facts', 0.9]), tipNeeds))
+  let r = lib.row('t', 'x', comp, lib.readNeedAnswers(answer(['key_facts', 0.9]), tipNeeds))
   assert.deepEqual(r.notes, [], 'the same section as the composition')
-  r = lib.row('t', 'x', null, null, comp, lib.readNeedAnswers(answer(['checklist', 0.9]), tipNeeds))
+  r = lib.row('t', 'x', comp, lib.readNeedAnswers(answer(['checklist', 0.9]), tipNeeds))
   assert.ok(r.notes.some(n => /checklist \(0\.90\), composition does not/.test(n)))
   assert.ok(r.notes.some(n => /ready need .*need=checklist composition=key_facts/.test(n)))
-  r = lib.row('t', 'x', null, null, comp, lib.readNeedAnswers(answer(['part', 0.9]), tipNeeds))
+  r = lib.row('t', 'x', comp, lib.readNeedAnswers(answer(['part', 0.9]), tipNeeds))
   assert.ok(r.notes.some(n => /ready need .*need=part composition=key_facts/.test(n)), 'a ready need Jev would build with parts')
-  r = lib.row('t', 'x', null, null, comp, lib.readNeedAnswers(answer(['key_facts', 0.3]), tipNeeds))
+  r = lib.row('t', 'x', comp, lib.readNeedAnswers(answer(['key_facts', 0.3]), tipNeeds))
   assert.ok(r.notes.some(n => /weak key_facts \(0\.30\) -> written/.test(n)))
   assert.match(lib.table([r]).text, /needs ready:weak key_facts@0\.30/)
+
+  // The table counts what the rows say.
+  const rows = [
+    lib.row('same', 'a', comp, lib.readNeedAnswers(answer(['key_facts', 0.9]), tipNeeds)),
+    lib.row('moved', 'b', comp, lib.readNeedAnswers(answer(['checklist', 0.9]), tipNeeds)),
+    lib.row('left', 'c', compositionOf('own-todos'), null)
+  ]
+  const t = lib.table(rows)
+  assert.equal(t.count.prompts, 3); assert.equal(t.count.disagree, 1); assert.equal(t.count.weak, 0); assert.equal(t.count.leftOver, 1)
+  assert.match(t.text, /prompts 3 \| a need and the composition disagree 1/)
 }
 
 console.log('align-check: ok')

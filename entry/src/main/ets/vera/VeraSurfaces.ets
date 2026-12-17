@@ -25,11 +25,6 @@ export const SURFACE_PATTERNS: string[][] = [
   ['stripes', 'segments from pole to pole, alternating the two colours'],
 ]
 
-export function surfacePattern(name: string): boolean {
-  for (let p of SURFACE_PATTERNS) { if (p[0] === name) { return true } }
-  return false
-}
-
 /** Segments round a painted sphere and from pole to pole: enough for coastlines on a planet a few centimetres across. */
 export const SURFACE_LON: number = 72
 export const SURFACE_LAT: number = 36

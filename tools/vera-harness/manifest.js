@@ -54,11 +54,9 @@ const families = [
   ['section-', 'composition'],
   ['hole-', 'composition'],
   ['port-bind-', 'composition'],
-  ['verify-', 'composition'],
   ['intent-', 'composition'],
   ['idea-deck-', 'composition'],
   ['record-', 'composition'],
-  ['coverage-eval-', 'composition'],
   ['live-', 'live'],
   ['source-', 'live'],
   ['date-field-', 'ui'],
@@ -101,11 +99,6 @@ const overrides = {
   'calendar-sdk-check.js': {
     env: ['VERA_CALENDAR_SDK_PATH'],
     family: 'ui',
-  },
-  'coverage-eval-check.js': {
-    skipOn: ['win32'],
-    family: 'composition',
-    reason: 'needs symlink support (EPERM on Windows)',
   },
 }
 

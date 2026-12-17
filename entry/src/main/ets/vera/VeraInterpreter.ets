@@ -1152,8 +1152,8 @@ function decodeInstruction(raw: Object[]): Instruction {
   let op = raw[0] as string
   let inst = new Instruction(op)
   switch (op) {
-    // The built-in demo programs (VeraPrograms.ets) were compiled when the
-    // language still had int; their whole-number constants read as numbers.
+    // Versions saved when the language still had int carry push-int; their
+    // whole-number constants read as numbers.
     case 'push-int': inst.op = 'push-number'; inst.numValue = parseInt(raw[1] as string); break
     case 'push-number': inst.numValue = raw[1] as number; break
     case 'push-string': inst.value = raw[1] as string; break

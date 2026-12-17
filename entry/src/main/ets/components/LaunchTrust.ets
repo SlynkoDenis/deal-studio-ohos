@@ -27,7 +27,7 @@ export const DEV_PARAMETER_NAMES: string[] = [
   'deepseekKey', 'cloudKey', 'apiBase', 'apiModel', 'typesafeKey', 'exaKey', 'reasoningEffort', 'veraServer', 'localJev',
   'jevProxy', 'proofSource', 'veraSurface', 'veraRefineEdit',
   'probeTarget', 'probeParams', 'probeMode', 'probeSdkTarget', 'probeSdkParams',
-  'probeSdkSearch', 'veraBenchmark', 'veraVmSafetyBenchmark', 'veraSdkEval', 'veraUiEval', 'veraUiAb',
+  'probeSdkSearch', 'veraBenchmark', 'veraVmSafetyBenchmark', 'veraSdkEval',
   'veraCompose', 'veraComposePlan', 'veraCustom', 'veraAlign', 'veraWhole',
   'veraTemplateSelect', 'worldFloorGain', 'stageTrace', 'localModel', 'codewriterBenchmarks'
 ]

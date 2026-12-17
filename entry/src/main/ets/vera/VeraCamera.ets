@@ -95,9 +95,6 @@ export class VeraCamera {
   /** The surface this camera is showing on, or '' before start. */
   surface(): string { return this.surfaceId }
 
-  /** True once the preview session is running; the shutter stays disabled until then. */
-  isStarted(): boolean { return this.started }
-
   /**
    * Opens the chosen camera and starts a preview on `surfaceId`. Safe to call
    * twice for the same surface (a re-render can re-fire XComponent.onLoad); a
