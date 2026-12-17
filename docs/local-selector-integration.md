@@ -99,8 +99,8 @@ hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps localJev 1
 hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps localJev 0
 ```
 
-The phone's **Settings > Jev selector** now offers **TypeSafe**, **LLM approximation**
-(configured cloud model through JevProxy), and **Local experimental** (embedded model).
+The phone's **Settings > 2 Blocks** now offers **jev-latest** (Cloud · TypeSafe), the configured
+cloud model (Cloud, through JevProxy), and the **Local Jev model** (On the phone · Experimental; named once loaded).
 This explicit choice persists across restarts and applies to generation and structural
 edits. The page shows missing credentials and local loading/readiness; the local option
 is labeled uncalibrated. Generation-provider settings are separate. There is no automatic

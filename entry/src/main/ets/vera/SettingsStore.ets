@@ -383,6 +383,11 @@ export class SettingsStore {
    */
   providerLabel(): string {
     if (this.useLocalModel()) { return 'On-device' }
+    return this.cloudProviderLabel()
+  }
+
+  /** providerLabel() for the cloud model, whether or not the model on the phone stands in for it (a new screen's plan is the cloud's). */
+  cloudProviderLabel(): string {
     let url = this.getBaseUrl()
     if (url.indexOf('deepseek.com') >= 0) { return 'DeepSeek' }
     if (url.indexOf('dashscope.aliyuncs.com') >= 0 || url.indexOf('aliyuncs.com') >= 0) { return 'DashScope' }
@@ -401,12 +406,20 @@ export class SettingsStore {
   }
 
   /** 'sk-...abcd' — enough to tell whether the key arrived, useless if leaked. */
-  maskedKey(): string {
-    let key = this.getApiKey()
-    if (key.length === 0) { return '(no key)' }
-    if (key.length <= 7) { return 'sk-...' }
-    return key.substring(0, 3) + '...' + key.substring(key.length - 4)
-  }
+  maskedKey(): string { return maskKey(this.getApiKey()) }
+
+  /** maskedKey() for the TypeSafe key. */
+  maskedSelectorKey(): string { return maskKey(this.getSelectorKey()) }
+
+  /** maskedKey() for the Exa key. */
+  maskedExaKey(): string { return maskKey(this.getExaKey()) }
+}
+
+/** The first three and last four characters of a key: the only form of one ever shown or logged. */
+function maskKey(key: string): string {
+  if (key.length === 0) { return '(no key)' }
+  if (key.length <= 7) { return 'sk-...' }
+  return key.substring(0, 3) + '...' + key.substring(key.length - 4)
 }
 
 export const settings: SettingsStore = new SettingsStore()

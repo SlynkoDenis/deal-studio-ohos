@@ -12,6 +12,17 @@ export class LocalJev {
   statusNote(): string { return this.note }
   identity(): string { return this.source }
 
+  /** The model the bundle reported when it loaded ('model' in its status), or '' before that. */
+  modelName(): string {
+    if (this.source.length === 0) { return '' }
+    try {
+      let model = (JSON.parse(this.source) as Record<string, Object>)['model']
+      return typeof model === 'string' ? model as string : ''
+    } catch (_e) {
+      return ''
+    }
+  }
+
   prepare(): Promise<void> {
     if (this.loading !== null) { return this.loading! }
     this.note = 'loading'
