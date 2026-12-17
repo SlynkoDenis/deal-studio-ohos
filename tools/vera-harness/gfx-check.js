@@ -475,12 +475,16 @@ const gfxRetained = {
       evidence: ['o.children = children', "if (depth > MAX_GFX_DEPTH) { throw new RuntimeTrap('R0028', 'groups nest at most ' + MAX_GFX_DEPTH.toString() + ' deep') }"]}
   ],
   review: {
-    benchmark: 'D p2Validate reads decoded ops and discards the fresh outer list; p2Fingerprint serializes VM fields and queued effect metadata, not retained op fields. Synthetic pointer inputs are fresh local VM allocations; no borrowed payload writes, native effect dispatch, effect callback execution or native lifetime changes'
+    benchmark: 'D p2Validate reads decoded ops and discards the fresh outer list; p2Fingerprint serializes VM fields and queued effect metadata, not retained op fields. Synthetic pointer inputs are fresh local VM allocations; no borrowed payload writes, native effect dispatch, effect callback execution or native lifetime changes',
+    WidgetClock: 'Discovery only: scanFunction reads Instruction.op to follow widget bytecode; it does not access retained graphics payloads'
   },
   discovery: {
     'components/VeraPreview.ets': 'aa261fc71c4bf362006f4f86acf13a940da91bf78d9fe62bf6dc285a9e4690e8',
     'runtime/AppActor.ets': '493a11298735c81823d729a7791788274732ec53f97946f89746b7fe48ee8dc3',
-    'runtime/InProcessHost.ets': 'ca74bd07a578fe62f05ae8a3c506a1b440a5dfb67205a547007c56d04242079f',
+    'runtime/HostPublication.ets': '0cef6368637cb5a8d6ab8b64bd46dd593621646a78b81eb50e232f613b6e2d1e',
+    'runtime/HostRecords.ets': '0cef6368637cb5a8d6ab8b64bd46dd593621646a78b81eb50e232f613b6e2d1e',
+    'runtime/InProcessHost.ets': '58c4156f2c6f7b337baaab9d64423138f925977e0a8fce190cf95a990ebb0d46',
+    'runtime/WidgetActionValidation.ets': '58c4156f2c6f7b337baaab9d64423138f925977e0a8fce190cf95a990ebb0d46',
     'vera/agent/AgentAppContract.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'vera/GfxPaint.ets': 'f9c697b9f74b0e4feab21291138c372355f1586414194abcb11b6ca8387d63fc',
     'vera/VeraCompiler.ets': 'f38f16a67164204b49cf03b8116a30b3caaf2c8999c9ac3601df0e71b5225779',
@@ -488,7 +492,8 @@ const gfxRetained = {
     'vera/VeraComposition.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'vera/VeraGfx.ets': '54938169d8b30cc18424224429b8091f2669c137ac8590b329d6f0d42a8ec175',
     'vera/VeraInterpreter.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
-    'vera/VeraLiveWidget.ets': 'c19c080855ab7ae67f729999b945dce7ed255e1de717db5dc02ea3bf66060bef',
+    'runtime/WidgetFrameBuilder.ets': '57f342bdf480c72c1df7c681283d9b6444b4413ead3749c2347508a568743f72',
+    'vera/VeraLiveWidget.ets': 'e05070240fcf1c58e3e254d7d517bf090cb5a5e16a0d3f2435e0e3591325a629',
     'vera/VeraLook3D.ets': 'd23f585db49f69dbff43faadceb9b52376623a5284c1efd7812aa31733e174c7',
     'vera/VeraMovingPart.ets': '3b29c1dcf6e520e37f7a97b8f670bd084a6454b5a247c2fdd46331ba06f0a6ce',
     'vera/VeraScene.ets': '3d2867bbc6496d3f3059b8341213e7df17fc81ce255d1eafd5425215137c75c3',
@@ -498,12 +503,13 @@ const gfxRetained = {
     'vera/VeraUi.ets': '268fd6aef1bb2b55e08663ba4dd50c21f85d66ad541a18751412aa06208a2e26',
     'vera/VeraUiCatalog.ets': '98148ad19d13898ee56b4ea8f51ff0d500d441cc412d0824603ee0cf675275e5',
     'vera/VeraWidgetRefine.ets': '86e598c94ca8f364bd2f5b58750169c6a98a07070805966bf2f5d71d99d92ed5',
+    'vera/WidgetClock.ets': '76e59ed9333f4cd11e4d1b44e7d659f1ee868b364f43354a2c89d5eb6443916d',
     'widget/CardView.ets': 'b30572f2098106e152b3b4736dab6df301739fcc5e0a6fe8e7114679cff8cedf'
   },
   inventory: {
     'components/VeraPreview.ets': [3, 15, '2d20b6c9b6c38109f5ad60d9948967fade431cfeaa71420a2a1c2c0246a53acb'],
     'runtime/AppActor.ets': [1, 2, '042951ddc09800a9261a3bb64b951a7ffead278089674fa719bc9bc30d4db684'],
-    'runtime/InProcessHost.ets': [1, 17, '0666c8d6fc96df58356d54b7da505332e3c9a0d84902b1ca4a09b7df97366185'],
+    'runtime/HostPublication.ets': [1, 17, '23b71a4ae8e2d6f4c2ccada5528abe440c00531456092ec10b622f9589862fa1'],
     'vera/agent/AgentAppContract.ets': [1, 1, '87c02519200ea73a7ef3272403db286783388d94b9870fe7e9fe7fb9b903374a'],
     'vera/GfxPaint.ets': [11, 175, 'f6e6ff552ed462cb94f2b8c4fd21c7d0158adde6d9e1d72277694737170be346'],
     'vera/VeraCompiler.ets': [1, 32, '3d6491a196a7c186a4fed829b000f2dea8f5f555ef444db5469aa6881116cc6d'],
@@ -511,7 +517,7 @@ const gfxRetained = {
     'vera/VeraComposition.ets': [1, 1, '846a331726589eacb8fac53829a43ff473145f99972d2731bde898c9f87b305a'],
     'vera/VeraGfx.ets': [8, 174, '9a8b7207f8ef42eb4c314e48cc11b58e2cc1d343352e065b8bbb6d49193ef7f7'],
     'vera/VeraInterpreter.ets': [3, 3, '7783b4022979ebd4b16bf077ce14501d0d89147993716d93af12e02ae87d0965'],
-    'vera/VeraLiveWidget.ets': [2, 109, '826f48ce97ffe76aa16dada8c6e3341ca328a8ad866e6430357b8cb722c3a4f1'],
+    'runtime/WidgetFrameBuilder.ets': [2, 114, '5f3613ff3413ab0bb168079b66bdd7c4455c9f7978613ced78865bfa421d0008'],
     'vera/VeraMovingPart.ets': [7, 112, '73a9eb20459b8ea6c1635db9d6428cac1e635b7f22fdb592680397edbfde5cf8'],
     'vera/VeraSearchBenchmark.ets': [1, 1, '9f687e6b8f612c67a8f14c3afc49e7172d71dcc62c25d71e7abcfa46bf7976f9'],
     'vera/VeraSmoke.ets': [1, 1, '0f172a3226f3452b8f950f120e7afd326ca6a5bf698764338e8706fe99c6cf11'],

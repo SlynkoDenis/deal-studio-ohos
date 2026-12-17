@@ -1175,7 +1175,7 @@ test('same-key replacement recovery rebinds lower versions and fences old incarn
   await pump()
   const record = f.h.registry.get(persistKey)
   const subscriber = f.p.subscriber
-  const firstOwner = f.h.deliveryOwner(record)
+  const firstOwner = f.h.publication.deliveryOwner(record)
   const firstFrame = f.frames.at(-1)
   const firstSnapshot = f.events.filter(event => event.type === 'onStateSnapshot').at(-1).values
   const firstEffect = f.events.filter(event => event.type === 'onEffectRequest').at(-1).values[0]
@@ -1185,7 +1185,7 @@ test('same-key replacement recovery rebinds lower versions and fences old incarn
     () => subscriber.onStateSnapshot(...firstSnapshot),
     () => subscriber.onEffectRequest({ ...firstEffect, effectId: 9998 }),
     () => subscriber.onError('handler', 'first incarnation trap', 9998)
-  ]) f.h.deliver(record, callback, firstOwner)
+  ]) f.h.publication.deliver(record, callback, firstOwner)
   const firstDeliveries = record.deliveries
   record.deliveries = null
   const previous = compile({ initial: 10, effect: true })
@@ -1211,7 +1211,7 @@ test('same-key replacement recovery rebinds lower versions and fences old incarn
     () => subscriber.onError('handler', 'old incarnation trap', 9999),
     () => subscriber.onError('state', 'STATE_RECOVERY')
   ]
-  for (const callback of staleCallbacks) f.h.deliver(record, callback)
+  for (const callback of staleCallbacks) f.h.publication.deliver(record, callback)
   const staleDeliveries = record.deliveries
   record.deliveries = null
   const file = '/preview-host-fixture/vera/' + persistKey + '.state.json'
@@ -1304,11 +1304,11 @@ for (const reuse of [false, true]) test('paused old VIEW cannot seed replacement
   const oldVersion = f.p.publicationVersion
   const record = f.h.registry.get(persistKey)
   const oldActor = record.actor
-  const owner = f.h.deliveryOwner(record)
+  const owner = f.h.publication.deliveryOwner(record)
   const subscriber = f.p.subscriber
   const staleFrame = { ...f.frames.at(-1), frameSeq: 9999, appliedSeq: 9999 }
   record.deliveries = []
-  f.h.deliver(record, () => subscriber.onViewFrame(staleFrame), owner)
+  f.h.publication.deliver(record, () => subscriber.onViewFrame(staleFrame), owner)
   const late = record.deliveries
   record.deliveries = null
   const program = compile({ initial: 42, ticker: 1000, surface: true, animated: true, effect: true })
@@ -2204,7 +2204,7 @@ for (const restart of [false, true]) test('backpressured preview coalescing pres
       assert(g.p.posts[0].draws.every(draw => draw.surfaceRevision === revision))
       g.p.surfaces.get(second).ready = false
       await record.actor.frameHandlers(['tick', 'tick'], 16)
-      await g.h.render(record, false)
+      await g.h.publication.render(record, false)
       assert(g.p.surfaceRevision > revision)
       assert.equal(g.p.posts.length, 1)
       assert.deepEqual(g.p.posts[0].draws.map(draw => [draw.nodeId, draw.entry, draw.surfaceRevision]),
@@ -2317,7 +2317,7 @@ test('surface down and move flush fields without stopping ticker timers', async 
       if (change === 'before-move') {
         const record = g.h.registry.get(g.p.handle.appId)
         await record.actor.frameHandlers(['tick', 'tick'], 16)
-        await g.h.render(record, false)
+        await g.h.publication.render(record, false)
         assert(g.p.surfaceRevision > revision)
       } else now += 100
     } finally {

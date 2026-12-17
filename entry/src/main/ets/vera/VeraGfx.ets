@@ -107,7 +107,7 @@ export const GFX_FUNCTIONS: GfxFunction[] = [
   new GfxFunction('drift', [new GfxParam('direction', 'string'), new GfxParam('speed', 'string'), new GfxParam('shapes', 'shapes')], 'shape',
     'shapes that keep moving and never stop -- clouds drifting, fish swimming, rain or snow falling, stars streaming: they are a tile the size ' +
     'of the picture that slides on and on towards direction ("left", "right", "up", "down") at speed ("slow", "medium", "fast") and comes back ' +
-    'in from the other side, so spread them over the whole picture; on a home-screen card it is the one thing that moves without a touch. ' +
+    'in from the other side, so spread them over the whole picture; on a home-screen card this is continuous renderer motion, not handler execution. ' +
     'Only among the shapes the draw function returns, at most 2 in a picture'),
   new GfxFunction('repeat', [num('columns'), num('rows'), num('dx'), num('dy'), new GfxParam('shapes', 'shapes')], 'shape',
     'shapes drawn columns x rows times, each copy dx further right and dy further down than the one before (the first where the shapes ' +

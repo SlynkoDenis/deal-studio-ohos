@@ -6,7 +6,7 @@ import { app } from '../components/AppStyle'
 import { tileTint } from '../components/ProjectRows'
 import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
 import { settingsMenuItem } from '../components/SettingsEntry'
-import { widgetStatus, WIDGET_READY, WIDGET_NONE, WIDGET_NEEDS_RUN } from '../vera/WidgetStatus'
+import { widgetStatus, WIDGET_READY, WIDGET_NONE, WIDGET_NEEDS_RUN, WIDGET_NEEDS_UPDATE } from '../vera/WidgetStatus'
 
 /** A project in the list, with what its widget is: the card draws the latest version (LiveFormService). */
 class BindRow {
@@ -61,9 +61,9 @@ export struct WidgetBindPage {
     } catch (e) { this.error = (e as Error).message }
   }
 
-  /** No widget yet: make one, for this card. */
+  /** No usable widget: make one, for this card. */
   private make(row: BindRow): void {
-    if (row.kind !== WIDGET_NONE) { return }
+    if (row.kind !== WIDGET_NONE && row.kind !== WIDGET_NEEDS_UPDATE) { return }
     let p = new AppRouteParams()
     p.projectId = row.project.id
     p.baseVersionId = row.latestId
@@ -74,6 +74,7 @@ export struct WidgetBindPage {
 
   private note(kind: string): string {
     if (kind === WIDGET_NONE) { return 'Make' }
+    if (kind === WIDGET_NEEDS_UPDATE) { return 'Fix' }
     if (kind === WIDGET_NEEDS_RUN) { return 'Not ready' }
     return 'Not available'
   }
@@ -94,7 +95,7 @@ export struct WidgetBindPage {
             }, (row: BindRow) => 'ready-' + row.project.id)
           }
           if (this.others.length > 0) {
-            ListItem() { this.heading('No widget yet — tap to make one') }
+            ListItem() { this.heading('No usable widget yet — tap to make one') }
             ForEach(this.others, (row: BindRow) => {
               ListItem() { this.row(row, this.note(row.kind)) }
             }, (row: BindRow) => 'other-' + row.project.id)

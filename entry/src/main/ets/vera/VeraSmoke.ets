@@ -157,7 +157,11 @@ export function smokeRun(compiled: CompileResult, requireContent: boolean = true
     let card = checkWidget(compiled.vbc2)
     if (card.length > 0) {
       return 'The app\'s home-screen widget (function widget and what it calls) no longer works: ' + card +
-        '\nKeep the widget working with the card-safe components and limits; change it only as far as the request needs.'
+        '\nKeep the widget within the card-safe components and limits; change it only as far as the request needs. ' +
+        'Make widget and its draw helpers pure and deterministic from committed state and size: no state mutation, clock ' +
+        'or ambient randomness, handlers or effects. Periodic Form redraw runs no refresh or action handlers. ' +
+        'Only Main runs app open/foreground refresh and accepted actions. Request at most one Vera.Source.fetch with a result ' +
+        'handler per turn and no other effects; Main executes it after commit. Do not rely on periodic background refresh.'
     }
   }
   return ''

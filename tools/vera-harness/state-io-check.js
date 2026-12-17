@@ -22,6 +22,8 @@ let cryptoFailure
 let cryptoCalls = []
 let poolAdapter
 let workerDepth = 0
+const snapshotTimers = new Map()
+let nextTimer = 0
 
 class PoolAdapter {
   constructor() {
@@ -44,6 +46,8 @@ class PoolAdapter {
         assert(Array.isArray(list))
         this.transfer = list
       }
+      onExecutionSucceeded(callback) { this.succeeded = callback }
+      onExecutionFailed(callback) { this.failed = callback }
     }
   }
   execute(task, priority) {
@@ -64,12 +68,21 @@ class PoolAdapter {
       assert.equal(original.commit.payload.byteLength, 0, 'owned buffer detached at execution submission')
     }
     if (original.publication) assert.notEqual(args[2].publication, original.publication)
+    if (original.entryJson !== undefined) {
+      assert.equal(typeof original.entryJson, 'string')
+      assert.deepEqual(Object.keys(args[1]), ['format'])
+      assert.deepEqual(Object.keys(args[2]).sort(), ['operationId', 'kind', 'appId', 'dimension', 'entryJson', 'checkStored'].sort())
+      assert.equal(args[2].entryJson, original.entryJson)
+    }
     let resolve, reject
     const promise = new Promise((yes, no) => { resolve = yes; reject = no })
     const entry = { task, args, resolve, reject, started: false, finished: false }
     this.executions.push(entry)
     this.events.push('submit:' + args[2].operationId)
-    if (task.plan.rejectBefore || task.plan.rejectLate) reject(Error('unconfirmed asynchronous submission'))
+    if (task.plan.rejectBefore || task.plan.rejectLate) {
+      reject(Error('unconfirmed asynchronous submission'))
+      if (task.plan.rejectBefore && task.failed) { entry.finished = true; queueMicrotask(task.failed) }
+    }
     if (!task.plan.hold && !task.plan.rejectBefore && !task.plan.rejectLate) queueMicrotask(() => this.finish(entry))
     return promise
   }
@@ -78,10 +91,12 @@ class PoolAdapter {
     entry.started = true
     this.events.push('start:' + entry.args[2].operationId)
     workerDepth++
+    let succeeded = false
     try {
       const value = entry.task.fn(...entry.args)
       const reply = entry.task.plan.reply ? entry.task.plan.reply(value) : value
       const cloned = structuredClone(reply)
+      succeeded = true
       if (entry.task.plan.rejectAfter) entry.reject(Error('worker result lost'))
       else entry.resolve(cloned)
     } catch (error) { entry.reject(error) }
@@ -89,6 +104,8 @@ class PoolAdapter {
       workerDepth--
       entry.finished = true
       this.events.push('finish:' + entry.args[2].operationId)
+      const terminal = succeeded ? entry.task.succeeded : entry.task.failed
+      if (terminal && !entry.task.plan.noTerminal) terminal()
     }
   }
 }
@@ -279,9 +296,10 @@ const cryptoFramework = { createMd(algorithm) {
 } }
 const cache = new Map()
 const imports = []
+const systemDateTime = { TimeType: { STARTUP: 0 }, getUptime: () => require('node:perf_hooks').performance.now() }
 function load(file) {
   file = path.resolve(file)
-  assert(['StateIo.ets', 'StateFileFormat.ets', 'StateIoTaskPool.ets'].map(name => path.join(root, name)).includes(file), 'forbidden source import: ' + file)
+  assert(['StateIo.ets', 'StateFileFormat.ets', 'StateIoTaskPool.ets', 'WidgetSnapshotStore.ets', 'WidgetSnapshotIo.ets', 'WidgetStateReader.ets'].map(name => path.join(root, name)).concat(path.join(root, '../widget/CardModel.ets')).includes(file), 'forbidden source import: ' + file)
   if (cache.has(file)) return cache.get(file).exports
   const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8').replace(/^@Concurrent\s*$/gm, ''), {
     fileName: file.replace(/\.ets$/, '.ts'),
@@ -295,9 +313,7 @@ function load(file) {
   const importer = name => {
     imports.push(name)
     if (name === '@kit.CoreFileKit') return { fileIo: filesystem }
-    if (name === '@kit.BasicServicesKit') return { systemDateTime: {
-      TimeType: { STARTUP: 0 }, getUptime: () => require('node:perf_hooks').performance.now()
-    } }
+    if (name === '@kit.BasicServicesKit') return { systemDateTime }
     if (name === '@ohos.fileio') return { default: legacyFilesystem }
     if (name === '@kit.ArkTS') return { util, taskpool: {
       get Task() { return poolAdapter.Task },
@@ -308,7 +324,9 @@ function load(file) {
     if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name + '.ets'))
     throw Error('Forbidden dependency: ' + name)
   }
-  new Function('require', 'module', 'exports', compiled.outputText)(importer, module, module.exports)
+  new Function('require', 'module', 'exports', 'setTimeout', 'clearTimeout', compiled.outputText)(importer, module, module.exports,
+    (fn, ms) => { assert.equal(ms, 6000); const id = ++nextTimer; snapshotTimers.set(id, fn); return id },
+    id => snapshotTimers.delete(id))
   return module.exports
 }
 function createWorkerFixture(stateRoot, observe = () => {}, fault = () => '') {
@@ -1563,7 +1581,9 @@ async function asyncTest(name, run) {
     assert(active.rules.every(rule => rule.remaining === 0 || (rule.remaining === Infinity && rule.hits > 0)))
     assert.equal(cryptoFailure, null)
     assert(!imports.some(name => /VM|Interpreter|Actor/.test(name)))
+    assert.equal(snapshotTimers.size, 0)
   } catch (issue) { error = issue }
+  snapshotTimers.clear()
   poolAdapter = null
   if (error) {
     failures.push({ name, error })
@@ -1995,6 +2015,47 @@ async function checkTaskPool() {
     await lane.close()
   })
 
+  await asyncTest('pool / queued commit submission guard refuses without execution and leaves lane healthy', async () => {
+    const original = seed()
+    const backup = fileText()
+    active.put(BAK, backup)
+    const lane = pool()
+    poolAdapter.plans.push({ hold: true })
+    const waiting = lane.readHeader(APP)
+    await tick()
+    const prior = poolAdapter.executions[0]
+    const input = request({ payload: buffer(payload('refused')), backupPolicy: backupPolicy({ eligible: true }) })
+    let expired = false, guardCalls = 0, priorFinished = false, settled = false
+    const refused = lane.commit(input, () => {
+      guardCalls++
+      priorFinished = prior.finished
+      if (expired) throw Error('expired before submission')
+    }).then(reply => { settled = true; return reply })
+    const queued = lane.readHeader(APP)
+    await tick()
+    assert.equal(guardCalls, 0)
+    assert.equal(settled, false)
+    assert.equal(poolAdapter.executions.length, 1)
+    expired = true
+    poolAdapter.finish(prior)
+    assert.equal((await waiting).revision, 7)
+    assert.deepEqual(await refused, { operationId: input.operationId,
+      result: { status: 'FAILED', code: 'STATE_UNAVAILABLE', stage: 'submission-guard' } })
+    assert.equal(guardCalls, 1)
+    assert(priorFinished, 'guard runs only after the held task finishes')
+    assert.equal((await queued).revision, 7)
+    assert.deepEqual(poolAdapter.executions.map(entry => entry.args[2].kind), ['readHeader', 'readHeader'])
+    assert.equal(active.text(MAIN), original)
+    assert.equal(active.text(BAK), backup)
+    noWrites()
+    noTemps()
+    await lane.whenIdle()
+    const retry = await lane.commit(request({ operationId: input.operationId }))
+    assertMeasured(retry.result, { status: 'COMMITTED', revision: 8, backup: 'SKIPPED' })
+    assert.equal(decode().encodedState, SMALL)
+    await lane.close()
+  })
+
   for (const mode of ['createError', 'transferError', 'submitError']) {
     for (const kind of ['commit', 'publishGeneration', 'load', 'readHeader']) await asyncTest('pool / synchronous ' + mode + ' ' + kind + ' safe refusal queue continues', async () => {
       seed()
@@ -2190,7 +2251,802 @@ async function checkTaskPool() {
     await lane.close()
   })
 
-  console.log('state-io-check: ' + passed + ' passed, ' + failures.length + ' failed, ' + (passed + failures.length) + ' total; storage passed=' + storagePassed + '; task-pool passed=' + (passed - storagePassed) + '; source modules=' + cache.size + ', VM modules=0')
+  const poolPassed = passed - storagePassed
+  const { WidgetStateReader } = load(path.join(root, 'WidgetStateReader.ets'))
+  const snapshot = () => [...active.nodes].map(([file, node]) => [file, node.id, node.kind, node.mtime, node.owner, Buffer.from(node.data)])
+  const readerOnly = () => {
+    readOnlyTrace()
+    assert(!active.trace.some(event => event.path === BAK || event.path === LOCK))
+    for (const event of active.trace.filter(event => event.op === 'open')) assert.equal(event.flags & 3, modes.READ_ONLY)
+  }
+  await asyncTest('reader / exact worker DTO context MAIN only no locks and owned readonly result', async () => {
+    seed({}, LARGE)
+    active.put(BAK, 'foreign backup')
+    active.put(LOCK, 'foreign stable lock')
+    const before = snapshot(), reader = new WidgetStateReader(ROOT)
+    let observed, observedHeader
+    const originalClone = global.structuredClone
+    global.structuredClone = (...args) => {
+      const cloned = originalClone(...args)
+      if (args[0]?.kind === 'readCommitted' && args[0]?.load) { observed = cloned.load; observedHeader = cloned.load.header }
+      return cloned
+    }
+    poolAdapter.plans.push({ hold: true })
+    const pending = reader.readCommitted(APP, STAMP)
+    assert.equal(active.trace.length, 0)
+    assert.equal(poolAdapter.executions.length, 1)
+    const entry = poolAdapter.executions[0]
+    assert.equal(entry.task.fn.name, 'widgetStateReadTask')
+    assert.equal(entry.args[0], ROOT)
+    assert.deepEqual(entry.args[1], OPTIONS)
+    assert.deepEqual(Object.keys(entry.args[2]).sort(), ['operationId', 'kind', 'appId', 'expectedStamp'].sort())
+    assert.equal(entry.args[2].kind, 'readCommitted')
+    assert.equal(entry.args[2].appId, APP)
+    assert.equal(entry.args[2].expectedStamp, STAMP)
+    assert.deepEqual(entry.task.transfer, [])
+    assert.deepEqual(Object.keys(reader).sort(), ['root', 'sequence'])
+    let result
+    try { poolAdapter.finish(entry); result = await pending }
+    finally { global.structuredClone = originalClone }
+    assert.equal(result.kind, 'READY')
+    assert.equal(result.source, 'MAIN')
+    assert.equal(result.recovered, false)
+    assert.equal(result.lockWaitMs, undefined)
+    assert.equal(result.encodedState, LARGE)
+    assert.notEqual(result, observed)
+    assert.notEqual(result.header, observedHeader)
+    result.header.revision = 999
+    result.kind = 'LOST'
+    assert.equal((await reader.readCommitted(APP, STAMP)).header.revision, 7)
+    assert.deepEqual(snapshot(), before)
+    readerOnly()
+    const source = fs.readFileSync(path.join(root, 'WidgetStateReader.ets'), 'utf8')
+    assert.match(source, /@Concurrent\s+function widgetStateReadTask/)
+    assert.match(source, /Promise<WidgetLoadResult>/)
+    for (const name of ['kind', 'header', 'revision', 'payloadHash']) assert.match(source, new RegExp('readonly ' + name + '[?:]'))
+    assert(!/StateIoTaskPool|StateManager|AppActor|Object\.freeze/.test(source))
+  })
+
+  for (const variant of ['legacy', 'legacy-mismatch', 'mismatch', 'missing', 'backup-only', 'corrupt', 'invalid-utf8', 'hash-mismatch', 'wrong-identity', 'unavailable']) {
+    await asyncTest('reader / read-only ' + variant, async () => {
+      if (variant === 'legacy' || variant === 'legacy-mismatch') active.put(MAIN, JSON.stringify({ stamp: variant === 'legacy' ? STAMP : 'other', value: JSON.parse(SMALL) }))
+      else if (variant === 'invalid-utf8') active.put(MAIN, Buffer.from([0xc3, 0x28]))
+      else if (variant === 'hash-mismatch') active.put(MAIN, fileText().replace('hello', 'HELLO'))
+      else if (variant === 'mismatch') seed({ stamp: 'other' })
+      else if (variant === 'corrupt') active.put(MAIN, '{')
+      else if (variant === 'wrong-identity') seed({ appId: 'other/app' })
+      else if (variant === 'unavailable') { seed(); active.fail('open', event => event.path === MAIN, 13900012) }
+      if (variant !== 'missing') active.put(BAK, fileText())
+      active.put(LOCK, 'unavailable writer lock')
+      const lock = active.nodes.get(LOCK)
+      lock.owner = 444
+      const before = snapshot()
+      const result = await new WidgetStateReader(ROOT).readCommitted(APP, STAMP)
+      lock.owner = null
+      const expected = { legacy: 'READY', 'legacy-mismatch': 'READY', mismatch: 'READY', missing: 'ABSENT', 'backup-only': 'ABSENT',
+        corrupt: 'LOST', 'invalid-utf8': 'LOST', 'hash-mismatch': 'LOST', 'wrong-identity': 'LOST', unavailable: 'UNAVAILABLE' }[variant]
+      assert.equal(result.kind, expected)
+      if (variant === 'legacy') { assert.equal(result.format, 'LEGACY'); assert.equal(result.header, undefined); assert.equal(result.encodedState, SMALL) }
+      if (variant === 'mismatch' || variant === 'legacy-mismatch') { assert.equal(result.matchingStamp, false); assert.equal(result.encodedState, undefined) }
+      if (variant === 'unavailable') assert.equal(result.code, 'STATE_UNAVAILABLE')
+      lock.owner = 444
+      assert.deepEqual(snapshot(), before)
+      lock.owner = null
+      readerOnly()
+    })
+  }
+
+  await asyncTest('reader / decoder construction failure preserves read-only error code and stage', async () => {
+    seed()
+    const before = snapshot(), reader = new WidgetStateReader(ROOT)
+    const create = util.TextDecoder.create
+    util.TextDecoder.create = () => { throw Error('decoder unavailable') }
+    try {
+      assert.deepEqual(await reader.readCommitted(APP, STAMP),
+        { kind: 'UNAVAILABLE', code: 'STATE_SERIALIZATION_FAILED', stage: 'readonly-main-decoder' })
+    } finally { util.TextDecoder.create = create }
+    assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+    assert.deepEqual(snapshot(), before)
+    readerOnly()
+  })
+
+  await asyncTest('reader / invalid inputs fail closed without task or IO', async () => {
+    for (const value of ['relative', '/a/../b', '/a/./b', '/a\0b', null, undefined, 5]) {
+      assert.deepEqual(await new WidgetStateReader(value).readCommitted(APP, STAMP),
+        { kind: 'UNAVAILABLE', code: 'STATE_VALIDATION_FAILED', stage: 'widget-read-input' })
+    }
+    const reader = new WidgetStateReader(ROOT)
+    for (const value of ['bad', '../app', 'project/..', '/app', 'project/app/extra', 'project/evil\\path', 'project/evil\0path', null, 5]) {
+      assert.equal((await reader.readCommitted(value, STAMP)).code, 'STATE_VALIDATION_FAILED')
+    }
+    for (const value of [null, undefined, 5, 'bad\0stamp']) assert.equal((await reader.readCommitted(APP, value)).code, 'STATE_VALIDATION_FAILED')
+    assert.equal(active.trace.length, 0)
+    assert.equal(poolAdapter.tasks.length, 0)
+    seed({ stamp: '' })
+    assert.equal((await reader.readCommitted(APP, '')).matchingStamp, true)
+    readerOnly()
+  })
+
+  await asyncTest('reader / held actor and held reads never serialize independent reads', async () => {
+    seed()
+    const lane = pool(), reader = new WidgetStateReader(ROOT)
+    poolAdapter.plans.push({ hold: true })
+    const actor = lane.load(APP, STAMP)
+    await tick()
+    const actorEntry = poolAdapter.executions[0]
+    poolAdapter.plans.push({ hold: true })
+    const first = reader.readCommitted(APP, STAMP)
+    const firstEntry = poolAdapter.executions[1]
+    assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+    assert.equal((await new WidgetStateReader(ROOT).readCommitted(APP, STAMP)).kind, 'READY')
+    assert.equal(poolAdapter.executions.length, 4)
+    assert.equal(actorEntry.finished, false)
+    assert.equal(firstEntry.finished, false)
+    const ids = poolAdapter.executions.slice(1, 3).map(entry => entry.args[2].operationId)
+    assert.equal(new Set(ids).size, ids.length)
+    poolAdapter.finish(firstEntry)
+    assert.equal((await first).kind, 'READY')
+    readerOnly()
+    poolAdapter.finish(actorEntry)
+    await actor
+    await lane.close()
+  })
+
+  for (const mode of ['createError', 'transferError', 'submitError', 'rejectBefore', 'rejectAfter', 'rejectLate', 'serialization']) {
+    await asyncTest('reader / ' + mode + ' stays safe and does not poison future reads', async () => {
+      seed()
+      const before = snapshot(), reader = new WidgetStateReader(ROOT)
+      poolAdapter.plans.push(mode === 'serialization' ? { reply: reply => ({ ...reply, fn: () => {} }) } : { [mode]: true })
+      const result = await reader.readCommitted(APP, STAMP)
+      assert.deepEqual(result, { kind: 'UNAVAILABLE', code: ['createError', 'transferError', 'submitError'].includes(mode) ?
+        'STATE_TASK_SUBMIT_FAILED' : 'STATE_READ_FAILED', stage: ['createError', 'transferError', 'submitError'].includes(mode) ?
+        'widget-read-submit' : 'widget-read-execute' })
+      assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+      if (mode === 'rejectLate') poolAdapter.finish(poolAdapter.executions.find(entry => !entry.finished))
+      assert.deepEqual(snapshot(), before)
+      readerOnly()
+    })
+  }
+
+  const malformedReplies = [
+    ['null', () => null], ['array', () => []], ['wrong-id', value => ({ ...value, operationId: 'wrong' })],
+    ['wrong-kind', value => ({ ...value, kind: 'load' })], ['extra-reply', value => ({ ...value, result: undefined })],
+    ['missing-load', value => ({ operationId: value.operationId, kind: value.kind })]
+  ]
+  for (const [name, change] of [
+    ['backup', value => { value.source = 'BAK' }], ['recovered', value => { value.recovered = true }],
+    ['wrong-match', value => { value.matchingStamp = false }], ['wrong-stamp', value => { value.stamp = 'wrong' }],
+    ['missing-payload', value => { delete value.encodedState }], ['payload-type', value => { value.encodedState = [] }],
+    ['extra', value => { value.writer = true }], ['lock-wait', value => { value.lockWaitMs = 0 }],
+    ['undefined-lock-wait', value => { value.lockWaitMs = undefined }], ['ready-code', value => { value.code = undefined }],
+    ['ready-stage', value => { value.stage = undefined }], ['header-null', value => { value.header = null }],
+    ['header-identity', value => { value.header.appId = 'other/app' }], ['header-schema', value => { value.header.schemaVersion = 2 }],
+    ['header-format', value => { value.header.format = 3 }], ['header-revision', value => { value.header.revision = -1 }],
+    ['header-generation', value => { value.header.vmGeneration = NaN }], ['header-length', value => { value.header.payloadLength = 1.5 }],
+    ['header-counter-max', value => { value.header.revision = Number.MAX_SAFE_INTEGER }],
+    ['header-hash', value => { value.header.payloadHash = 'sha256:bad' }], ['header-extra', value => { value.header.extra = undefined }],
+    ['legacy-with-header', value => { value.format = 'LEGACY' }], ['no-recovered', value => { delete value.recovered }],
+    ['stamp-nul', value => { value.stamp = '\0'; value.matchingStamp = false; delete value.encodedState }]
+  ]) malformedReplies.push([name, reply => { change(reply.load); return reply }])
+  for (const load of [null, [], {}, { kind: 'READY' }, { kind: 'ABSENT', recovered: false }, { kind: 'ABSENT', code: undefined },
+    { kind: 'LOST', code: 'STATE_COMMIT_UNCERTAIN', stage: 'bad' }, { kind: 'UNAVAILABLE', code: 'STATE_LOCK_UNAVAILABLE', stage: 'bad' },
+    { kind: 'UNAVAILABLE', code: 'STATE_WRITE_FAILED', stage: 'bad' }, { kind: 'UNAVAILABLE', code: 'native failure', stage: 'bad' },
+    { kind: 'UNAVAILABLE', code: 'STATE_READ_FAILED', stage: '' }, { kind: 'UNAVAILABLE', code: 'STATE_READ_FAILED', stage: 1 },
+    { kind: 'FENCED_COMMIT' }, { kind: 'UNAVAILABLE', code: 'STATE_READ_FAILED', stage: 'bad', extra: undefined }]) {
+    malformedReplies.push(['load ' + JSON.stringify(load), reply => ({ ...reply, load })])
+  }
+  for (const [name, reply] of malformedReplies) {
+    await asyncTest('reader / rejects malformed reply ' + name, async () => {
+      seed()
+      const before = snapshot(), reader = new WidgetStateReader(ROOT)
+      poolAdapter.plans.push({ reply })
+      const result = await reader.readCommitted(APP, STAMP)
+      assert.equal(result.kind, 'UNAVAILABLE')
+      assert.equal(result.code, 'STATE_READ_FAILED')
+      assert.equal(result.stage, ['null', 'array', 'wrong-id', 'wrong-kind', 'extra-reply'].includes(name) ?
+        'widget-read-correlation' : 'widget-read-result')
+      assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+      assert.deepEqual(snapshot(), before)
+      readerOnly()
+    })
+  }
+  await asyncTest('reader / mismatch cannot smuggle payload and native faults leave future reads usable', async () => {
+    seed()
+    const reader = new WidgetStateReader(ROOT)
+    poolAdapter.plans.push({ reply: reply => { reply.load.matchingStamp = false; reply.load.stamp = 'other'; return reply } })
+    assert.equal((await reader.readCommitted(APP, STAMP)).code, 'STATE_READ_FAILED')
+    for (const op of ['open', 'read', 'stat']) {
+      active.fail(op, event => event.path === MAIN)
+      const result = await reader.readCommitted(APP, STAMP)
+      assert.equal(result.kind, 'UNAVAILABLE')
+      assert.equal(result.code, 'STATE_READ_FAILED')
+      assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+    }
+    readerOnly()
+  })
+  await asyncTest('reader / only committed reader executes in exact TaskPool context and worker exceptions are safe', async () => {
+    seed()
+    const original = StateIo.prototype.readCommittedReadOnly
+    const originals = new Map(['load', 'recoverLost', 'readHeader', 'commit', 'publishGeneration', 'removeStateFilesKeepingStableLocks']
+      .map(name => [name, StateIo.prototype[name]]))
+    let calls = 0, shouldThrow = false
+    for (const name of originals.keys()) StateIo.prototype[name] = () => assert.fail('reader invoked writer/actor method ' + name)
+    StateIo.prototype.readCommittedReadOnly = function(appId, expectedStamp) {
+      assert.equal(workerDepth, 1)
+      const entry = poolAdapter.executions.find(entry => entry.started && !entry.finished)
+      assert(entry)
+      assert.equal(entry.task.fn.name, 'widgetStateReadTask')
+      assert.equal(entry.args[2].kind, 'readCommitted')
+      assert.equal(appId, APP)
+      assert.equal(expectedStamp, STAMP)
+      calls++
+      if (shouldThrow) throw Object.assign(Error('unsafe native diagnostic'), { code: 123, stage: '/private/path' })
+      return original.call(this, appId, expectedStamp)
+    }
+    try {
+      const reader = new WidgetStateReader(ROOT)
+      assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+      shouldThrow = true
+      assert.deepEqual(await reader.readCommitted(APP, STAMP),
+        { kind: 'UNAVAILABLE', code: 'STATE_READ_FAILED', stage: 'widget-read-worker' })
+      shouldThrow = false
+      assert.equal((await reader.readCommitted(APP, STAMP)).kind, 'READY')
+      assert.equal(calls, 3)
+    } finally {
+      StateIo.prototype.readCommittedReadOnly = original
+      for (const [name, value] of originals) StateIo.prototype[name] = value
+    }
+    readerOnly()
+  })
+  const readerPassed = passed - storagePassed - poolPassed
+  const { WidgetSnapshotStore, WidgetSnapshotReader } = load(path.join(root, 'WidgetSnapshotStore.ets'))
+  const { LiveFrame, CardNode, cardFrameBytes, CARD_DELIVERY_RESERVE_BYTES } = load(path.join(root, '../widget/CardModel.ets'))
+  const CACHE_ROOT = '/el1-cache'
+  const cacheFile = (appId = APP, size = 2) => CACHE_ROOT + '/' + encodeURIComponent(appId) + '.' + size + '.widget.json'
+  const cacheFrame = (revision = 7, size = 2, appId = APP) => {
+    const frame = new LiveFrame()
+    frame.icon = ''
+    frame.projectId = appId.split('/')[0]
+    frame.versionId = appId.split('/')[1]
+    frame.dimension = size
+    frame.live = true
+    frame.title = '缓存 café'
+    frame.sourceVersion = { vmGeneration: 3, revision, versionId: frame.versionId, stamp: STAMP, stateDigest: 'sha256:' + 'a'.repeat(64) }
+    const node = new CardNode()
+    node.key = '0'
+    node.kind = 'text'
+    node.text = 'cached'
+    frame.nodes = [node]
+    return frame
+  }
+  const cacheStore = () => { active.put(CACHE_ROOT, '', 'dir'); return new WidgetSnapshotStore(CACHE_ROOT) }
+  const formRead = (reader, appId = APP, size = 2) => {
+    const adapter = poolAdapter
+    poolAdapter = null
+    try { return reader.read(appId, size) } finally { poolAdapter = adapter }
+  }
+  const cached = (appId = APP, size = 2) => JSON.parse(active.text(cacheFile(appId, size)))
+  const cacheOnly = () => {
+    assert(!active.trace.some(event => ['fsync', 'tryLock', 'locked', 'unlock', 'list', 'mkdir'].includes(event.op)))
+    assert(active.trace.every(event => !event.path || event.path.startsWith(CACHE_ROOT + '/')))
+    noTemps()
+  }
+
+  await asyncTest('cache / explicit EL1 root is required and never inferred or created', async () => {
+    assert.throws(() => new WidgetSnapshotStore())
+    assert.throws(() => new WidgetSnapshotReader())
+    const store = new WidgetSnapshotStore('/missing-el1')
+    assert.equal(await store.read(APP, 2), null)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'FAILED')
+    assert(!active.nodes.has('/missing-el1'))
+    assert(active.trace.every(event => event.path.startsWith('/missing-el1/')))
+    assert(!active.trace.some(event => ['write', 'rename', 'mkdir'].includes(event.op)))
+  })
+
+  await asyncTest('cache / successful delivery precondition excludes no cards and every failure', async () => {
+    const store = cacheStore()
+    for (const count of [0, -1, NaN, Infinity, 1.5, true, undefined]) {
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), count), 'INELIGIBLE')
+    }
+    assert.equal(poolAdapter.tasks.length, 0)
+    assert.equal(active.trace.length, 0)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+    const previous = active.text(cacheFile())
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 0), 'INELIGIBLE')
+    assert.equal(active.text(cacheFile()), previous)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 2), 'WRITTEN')
+    const entry = cached()
+    assert.deepEqual(Object.keys(entry), ['format', 'appId', 'versionId', 'dimension', 'sourceVersion', 'at', 'frame'])
+    assert.equal(entry.format, 1)
+    assert.equal(entry.sourceVersion.revision, 8)
+    assert.deepEqual(entry.sourceVersion, entry.frame.sourceVersion)
+    cacheOnly()
+  })
+
+  await asyncTest('cache / delivered LEGACY frames round-trip with an empty digest until the first commit', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    for (const size of [2, 3, 4]) {
+      const frame = cacheFrame(0, size)
+      frame.sourceVersion.stateDigest = ''
+      assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'WRITTEN')
+      assert.deepEqual((await store.read(APP, size)).frame, structuredClone(frame))
+      assert.deepEqual(formRead(reader, APP, size).frame, structuredClone(frame))
+      const invalid = cacheFrame(1, size)
+      invalid.sourceVersion.stateDigest = ''
+      assert.equal(await store.writeAfterDelivery(APP, invalid, 1), 'INVALID')
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(1, size), 1), 'WRITTEN')
+      assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'STALE')
+      assert.equal(formRead(reader, APP, size).sourceVersion.revision, 1)
+    }
+    cacheOnly()
+  })
+
+  await asyncTest('cache / pending and stored revisions monotonic independently per dimension', async () => {
+    const store = cacheStore()
+    poolAdapter.plans.push({ hold: true })
+    const first = store.writeAfterDelivery(APP, cacheFrame(10), 1)
+    await tick()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(9), 1), 'STALE')
+    const second = store.writeAfterDelivery(APP, cacheFrame(11), 1)
+    const otherDimension = store.writeAfterDelivery(APP, cacheFrame(1, 3), 1)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(10), 1), 'STALE')
+    await tick()
+    assert.equal(poolAdapter.executions.length, 1)
+    poolAdapter.finish()
+    assert.equal(await first, 'WRITTEN')
+    assert.equal(await second, 'WRITTEN')
+    assert.equal(await otherDimension, 'WRITTEN')
+    const reopened = new WidgetSnapshotStore(CACHE_ROOT)
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(10), 1), 'STALE')
+    assert.equal(cached().sourceVersion.revision, 11)
+    assert.equal(cached(APP, 3).sourceVersion.revision, 1)
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(11), 1), 'WRITTEN')
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(0, 4), 1), 'WRITTEN')
+    const ids = poolAdapter.executions.map(entry => entry.args[2].operationId)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.deepEqual(poolAdapter.events, ids.flatMap(id => ['submit:' + id, 'start:' + id, 'finish:' + id]))
+    cacheOnly()
+  })
+
+  await asyncTest('cache / owned input and fresh Main and Form reads do not alias', async () => {
+    const store = cacheStore()
+    poolAdapter.plans.push({ hold: true })
+    const frame = cacheFrame()
+    const surface = { kind: 'surface', handler: 'pointer', width: 100, height: 80 }
+    frame.actions = [{ kind: 'fixed', handler: 'tap', value: 2 }, surface]
+    const saving = store.writeAfterDelivery(APP, frame, 1)
+    frame.sourceVersion.revision = 99
+    frame.nodes[0].text = 'changed'
+    frame.actions[0].value = 99
+    await tick()
+    poolAdapter.finish()
+    assert.equal(await saving, 'WRITTEN')
+    const first = await store.read(APP, 2)
+    assert.equal(first.sourceVersion.revision, 7)
+    assert.equal(first.frame.nodes[0].text, 'cached')
+    assert.equal(first.frame.actions[0].value, 2)
+    assert.deepEqual(first.frame.actions[1], surface)
+    first.sourceVersion.revision = 111
+    first.frame.nodes[0].text = 'alias'
+    const second = await store.read(APP, 2)
+    assert.equal(second.sourceVersion.revision, 7)
+    assert.equal(second.frame.nodes[0].text, 'cached')
+    active.trace = []
+    const before = [...active.nodes].map(([file, node]) => [file, node.id, Buffer.from(node.data)])
+    const reader = new WidgetSnapshotReader(CACHE_ROOT)
+    assert.deepEqual(Object.getOwnPropertyNames(WidgetSnapshotReader.prototype).sort(), ['constructor', 'read'])
+    assert.equal(reader.writeAfterDelivery, undefined)
+    const read = formRead(reader)
+    assert.deepEqual(read.frame.actions[1], surface)
+    assert.notEqual(read.sourceVersion, read.frame.sourceVersion)
+    read.frame.actions[0].value = 123
+    assert.equal(formRead(reader).frame.actions[0].value, 2)
+    assert.deepEqual([...active.nodes].map(([file, node]) => [file, node.id, Buffer.from(node.data)]), before)
+    readOnlyTrace()
+    cacheOnly()
+  })
+
+  await asyncTest('cache / partial IO atomically publishes complete bytes with unique temp', async () => {
+    const store = cacheStore()
+    active.maxWrite = 17
+    active.maxRead = 11
+    for (const revision of [7, 8]) assert.equal(await store.writeAfterDelivery(APP, cacheFrame(revision), 1), 'WRITTEN')
+    assert.equal((await store.read(APP, 2)).sourceVersion.revision, 8)
+    const opens = active.trace.filter(event => event.op === 'open' && isTemp(event))
+    assert.equal(opens.length, 2)
+    assert.notEqual(opens[0].path, opens[1].path)
+    for (const event of opens) {
+      assert.equal(event.flags, modes.CREATE | modes.WRITE_ONLY | modes.NOFOLLOW)
+      assert.equal(event.mode, undefined)
+      assert.equal(event.legacy, false)
+    }
+    assert.equal(active.trace.filter(event => event.op === 'rename').length, 2)
+    cacheOnly()
+  })
+
+  for (const fault of ['open', 'write', 'zero', 'negative', 'too-large', 'fraction', 'close', 'rename']) {
+    await asyncTest('cache / atomic ' + fault + ' fault preserves prior entry and future writes', async () => {
+      const store = cacheStore()
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+      const previous = active.text(cacheFile())
+      if (['zero', 'negative', 'too-large', 'fraction'].includes(fault)) {
+        active.once(event => event.op === 'write', event => ({ zero: 0, negative: -1, 'too-large': event.length + 1, fraction: 1.5 })[fault])
+      } else active.fail(fault, event => ['open', 'close', 'write'].includes(fault) ? isTemp(event) : true)
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'FAILED')
+      assert.equal(active.text(cacheFile()), previous)
+      noTemps()
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(9), 1), 'WRITTEN')
+      cacheOnly()
+    })
+  }
+
+  await asyncTest('cache / failed pending revision releases admission without rolling back stored revision', async () => {
+    const store = cacheStore()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(5), 1), 'WRITTEN')
+    poolAdapter.plans.push({ hold: true })
+    active.fail('rename')
+    const newer = store.writeAfterDelivery(APP, cacheFrame(10), 1)
+    await tick()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'STALE')
+    poolAdapter.finish(poolAdapter.executions.find(entry => !entry.finished))
+    assert.equal(await newer, 'FAILED')
+    assert.equal(cached().sourceVersion.revision, 5)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'WRITTEN')
+    const old = cacheFrame(7)
+    old.sourceVersion.vmGeneration = 999
+    assert.equal(await store.writeAfterDelivery(APP, old, 1), 'STALE')
+    const same = cacheFrame(8)
+    same.sourceVersion.vmGeneration = 1
+    assert.equal(await store.writeAfterDelivery(APP, same, 1), 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 8)
+    cacheOnly()
+  })
+
+  await asyncTest('cache / read and write diagnostics contain only metadata', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    const records = [], levels = ['debug', 'info', 'warn']
+    const loggers = levels.map(level => console[level])
+    const uptime = systemDateTime.getUptime, dateNow = Date.now
+    let monotonic = 100, wall = 1700000000000
+    for (const level of levels) console[level] = message => records.push({level, ...JSON.parse(message)})
+    systemDateTime.getUptime = () => (monotonic += 7)
+    Date.now = () => wall
+    try {
+      assert.equal(await store.read(APP, 2), null)
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(6), 1), 'STALE')
+      wall += 1000
+      assert(await store.read(APP, 2))
+      assert(formRead(reader))
+      poolAdapter.plans.push({ reply: reply => ({ ...reply, entryJson: '{}' }) })
+      assert.equal(await store.read(APP, 2), null)
+    } finally {
+      levels.forEach((level, index) => { console[level] = loggers[index] })
+      systemDateTime.getUptime = uptime
+      Date.now = dateNow
+    }
+    assert.deepEqual(records.map(({durationMs, snapshotAgeMs, ...record}) => {
+      assert.equal(durationMs, 7)
+      assert.equal(snapshotAgeMs, record.result === 'READY' ? 1000 : record.result === 'WRITTEN' ? 0 : undefined)
+      return record
+    }), [
+      ['debug', 'READ', 'MISSING'], ['info', 'WRITE', 'WRITTEN'], ['info', 'WRITE', 'STALE'],
+      ['debug', 'READ', 'READY'], ['debug', 'READ', 'READY'], ['warn', 'READ', 'FAILED']
+    ].map(([level, kind, result]) => ({level, event: 'WIDGET_SNAPSHOT_' + kind, result, appId: APP, dimension: 2})))
+    cacheOnly()
+  })
+
+  await asyncTest('cache / invalid read replies return misses', async () => {
+    const store = cacheStore()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(10), 1), 'WRITTEN')
+    const previous = active.text(cacheFile())
+    for (const reply of [value => ({ ...value, kind: 'write' }), value => ({ ...value, operationId: 'wrong' }),
+      value => ({ ...value, entryJson: '{}' }), value => ({ ...value, status: 'MISSING' }),
+      value => ({ ...value, entryJson: undefined }), () => null]) {
+      poolAdapter.plans.push({ reply })
+      assert.equal(await store.read(APP, 2), null)
+    }
+    assert.equal((await store.read(APP, 2)).sourceVersion.revision, 10)
+    active.trace = []
+    active.fail('read')
+    assert.equal(formRead(new WidgetSnapshotReader(CACHE_ROOT)), null)
+    readOnlyTrace()
+    assert.equal(active.text(cacheFile()), previous)
+    cacheOnly()
+  })
+
+  await asyncTest('cache / temp symlink is neither followed nor unlinked', async () => {
+    const store = cacheStore()
+    const oldUuid = util.generateRandomUUID
+    util.generateRandomUUID = () => 'collision'
+    const foreign = cacheFile() + '.collision.tmp'
+    active.put(foreign, 'foreign', 'symlink')
+    try {
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'FAILED')
+      assert.equal(active.text(foreign), 'foreign')
+      assert(!active.trace.some(event => event.op === 'unlink' && event.path === foreign))
+    } finally { util.generateRandomUUID = oldUuid }
+    active.nodes.delete(foreign)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+    cacheOnly()
+  })
+
+  await asyncTest('cache / malformed frames source versions and identity never submit', async () => {
+    const store = cacheStore()
+    const invalid = [null, {}, { ...cacheFrame(), live: false }, { ...cacheFrame(), sourceVersion: undefined },
+      { ...cacheFrame(), actions: undefined }, { ...cacheFrame(), nodes: [{}] }]
+    for (const change of [frame => { frame.sourceVersion.revision = -1 }, frame => { frame.sourceVersion.vmGeneration = NaN },
+      frame => { frame.sourceVersion.versionId = 'other' }, frame => { frame.sourceVersion.stateDigest = 'bad' },
+      frame => { frame.sourceVersion.stateDigest = '' }, frame => { frame.sourceVersion.stamp = 8 },
+      frame => { frame.sourceVersion.extra = true }, frame => { frame.versionId = 'wrong' },
+      frame => { frame.projectId = 'wrong' }, frame => { frame.dimension = 5 }, frame => { frame.nodes[0].kind = 'web' },
+      frame => { frame.nodes[0].text = 'x'.repeat(257) }, frame => { frame.nodes[0].size = Infinity },
+      frame => { frame.nodes[0].children = [null] }, frame => { frame.actions = [{ kind: 'fixed', handler: 'x', value: NaN }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: -1, height: 2 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 0 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: Infinity, height: 2 }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: NaN }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 2, down: 'down' }] },
+      frame => { frame.actions = [{ kind: 'surface', handler: 'x', width: 2, height: 2, up: 'up' }] }]) {
+      const frame = cacheFrame(); change(frame); invalid.push(frame)
+    }
+    for (const frame of invalid) assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'INVALID')
+    for (const appId of ['bad', '../app', 'project/..', '/app', 'project/app/extra', 'project/evil\\path', 'project/evil\0path']) {
+      assert.equal(await store.writeAfterDelivery(appId, cacheFrame(), 1), 'INVALID')
+      assert.equal(await store.read(appId, 2), null)
+    }
+    assert.equal(poolAdapter.tasks.length, 0)
+    assert.equal(active.trace.length, 0)
+    for (const root of ['relative', '/a/../b', '/a\0b']) {
+      assert.throws(() => new WidgetSnapshotStore(root))
+      assert.throws(() => new WidgetSnapshotReader(root))
+    }
+  })
+
+  await asyncTest('cache / compact card byte boundary reserves delivery metadata while expanded frame can exceed it', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    const frameLimit = 8000 - CARD_DELIVERY_RESERVE_BYTES
+    const frame = cacheFrame()
+    frame.title = ''
+    const titleLength = frameLimit - cardFrameBytes(frame)
+    frame.title = 'x'.repeat(titleLength)
+    assert.equal(cardFrameBytes(frame), 7872)
+    assert(Buffer.byteLength(JSON.stringify(frame)) > 8000)
+    assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'WRITTEN')
+    assert.equal(cardFrameBytes((await store.read(APP, 2)).frame), frameLimit)
+    assert.equal(cardFrameBytes(formRead(reader).frame), frameLimit)
+    const good = active.text(cacheFile()), oversized = JSON.parse(good)
+    oversized.frame.title += 'x'
+    active.put(cacheFile(), JSON.stringify(oversized))
+    assert.equal(await store.read(APP, 2), null)
+    assert.equal(formRead(reader), null)
+    active.put(cacheFile(), good)
+    frame.title += 'x'
+    assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'INVALID')
+    frame.title = '界'.repeat(2700)
+    assert.equal(await store.writeAfterDelivery(APP, frame, 1), 'INVALID')
+    assert.equal(cached().frame.title.length, titleLength)
+    cacheOnly()
+  })
+
+  await asyncTest('cache / missing corrupt invalid UTF8 oversize wrong identity and envelope are read-only misses', async () => {
+    const store = cacheStore(), reader = new WidgetSnapshotReader(CACHE_ROOT)
+    assert.equal(await store.read(APP, 2), null)
+    assert.equal(formRead(reader), null)
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+    const good = active.text(cacheFile())
+    const samples = ['{', '', Buffer.from([0xc3, 0x28]), ' '.repeat(24577)]
+    for (const change of [entry => { entry.format = 2 }, entry => { entry.appId = 'else/app' },
+      entry => { entry.versionId = 'other' }, entry => { entry.dimension = 3 }, entry => { entry.at = -1 },
+      entry => { entry.sourceVersion.revision++ }, entry => { entry.frame.live = false },
+      entry => { entry.frame.nodes = [{}] }, entry => { entry.frame.title = 'x'.repeat(8001) },
+      entry => { entry.frame.sourceVersion.stateDigest = 'bad' }, entry => { entry.extra = true }]) {
+      const entry = JSON.parse(good); change(entry); samples.push(JSON.stringify(entry))
+    }
+    for (const sample of samples) {
+      active.put(cacheFile(), sample)
+      active.trace = []
+      assert.equal(await store.read(APP, 2), null)
+      assert.equal(formRead(reader), null)
+      readOnlyTrace()
+      if (bytes(sample).length > 24576) assert(!active.trace.some(event => event.op === 'read'))
+    }
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'WRITTEN')
+    for (const count of [0, -1, 1.5, 99999]) {
+      active.once(event => event.op === 'read', () => count)
+      assert.equal(await store.read(APP, 2), null)
+    }
+    cacheOnly()
+  })
+
+  for (const mode of ['createError', 'transferError', 'submitError', 'rejectBefore', 'rejectAfter', 'rejectLate', 'wrong-id', 'bad-status', 'extra-field', 'serialization']) {
+    await asyncTest('cache / ' + mode + ' cannot poison next write or overlap unfinished task', async () => {
+      const store = cacheStore()
+      const plan = mode === 'wrong-id' ? { reply: reply => ({ ...reply, operationId: 'wrong' }) } :
+        mode === 'bad-status' ? { reply: reply => ({ ...reply, status: 'COMMIT_UNCERTAIN' }) } :
+        mode === 'extra-field' ? { reply: reply => ({ ...reply, writer: true }) } :
+        mode === 'serialization' ? { reply: reply => ({ ...reply, fn: () => {} }) } : { [mode]: true }
+      poolAdapter.plans.push(plan)
+      let settled = false
+      const first = store.writeAfterDelivery(APP, cacheFrame(7), 1).then(value => { settled = true; return value })
+      const next = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+      await tick()
+      if (mode === 'rejectLate') {
+        assert.equal(settled, true)
+        assert.equal(await next, 'FAILED')
+        assert.equal(await new WidgetSnapshotStore(CACHE_ROOT + '/').writeAfterDelivery(APP, cacheFrame(9, 4), 1), 'FAILED')
+        assert.equal(poolAdapter.executions.length, 1)
+        poolAdapter.finish(poolAdapter.executions[0])
+      }
+      assert.equal(await first, 'FAILED')
+      assert.equal(await (mode === 'rejectLate' ? store.writeAfterDelivery(APP, cacheFrame(8), 1) : next), 'WRITTEN')
+      assert.equal(cached().sourceVersion.revision, 8)
+      const lane = pool()
+      assert.equal((await lane.commit(request({ pre: { appId: APP, vmGeneration: 1, baseRevision: 0 } }))).result.status, 'COMMITTED')
+      await lane.close()
+      noTemps()
+    })
+  }
+
+  for (const noTerminal of [false, true]) {
+    await asyncTest('cache / timeout bounds caller without releasing uncertain worker, missing terminal=' + noTerminal, async () => {
+      const store = cacheStore()
+      poolAdapter.plans.push(noTerminal ? { noTerminal: true } : { hold: true })
+      let settled = false
+      const first = store.writeAfterDelivery(APP, cacheFrame(), 1).then(value => { settled = true; return value })
+      const queued = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+      await tick()
+      assert.equal(settled, false)
+      assert.equal(snapshotTimers.size, 1)
+      for (const fire of [...snapshotTimers.values()]) fire()
+      await tick()
+      assert.equal(settled, true)
+      assert.equal(await first, 'FAILED')
+      assert.equal(await queued, 'FAILED')
+      assert.equal(await new WidgetSnapshotStore(CACHE_ROOT + '/').writeAfterDelivery(APP, cacheFrame(9, 4), 1), 'FAILED')
+      assert.equal(poolAdapter.executions.length, 1)
+      assert.equal(await store.writeAfterDelivery('other/app', cacheFrame(1, 2, 'other/app'), 1), 'WRITTEN')
+      const entry = poolAdapter.executions[0]
+      if (noTerminal) entry.task.succeeded()
+      else poolAdapter.finish(entry)
+      assert.equal(await store.writeAfterDelivery(APP, cacheFrame(8), 1), 'WRITTEN')
+      assert.equal(cached().sourceVersion.revision, 8)
+      cacheOnly()
+    })
+  }
+
+  await asyncTest('cache / purge and sweep remove app snapshots, orphan temps, and dead projects in workers', async () => {
+    const store = cacheStore()
+    const other = 'other/app', dead = 'dead/ver'
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(), 1), 'WRITTEN')
+    assert.equal(await store.writeAfterDelivery(other, cacheFrame(1, 2, other), 1), 'WRITTEN')
+    assert.equal(await store.writeAfterDelivery(dead, cacheFrame(1, 3, dead), 1), 'WRITTEN')
+    const orphan = cacheFile(APP) + '.00000000-0000-0000-0000-000000000000.tmp'
+    const orphan2 = cacheFile(other) + '.11111111-1111-1111-1111-111111111111.tmp'
+    active.put(orphan, 'orphan')
+    active.put(orphan2, 'orphan')
+    const before = active.trace.length
+    const purging = store.purge('project/', false)
+    assert.equal(active.trace.length, before, 'cleanup does not perform synchronous main-thread IO')
+    await purging
+    assert.equal(active.nodes.has(cacheFile(APP)), false)
+    assert.equal(active.nodes.has(orphan), false)
+    assert.equal(active.nodes.has(cacheFile(other)), true)
+    await store.sweep(appId => { assert.equal(workerDepth, 0); return appId === other })
+    assert.equal(active.nodes.has(cacheFile(dead)), false)
+    assert.equal(active.nodes.has(orphan2), false)
+    assert.equal(active.nodes.has(cacheFile(other)), true)
+    assert.equal(await store.read(APP, 2), null)
+  })
+
+  await asyncTest('cache / purge fences active and queued writes across stores and permits revision reset', async () => {
+    const store = cacheStore(), reopened = new WidgetSnapshotStore(CACHE_ROOT + '//')
+    const sibling = APP + '.more'
+    assert.equal(await store.writeAfterDelivery(sibling, cacheFrame(7, 2, sibling), 1), 'WRITTEN')
+    poolAdapter.plans.push({ hold: true })
+    const activeWrite = store.writeAfterDelivery(APP, cacheFrame(7), 1)
+    await tick()
+    const queued = reopened.writeAfterDelivery(APP, cacheFrame(8), 1)
+    const purging = reopened.purge(APP, true)
+    const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 2, 'cleanup and reset wait for the accepted worker')
+    poolAdapter.finish()
+    assert.equal(await activeWrite, 'WRITTEN')
+    assert.equal(await queued, 'FAILED')
+    await purging
+    assert.equal(await reset, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 0)
+    assert.equal(cached(sibling).sourceVersion.revision, 7)
+    assert.equal(poolAdapter.executions.filter(entry => entry.args[2].entryJson !== undefined).length, 3)
+    await store.purge('project/', false)
+    assert.equal(active.nodes.has(cacheFile()), false)
+    assert.equal(active.nodes.has(cacheFile(sibling)), false)
+    assert.equal(await reopened.writeAfterDelivery(APP, cacheFrame(0), 1), 'WRITTEN')
+  })
+
+  for (const mode of ['timeout', 'rejectLate', 'noTerminal']) {
+    await asyncTest('cache / purge waits for actual termination after ' + mode, async () => {
+      const store = cacheStore()
+      poolAdapter.plans.push(mode === 'timeout' ? { hold: true } : { [mode]: true })
+      const writing = store.writeAfterDelivery(APP, cacheFrame(7), 1)
+      await tick()
+      if (mode !== 'rejectLate') for (const fire of [...snapshotTimers.values()]) fire()
+      assert.equal(await writing, 'FAILED')
+      let cleaned = false
+      const purging = new WidgetSnapshotStore(CACHE_ROOT).purge(APP, true).then(() => { cleaned = true })
+      const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+      await tick()
+      assert.equal(cleaned, false)
+      assert.equal(poolAdapter.executions.length, 1)
+      assert(!active.trace.some(event => event.op === 'list' || event.op === 'unlink'))
+      if (mode === 'noTerminal') poolAdapter.executions[0].task.succeeded()
+      else poolAdapter.finish()
+      await purging
+      assert.equal(await reset, 'WRITTEN')
+      assert.equal(cached().sourceVersion.revision, 0)
+    })
+  }
+
+  await asyncTest('cache / sweep waits for live temp and serializes later writes through worker deletion', async () => {
+    const store = cacheStore(), reopened = new WidgetSnapshotStore(CACHE_ROOT)
+    let sweeping, later
+    active.once(event => event.op === 'write', event => {
+      assert(active.nodes.has(event.path), 'the active temp already exists')
+      sweeping = reopened.sweep(() => false)
+      later = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+    })
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(7), 1), 'WRITTEN')
+    await sweeping
+    assert.equal(await later, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 8)
+    const events = active.trace.map(event => event.op)
+    assert(events.indexOf('rename') < events.indexOf('list'))
+    assert(events.indexOf('unlink') < events.lastIndexOf('rename'))
+    noTemps()
+  })
+
+  await asyncTest('cache / queued cleanups hold later writes and batch worker-only deletion', async () => {
+    const store = cacheStore()
+    const unrelated = CACHE_ROOT + '/unrelated.json'
+    active.put(unrelated, 'keep')
+    for (let i = 0; i < 130; i++) active.put(cacheFile('dead/app' + i), '{}')
+    poolAdapter.plans.push({ hold: true })
+    const sweeping = store.sweep(() => false)
+    await tick()
+    assert.equal(poolAdapter.executions[0].args[2].kind, 'list')
+    const between = store.writeAfterDelivery(APP, cacheFrame(9), 1)
+    const purging = store.purge(APP, true)
+    const reset = store.writeAfterDelivery(APP, cacheFrame(0), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 1)
+    poolAdapter.finish()
+    await sweeping
+    assert.equal(await between, 'FAILED')
+    await purging
+    assert.equal(await reset, 'WRITTEN')
+    const batches = poolAdapter.executions.filter(entry => entry.args[2].kind === 'delete').map(entry => entry.args[2].names.length)
+    assert.deepEqual(batches, [128, 2])
+    assert.equal(active.text(unrelated), 'keep')
+    assert.equal(cached().sourceVersion.revision, 0)
+  })
+
+  await asyncTest('cache / rejected cleanup worker keeps exclusion until its terminal event', async () => {
+    const store = cacheStore()
+    assert.equal(await store.writeAfterDelivery(APP, cacheFrame(7), 1), 'WRITTEN')
+    poolAdapter.plans.push({ rejectLate: true })
+    const sweeping = store.sweep(() => false)
+    await tick()
+    const reset = store.writeAfterDelivery(APP, cacheFrame(8), 1)
+    await tick()
+    assert.equal(poolAdapter.executions.length, 2)
+    poolAdapter.finish()
+    await sweeping
+    assert.equal(await reset, 'WRITTEN')
+    assert.equal(cached().sourceVersion.revision, 8)
+  })
+
+  console.log('state-io-check: ' + passed + ' passed, ' + failures.length + ' failed, ' + (passed + failures.length) + ' total; storage passed=' + storagePassed + '; task-pool passed=' + poolPassed + '; reader passed=' + readerPassed + '; cache passed=' + (passed - storagePassed - poolPassed - readerPassed) + '; source modules=' + cache.size + ', VM modules=0')
   if (failures.length) process.exitCode = 1
 }
 checkTaskPool().catch(error => { console.error(error.stack); process.exitCode = 1 })

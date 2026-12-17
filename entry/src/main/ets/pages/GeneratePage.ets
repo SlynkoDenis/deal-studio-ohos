@@ -6,9 +6,10 @@ import { http } from '@kit.NetworkKit'
 import { request } from '@kit.BasicServicesKit'
 import { Version, VersionMetrics, store } from '../vera/ProjectStore'
 import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
-import { formBindings } from '../vera/FormBindings'
+import { formBindings, refreshFormBindings } from '../vera/FormBindings'
 import { publishLiveWidget, bindLiveForm, WIDGET_ADDED } from '../vera/LiveWidgetPublish'
-import { refreshForms } from '../vera/FormUpdater'
+import { FormBindingRefreshError } from '../vera/FormBindingTransport'
+import { refreshProjectListForms } from '../vera/FormUpdater'
 import { widgetRefinementPrompt, widgetRepairNote } from '../vera/VeraWidgetRefine'
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
@@ -457,6 +458,8 @@ export struct GeneratePage {
   private widgetTitle: string = 'App'
   /** Home-screen cards that show this project: the widget screen's button adds one when there are none. */
   @State widgetCards: number = 0
+  @State widgetCardsState: 'loading' | 'ready' | 'unavailable' = 'loading'
+  private widgetCardsGeneration: number = 0
   /** A card placed with no app yet, opened from WidgetBindPage: the widget made here is put on it. */
   private bindFormId: string = ''
   /** Why the last widget was not made, in the model's and the checks' words; '' when it was. */
@@ -881,6 +884,11 @@ export struct GeneratePage {
   aboutToAppear(): void {
     let widgetStateReady: Promise<void> = Promise.resolve()
     let params = this.params as GeneratePageParams
+    if (this.projectId !== params.projectId) {
+      this.widgetCardsState = 'loading'
+      this.widgetCards = 0
+      this.widgetPlacedHere = false
+    }
     this.projectId = params.projectId
     this.baseVersionId = params.baseVersionId
     this.prompt = params.prompt || ''
@@ -926,7 +934,7 @@ export struct GeneratePage {
           this.widgetFresh = params.widgetFresh === '1' && hasWidgetFunction(v.source)
           this.widgetBase = this.widgetFresh ? withoutWidget(v.source) : v.source
           this.bindFormId = params.formId || ''
-          this.widgetCards = this.readWidgetCards()
+          this.refreshWidgetCards()
         }
       } else {
         this.baseError = 'The selected version is unavailable or has no source. Return to the version list.'
@@ -987,7 +995,7 @@ export struct GeneratePage {
   private destinationShown(): void {
     if (this.disposed) { return }
     this.destinationHidden = false
-    if (this.makeWidget) { this.widgetCards = this.readWidgetCards() }
+    if (this.makeWidget) { this.refreshWidgetCards() }
     if (this.generating) { return }
     // The mode, the model and the selector are chosen on the Settings page, which may have been open over this one.
     let mode = settings.getMode()
@@ -2973,22 +2981,37 @@ host.worldGuide = this.worldGuide
           return false
         }
       }
-      let widgetLost = !this.makeWidget && this.keepWidget()
+      let base: Version | null = version.length > 0 ? store.getVersion(project, version) : null
+      let needsCards: boolean = !this.makeWidget && base !== null && hasWidgetFunction(base.source) &&
+        !hasWidgetFunction(source)
+      let cards: number | null = 0
+      if (needsCards) {
+        try { cards = await this.readWidgetCards(project) }
+        catch (e) {
+          cards = null
+          console.warn('Read widget bindings for save failed: ' + ((e as Error)?.message ?? String(e)))
+        }
+      }
+      if (!current()) { return false }
+      let widgetLost = !this.makeWidget && this.keepWidget(cards)
       program = this.compiledVbc2
       source = this.compiledSource
       const number = this.nextVersionNumber
       const saved = await store.createVersion(project, source, program, note,
         this.requestHistory, this.acceptedOrigin, this.acceptedComposition, this.acceptedRequest, version,
         this.acceptedMetrics, preserved, veraStateStamp(program))
-      refreshForms()
+      refreshProjectListForms()
       if (!current()) { return false }
       this.baseVersionId = saved.id
       if (this.makeWidget) { this.widgetBase = source }
       this.baseVersionNumber = number
       this.nextVersionNumber = this.versionCount() + 1
       this.savedVbc2 = program
-      this.status = 'Saved as version ' + this.baseVersionNumber.toString() +
-        (widgetLost ? '. It has no widget: your home-screen card shows "Open app"' : '')
+      this.status = 'Saved as version ' + this.baseVersionNumber.toString()
+      if (widgetLost) {
+        this.status += cards === null ? '. Existing home-screen cards may show "Open app"' :
+          '. It has no widget: your home-screen card shows "Open app"'
+      }
       try {
         this.getUIContext().getPromptAction().showToast({ message: this.status })
       } catch (e) {
@@ -3007,10 +3030,10 @@ host.worldGuide = this.worldGuide
    * A change written without the widget the base had, while a card shows it: the base's widget is put back (carryWidget),
    * if the program still compiles and runs with it. Whether the widget is lost all the same.
    */
-  private keepWidget(): boolean {
+  private keepWidget(cards: number | null): boolean {
     let base = this.baseVersionId.length > 0 ? store.getVersion(this.projectId, this.baseVersionId) : null
     if (base === null || !hasWidgetFunction(base.source) || hasWidgetFunction(this.compiledSource)) { return false }
-    if (this.readWidgetCards() === 0) { return false }
+    if (cards === 0) { return false }
     let next = carryWidget(this.compiledSource, base.source)
     try {
       let compiled = compileVeraSource(next)
@@ -3475,7 +3498,8 @@ host.worldGuide = this.worldGuide
     Column() {
       Column() {
         // With a result there is something to save; with only a request typed, or a run under way, there is not.
-        Text(this.hasUnsavedResult() ? (this.makeWidget ? (this.widgetCards > 0 && this.bindFormId.length === 0 ? 'Update the widget on your home screen?' :
+        Text(this.hasUnsavedResult() ? (this.makeWidget ? (this.widgetCardsState !== 'ready' && this.bindFormId.length === 0 ?
+          'Save this widget?' : this.widgetCards > 0 && this.bindFormId.length === 0 ? 'Update the widget on your home screen?' :
           'Add this widget to your home screen?') : 'Save this app?') :
           'Leave without generating?')
           .fontSize(20).fontWeight(FontWeight.Bold).margin({ bottom: 6 }).width('100%')
@@ -3490,8 +3514,9 @@ host.worldGuide = this.worldGuide
           Button(this.widgetActionLabel())
             .attributeModifier(new PrimaryButton())
             .width('100%')
+            .enabled(this.widgetCardsState !== 'loading' || this.bindFormId.length > 0)
             .onClick(() => { this.leaving = false; this.addToHomeScreen(true) })
-          if (this.widgetCards === 0 && this.bindFormId.length === 0) {
+          if ((this.widgetCardsState !== 'ready' || this.widgetCards === 0) && this.bindFormId.length === 0) {
             Button('Save only')
               .attributeModifier(new QuietButton())
               .width('100%')
@@ -4068,7 +4093,8 @@ host.worldGuide = this.worldGuide
   widgetAction() {
     if (hasWidgetFunction(this.compiledSource) && !this.generating && !this.widgetFresh) {
       Column({ space: 8 }) {
-        if (this.isSaved() && this.bindFormId.length === 0 && (this.widgetCards > 0 || this.widgetPlacedHere)) {
+        if (this.isSaved() && this.widgetCardsState === 'ready' && this.bindFormId.length === 0 &&
+          (this.widgetCards > 0 || this.widgetPlacedHere)) {
           Button('\u2713 On home screen')
             .attributeModifier(new TonalButton())
             .width('100%')
@@ -4078,9 +4104,10 @@ host.worldGuide = this.worldGuide
           Button(this.widgetChecking ? 'Checking...' : this.widgetAdding ? 'Adding...' : this.widgetActionLabel())
             .attributeModifier(new PrimaryButton())
             .width('100%')
-            .enabled(!this.widgetAdding && !this.widgetChecking)
+            .enabled(!this.widgetAdding && !this.widgetChecking &&
+              (this.widgetCardsState !== 'loading' || this.bindFormId.length > 0))
             .onClick(() => { this.addToHomeScreen(false) })
-          if (!this.isSaved() && this.widgetCards === 0 && this.bindFormId.length === 0) {
+          if (!this.isSaved() && (this.widgetCardsState !== 'ready' || this.widgetCards === 0) && this.bindFormId.length === 0) {
             Text('Save without adding').fontSize(13).fontColor(app.inkMuted).onClick(() => { this.doSave() })
           }
         }
@@ -4351,11 +4378,26 @@ host.worldGuide = this.worldGuide
   }
 
   /** Cards on the home screen that show this project. */
-  private readWidgetCards(): number {
-    try { return formBindings.formsFor(this.projectId).length } catch (e) {
+  private async readWidgetCards(projectId: string): Promise<number> {
+    await refreshFormBindings(this.hostContext())
+    return formBindings.formsFor(projectId).length
+  }
+
+  private async refreshWidgetCards(): Promise<void> {
+    const projectId: string = this.projectId
+    const generation: number = ++this.widgetCardsGeneration
+    if (this.widgetCardsState !== 'ready') { this.widgetCardsState = 'loading' }
+    let cards: number
+    try { cards = await this.readWidgetCards(projectId) } catch (e) {
+      if (!this.disposed && projectId === this.projectId && generation === this.widgetCardsGeneration) {
+        this.widgetCardsState = 'unavailable'
+      }
       console.error('Read widget bindings failed: ' + (e as Error).message)
-      return 0
+      return
     }
+    if (this.disposed || projectId !== this.projectId || generation !== this.widgetCardsGeneration) { return }
+    this.widgetCards = cards
+    this.widgetCardsState = 'ready'
   }
 
   /**
@@ -4363,11 +4405,15 @@ host.worldGuide = this.worldGuide
    * the button says it is there once it is.
    */
   private watchForCard(): void {
-    let tries = 0
-    let tick = (): void => {
-      if (this.disposed) { return }
-      this.widgetCards = this.readWidgetCards()
-      if (this.widgetCards > 0) { this.widgetPlacedHere = true; this.widgetNote = ''; return }
+    let tries: number = 0
+    const projectId: string = this.projectId
+    let tick = async (): Promise<void> => {
+      if (this.disposed || projectId !== this.projectId) { return }
+      await this.refreshWidgetCards()
+      if (this.disposed || projectId !== this.projectId) { return }
+      if (this.widgetCardsState === 'ready' && this.widgetCards > 0) {
+        this.widgetPlacedHere = true; this.widgetNote = ''; return
+      }
       tries++
       if (tries < 60) { setTimeout(tick, 1000) }
     }
@@ -4421,16 +4467,21 @@ host.worldGuide = this.worldGuide
 
   private widgetActionLabel(): string {
     if (this.bindFormId.length > 0) { return 'Show on this card' }
+    if (this.widgetCardsState === 'loading') { return 'Checking cards...' }
+    if (this.widgetCardsState === 'unavailable') { return 'Retry card status' }
     if (this.widgetCards > 0) { return 'Update widget' }
     return 'Add to home screen'
   }
 
   /**
    * Save the widget, and put it on the home screen: on the card it was opened for, or a new one when there are none.
-   * Cards already there draw the saved version on their own (commitSave refreshes them).
    */
   private async addToHomeScreen(leave: boolean): Promise<void> {
     if (this.disposed || this.generating || this.saving || this.widgetAdding || this.widgetChecking || this.widgetStateLoading) { return }
+    if (this.bindFormId.length === 0 && this.widgetCardsState !== 'ready') {
+      await this.refreshWidgetCards()
+      return
+    }
     this.widgetAdding = true
     this.widgetNote = ''
     const project = this.projectId
@@ -4447,7 +4498,9 @@ host.worldGuide = this.worldGuide
         returnToLibrary(this.pathStack)
         return
       }
-      if (this.readWidgetCards() === 0) {
+      const cards: number = await this.readWidgetCards(project)
+      if (this.disposed || project !== this.projectId || run !== this.runId) { return }
+      if (cards === 0) {
         let message = await publishLiveWidget(project)
         if (this.disposed || project !== this.projectId || run !== this.runId) { return }
         placed = message === WIDGET_ADDED
@@ -4456,12 +4509,12 @@ host.worldGuide = this.worldGuide
         placed = true
       }
     } catch (e) {
-      this.widgetNote = 'Could not add the widget: ' + (e as Error).message
+      this.widgetNote = e instanceof FormBindingRefreshError ? e.message : 'Could not add the widget: ' + (e as Error).message
     } finally {
       this.widgetAdding = false
     }
     if (this.disposed) { return }
-    this.widgetCards = this.readWidgetCards()
+    this.refreshWidgetCards()
     this.widgetPlacedHere = this.widgetPlacedHere || placed
     if (leave && placed) { this.close() }
   }
@@ -4542,6 +4595,9 @@ host.worldGuide = this.worldGuide
     this.projectId = ''
     // Nor a widget for it.
     this.makeWidget = false
+    this.widgetCardsState = 'loading'
+    this.widgetCards = 0
+    this.widgetPlacedHere = false
     this.widgetBase = ''
     this.startNew()
     this.runs = []

@@ -366,27 +366,37 @@ export function releaseLocalModel(): Promise<void> {
 }
 
 async function sha256Of(path: string): Promise<string> {
-  let md = cryptoFramework.createMd('SHA256')
-  let file = fs.openSync(path, fs.OpenMode.READ_ONLY)
   try {
-    let buffer = new ArrayBuffer(4 * 1024 * 1024)
-    let offset = 0
-    while (true) {
-      let n = fs.readSync(file.fd, buffer, { offset: offset })
-      if (n <= 0) { break }
-      await md.update({ data: new Uint8Array(buffer.slice(0, n)) })
-      offset += n
+    let md = cryptoFramework.createMd('SHA256')
+    let file = fs.openSync(path, fs.OpenMode.READ_ONLY)
+    let failed = false
+    try {
+      let buffer = new ArrayBuffer(4 * 1024 * 1024)
+      let offset = 0
+      while (true) {
+        let n = fs.readSync(file.fd, buffer, { offset: offset })
+        if (n <= 0) { break }
+        await md.update({ data: new Uint8Array(buffer.slice(0, n)) })
+        offset += n
+      }
+    } catch (e) {
+      failed = true
+      throw e as Error
+    } finally {
+      try { fs.closeSync(file) } catch (e) {
+        if (!failed) { throw e as Error }
+      }
     }
-  } finally {
-    fs.closeSync(file)
+    let digest = await md.digest()
+    let hex: string[] = []
+    for (let i = 0; i < digest.data.length; i++) {
+      let b = digest.data[i]
+      hex.push((b < 16 ? '0' : '') + b.toString(16))
+    }
+    return hex.join('')
+  } catch (e) {
+    throw new Error('SHA-256 validation failed: ' + (e as Error).message)
   }
-  let digest = await md.digest()
-  let hex: string[] = []
-  for (let i = 0; i < digest.data.length; i++) {
-    let b = digest.data[i]
-    hex.push((b < 16 ? '0' : '') + b.toString(16))
-  }
-  return hex.join('')
 }
 
 let downloading: Promise<boolean> | null = null

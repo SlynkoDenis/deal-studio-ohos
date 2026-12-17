@@ -56,7 +56,12 @@ let dimension = 0
 export async function loadSdkEmbeddings(mgr: resourceManager.ResourceManager): Promise<void> {
   let entries = sdkIndexEntries()
   // getRawFileContent's Uint8Array may not start at byte 0 of its buffer: slice() gives views a buffer of their own.
-  let data = await mgr.getRawFileContent(BUNDLED_RAWFILE)
+  let data: Uint8Array
+  try {
+    data = await mgr.getRawFileContent(BUNDLED_RAWFILE)
+  } catch (e) {
+    throw new Error('Could not read ' + BUNDLED_RAWFILE + ': ' + (e as Error).message)
+  }
   let header = new Int32Array(data.slice(0, HEADER_INTS * 4).buffer)
   let count = header[2] >>> 0
   let dim = header[3] >>> 0

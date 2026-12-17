@@ -21,7 +21,7 @@ export class LocalJev {
 
   private async load(): Promise<void> {
     try {
-      let text = await nativeLocalJev.status()
+      let text: string = await nativeLocalJev.status()
       let status = JSON.parse(text) as Record<string, Object>
       this.ready = status['ready'] === true && status['abi'] === 1 && status['productionAllowed'] === false
       this.source = text
@@ -39,7 +39,7 @@ export class LocalJev {
     if (!this.ready) { return this.uncertain(this.note) }
     try {
       // Rust validates requests, scores and option IDs. No UI-thread inference.
-      let text = await nativeLocalJev.experimentalDecisions(body)
+      let text: string = await nativeLocalJev.experimentalDecisions(body)
       throwIfCancelled(cancellation)
       let reply = JSON.parse(text) as Record<string, Object>
       let local = reply['local'] as Record<string, Object>

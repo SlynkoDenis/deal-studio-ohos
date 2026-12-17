@@ -4,6 +4,10 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript');
 const { loadSource, loadVera, sourceRoot } = require('./source-loader');
+function syntaxErrors(compiled) {
+  return (compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error)
+    .map(d => ({ code: d.code, start: d.start, message: ts.flattenDiagnosticMessageText(d.messageText, '\n') }));
+}
 const navigation = loadVera('AppNavigation');
 const file = path.join(sourceRoot, 'entryability/EntryAbility.ets');
 const source = fs.readFileSync(file, 'utf8');
@@ -12,9 +16,11 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   reportDiagnostics: true
 });
-assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [],
+assert.deepEqual(syntaxErrors(compiled), [],
   'EntryAbility must transpile without syntax errors');
 
+const callLaunch = { launchReason: 10 };
+const uiLaunch = { launchReason: 0 };
 const project = { id: 'project-1' };
 const runnable = { id: 'version-2', vbc2: 'fixture-bytecode' };
 const pause = () => new Promise(resolve => setImmediate(resolve));
@@ -35,9 +41,12 @@ const isolatedPath = (values = {}) => ({ name: 'isolatedRunner', param: params({
 const snapshot = value => JSON.parse(JSON.stringify(value));
 
 function fixture(options = {}) {
-  const errors = [], reads = [], events = [], stages = [];
+  const errors = [], reads = [], events = [], stages = [], initialization = [];
+  let committedReader, refreshCoverage, runtimeHost;
   const store = {
-    init(dir) { reads.push(['init', dir]); },
+    init(dir) { reads.push(['init', dir]); initialization.push('store'); },
+    setWidgetStateRemovedListener(listener) { assert.equal(typeof listener, 'function'); initialization.push('removeListener'); },
+    setLiveVersionChanged(listener) { assert.equal(typeof listener, 'function'); initialization.push('liveListener'); },
     getProject(id) { reads.push(['project', id]); return options.missingProject ? null : { ...project, id }; },
     getLatestRunnableVersion(id) { reads.push(['version', id]); return options.noBytecode ? null : runnable; }
   };
@@ -47,27 +56,86 @@ function fixture(options = {}) {
     get(key) { return this.values.get(key); }
   }
   const dependencies = {
-    '@kit.AbilityKit': { UIAbility: class {} },
-    '@kit.ArkTS': {},
-    '@kit.BackgroundTasksKit': {},
-    '../runtime/InProcessHost': { InProcessHost: { get() { assert.fail('launch routing must not acquire the runtime host'); } } },
+    '@kit.AbilityKit': { UIAbility: class {}, AbilityConstant: { LaunchReason: { CALL: callLaunch.launchReason } },
+      contextConstant: { Scenarios: { SCENARIO_MOVE_MISSION_TO_FRONT: 1, SCENARIO_SHOW_ABILITY: 2,
+        SCENARIO_BACK_TO_CALLER_ABILITY_WITH_RESULT: 4 } } },
+    '@kit.ArkTS': { util: {
+      Base64Helper: class { decodeSync(value) { return Buffer.from(value, 'base64'); } },
+      TextDecoder: { create: () => ({ decodeToString: value => value.toString('utf8') }) }
+    } },
+    '../runtime/WidgetBackground': { widgetBackground: options.widgetBackground || {
+      checkpoint: work => work(options.checkpointGrant || null)
+    } },
+    '../runtime/InProcessHost': { InProcessHost: { get() {
+      assert.equal(dependencies['../vera/VeraPermissions'].AbilityContext.value, ability.context);
+      assert(initialization.includes('store') && initialization.includes('bindings'));
+      initialization.push('host');
+      runtimeHost = {
+        committedState: appId => appId,
+        async whenAppRefreshSettled(id) { options.onAppBarrier?.(id); },
+        configureAppRefreshCoverage(coverage) { refreshCoverage = coverage; initialization.push('coverage'); },
+        postAppRefresh(id, resolveTarget, current) { options.onAppRefresh?.({ id, resolveTarget, current }); },
+        async checkpointBackground() {
+          if (options.checkpointError) throw Error('checkpoint failed');
+        }
+      };
+      return runtimeHost;
+    } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error(...args) { errors.push(args); } } },
     '../components/LaunchTrust': loadSource(path.join(sourceRoot, 'components/LaunchTrust.ets')),
-    '../runtime/trace/StageTrace': loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets')),
+    '../runtime/trace/StageTrace': options.trace || loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets')),
     '../vera/AppNavigation': navigation,
     '../vera/ProjectStore': { store },
+    '../vera/SettingsStore': { settings: {
+      init() { initialization.push('settings'); },
+      useLocalSelector: () => Boolean(options.localSelector),
+      useLocalModel() { initialization.push('modelCheck'); return false; }
+    } },
+    '../vera/LocalJev': { localJev: { prepare() { initialization.push('selector'); } } },
+    '../vera/FormBindings': { formBindings: { init() { initialization.push('bindings'); } },
+      async refreshFormBindings() { initialization.push('refreshBindings'); } },
+    '../vera/FormUpdater': {
+       configureCardRefreshCommittedReader(reader) { committedReader = reader; initialization.push('reader'); },
+       configureCardRefreshAppBarrier(reader) { options.barrier = reader; initialization.push('barrier'); },
+       removeWidgetState() {},
+       async sweepWidgetSnapshots() { initialization.push('sweep'); },
+       async refreshForms() { initialization.push('reconcile'); options.onReconcile?.(options.barrier); },
+       async appRefreshCovers(id) { return options.appRefreshCovers?.(id) ?? false; },
+       resolveAppRefreshTarget(id, current) { return options.resolveAppRefreshTarget?.(id, current); },
+      BACKGROUND_FLUSH_MS: 3000,
+      async flushCardRefreshes(budget) { if (options.flush) options.flush(budget); }
+    },
+    '../vera/WidgetActionCall': { registerWidgetActionCall(callee, context, host) {
+      assert.equal(callee, ability.callee);
+      assert.equal(context, ability.context);
+      assert.equal(host, runtimeHost);
+      initialization.push('callee');
+      return () => initialization.push('calleeCleanup');
+    } },
+    '../vera/VeraCatalogFile': { loadCatalogFile() { initialization.push('catalog'); } },
+    '../vera/LocalModelConfig': { loadLocalModelConfig() { initialization.push('modelConfig'); } },
+    '../vera/LocalModel': { initLocalModel() { initialization.push('model'); } },
+    '../vera/PowerKeyProbe': { startPowerKeyProbe() { initialization.push('powerProbe'); } },
+    '../vera/VeraCompiler': { compileVeraSource() {
+      assert(initialization.includes('catalog'), 'catalog must load before proof compilation');
+      initialization.push('compile');
+      return { vbc2: 'proof-bytecode' };
+    } },
     '../vera/VeraPermissions': {
-      requestCalendarPermissions: async () => {}, requestMicrophonePermission: async () => {}
+      AbilityContext: { value: null },
+      requestCalendarPermissions: async () => { initialization.push('calendar'); },
+      requestMicrophonePermission: async () => { initialization.push('microphone'); }
     }
   };
   const mod = { exports: {} };
-  new Function('require', 'module', 'exports', 'LocalStorage', compiled.outputText)(name => {
+  new Function('require', 'module', 'exports', 'LocalStorage', 'AppStorage', compiled.outputText)(name => {
     if (Object.hasOwn(dependencies, name)) { return dependencies[name]; }
     if (name === '@kit.ArkUI' || name.startsWith('../vera/')) { return {}; }
     throw Error('Unexpected ability dependency: ' + name);
-  }, mod, mod.exports, LocalStorage);
+  }, mod, mod.exports, LocalStorage, { setOrCreate() {} });
   const ability = new mod.exports.default();
-  ability.context = { filesDir: '/fixture/files' };
+  ability.context = { filesDir: '/fixture/files', async setOnNewWantSkipScenarios() {} };
+  ability.callee = {};
 
   function createStage(normalFullScreen = false) {
     const calls = [], windowCalls = [], toasts = [], gates = {};
@@ -75,6 +143,7 @@ function fixture(options = {}) {
       paths: [],
       size() { return this.paths.length; },
       getAllPathName() { return this.paths.map(info => info.name); },
+      getParamByIndex(index) { return this.paths[index]?.param; },
       popToIndex(index, animated = true) {
         if (index < 0 || index >= this.paths.length) { return; }
         this.paths.splice(index + 1);
@@ -178,7 +247,8 @@ function fixture(options = {}) {
     }
     return request;
   }
-  return { ability, createStage, idle, launch, reads, errors, events, stages };
+  return { ability, createStage, idle, launch, reads, errors, events, stages, initialization,
+    readCommitted: appId => committedReader(appId), appRefreshCovers: appId => refreshCoverage(appId) };
 }
 async function ready(options = {}) {
   const f = fixture(options);
@@ -212,7 +282,7 @@ function extractMethods(source, names, state, dependencies = {}) {
   const compiled = ts.transpileModule('class ComponentMethods {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
   });
-  assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+  assert.deepEqual(syntaxErrors(compiled), []);
   const prototype = new Function(...Object.keys(dependencies), compiled.outputText + '\nreturn ComponentMethods.prototype;')
     (...Object.values(dependencies));
   for (const name of names) { state[name] = prototype[name].bind(state); }
@@ -233,7 +303,7 @@ function nativeControl(source, marker, state, scope = {}) {
       const compiled = ts.transpileModule('function value() { return (' + expression.arguments[0].getText(parsed) + '); }', {
         compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
       });
-      assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+      assert.deepEqual(syntaxErrors(compiled), []);
       const value = new Function(...Object.keys(scope), compiled.outputText + '\nreturn value;')(...Object.values(scope));
       Object.defineProperty(control, name, { get: () => value.call(state) });
     }
@@ -272,7 +342,7 @@ function projectModalFixture() {
   extractMethods(source, ['clearPanels', 'closePanels', 'handleBack', 'viewSource', 'viewMetrics',
     'openRename', 'openIconPicker', 'previewWidget', 'setIcon', 'changeRename', 'finishRename', 'submitRename', 'doRename',
     'destinationHidden', 'aboutToDisappear'], state, {
-    store, refreshForms: refresh, ProjectShortcutState: { Unknown: 'unknown' }, projectOperations,
+    store, refreshProjectListForms: refresh, ProjectShortcutState: { Unknown: 'unknown' }, projectOperations,
     ProjectOperationStatus: { Failed: 'failed' }
   });
   const cancellations = [];
@@ -324,6 +394,309 @@ async function test(name, run) {
 }
 
 (async () => {
+  await test('APP refresh tracks the foreground project and waits for runner attachment', async () => {
+    const requests = [], reconciliations = [], barriers = [];
+    const f = fixture({ onAppRefresh: request => requests.push(request),
+      onReconcile(barrier) { reconciliations.push(requests.length); barrier(project.id); },
+      onAppBarrier(id) { barriers.push(id); },
+      async resolveAppRefreshTarget(id, current) { return current() ? { id, current } : null; } });
+    f.ability.onCreate({}, callLaunch);
+    const stage = f.createStage();
+    stage.loaded({});
+    const { session, stack } = stage;
+    session.attach(stack);
+    await f.idle();
+    f.ability.onForeground();
+    assert.equal(requests.length, 0);
+
+    const projectSource = fs.readFileSync(path.join(sourceRoot, 'pages/ProjectPage.ets'), 'utf8');
+    const details = projectPath();
+    stack.paths.push(details);
+    const page = { params: details.param, project, navigationSession: session, reload() {}, closePanels() {} };
+    extractMethods(projectSource, ['destinationShown', 'destinationHidden'], page,
+      { ProjectShortcutState: { Unknown: 'unknown' } });
+    page.destinationShown();
+    assert.deepEqual(requests.map(request => request.id), [project.id]);
+    assert.equal((await requests[0].resolveTarget()).current, requests[0].current);
+
+    const runnerSource = fs.readFileSync(path.join(sourceRoot, 'pages/RunnerPage.ets'), 'utf8');
+    const route = runnerPath('project-2');
+    stack.paths.push(route);
+    assert.equal(requests[0].current(), false);
+    const runner = { params: route.param, navigationSession: session, persistKey: 'project-2/' + runnable.id,
+      destinationHidden: true, actorAttached: false };
+    extractMethods(runnerSource, ['showDestination', 'hideDestination', 'onActorAttached', 'registerOpenProject'], runner);
+    runner.showDestination();
+    page.destinationHidden();
+    assert.equal(requests.length, 1);
+    runner.onActorAttached('wrong-app');
+    assert.equal(requests.length, 1);
+    runner.onActorAttached(runner.persistKey);
+    assert.deepEqual(requests.map(request => request.id), [project.id, 'project-2']);
+    f.ability.onBackground();
+    assert.equal(requests[1].current(), false);
+    f.ability.onForeground();
+    assert.deepEqual(requests.map(request => request.id), [project.id, 'project-2', 'project-2']);
+    assert.equal(requests[2].current(), true);
+    assert.deepEqual(reconciliations, [0, 3]);
+    assert.deepEqual(barriers, [project.id, project.id]);
+    runner.hideDestination();
+    stack.paths.pop();
+    const reopened = runnerPath('project-2');
+    stack.paths.push(reopened);
+    const reopenedRunner = { params: reopened.param, navigationSession: session, persistKey: runner.persistKey,
+      destinationHidden: true, actorAttached: false };
+    extractMethods(runnerSource, ['showDestination', 'onActorAttached', 'registerOpenProject'], reopenedRunner);
+    reopenedRunner.onActorAttached(reopenedRunner.persistKey);
+    assert.equal(requests.length, 3, 'attachment alone is not visibility');
+    reopenedRunner.showDestination();
+    assert.equal(requests.length, 4);
+    assert.equal(await requests[2].resolveTarget(), null, 'reopening the same project does not revive its previous request');
+    assert.equal(requests[3].current(), true);
+    f.ability.onWindowStageDestroy();
+    assert.equal(requests[3].current(), false);
+  });
+  await test('initial headless CALL background preserves normal foreground departure checkpoints', async () => {
+    const events = [];
+    const f = fixture({ widgetBackground: { checkpoint(work) {
+      events.push('checkpoint');
+      return work(null);
+    } }, flush: budget => events.push(budget) });
+    f.ability.onCreate({}, callLaunch);
+    f.ability.onBackground();
+    await pause();
+    assert.deepEqual(events, []);
+    assert(!f.initialization.includes('sweep') && !f.initialization.includes('reconcile'));
+    f.ability.onForeground();
+    assert.deepEqual(f.initialization.slice(-2), ['sweep', 'reconcile']);
+    f.ability.onBackground();
+    await pause();
+    assert.deepEqual(events, ['checkpoint', 3000]);
+
+    const normalBudgets = [];
+    const normal = fixture({ flush: budget => normalBudgets.push(budget) });
+    normal.ability.onCreate({}, uiLaunch);
+    normal.ability.onBackground();
+    await pause();
+    assert.deepEqual(normalBudgets, [3000]);
+
+    const promotedBudgets = [];
+    const promoted = fixture({ flush: budget => promotedBudgets.push(budget) });
+    promoted.ability.onCreate({}, callLaunch);
+    promoted.ability.onForeground();
+    promoted.ability.onBackground();
+    await pause();
+    assert.deepEqual(promotedBudgets, [3000]);
+
+    const uiWantBudgets = [];
+    const uiWant = fixture({ flush: budget => uiWantBudgets.push(budget) });
+    uiWant.ability.onCreate({}, callLaunch);
+    uiWant.ability.onNewWant({}, uiLaunch);
+    uiWant.ability.onBackground();
+    await pause();
+    assert.deepEqual(uiWantBudgets, [3000]);
+  });
+  await test('background widget flush uses remaining coordinated grant even when checkpoint fails', async () => {
+    for (const remaining of [null, 0, 250, 5000]) {
+      for (const checkpointError of [false, true]) {
+        const budgets = [];
+        const f = fixture({ checkpointError, flush: budget => budgets.push(budget),
+          checkpointGrant: remaining === null ? null : { remainingMs: () => remaining } });
+        f.ability.onCreate({}, callLaunch);
+        await f.ability.checkpointBackground();
+        assert.deepEqual(budgets, [remaining === null ? 3000 : Math.min(3000, remaining)]);
+      }
+    }
+  });
+  await test('background lifecycle forwards grant diagnostics and expiration under one operation', async () => {
+    const events = [];
+    const trace = loadSource(path.join(sourceRoot, 'runtime/trace/StageTrace.ets'));
+    const f = fixture({ trace: { ...trace, StateLifecycleDiag: {
+      operation: () => 42, now: () => 100, elapsed: () => 25,
+      emit: (...args) => events.push(args)
+    } }, widgetBackground: { async checkpoint(work, diagnostic) {
+      diagnostic('BG_BEGIN', 'NONE');
+      diagnostic('BG_GRANT', 'GRANTED', false);
+      f.ability.diagnosticForegroundCount++;
+      diagnostic('BG_EXPIRED', 'CALLBACK', true);
+      diagnostic('BG_CANCEL', 'CANCELLED', true);
+      await work({ remainingMs: () => 0 });
+      diagnostic('BG_SETTLED', 'HOST_RESOLVED', true);
+    } } });
+    f.ability.onCreate({}, callLaunch);
+    events.length = 0;
+    await f.ability.checkpointBackground();
+    assert.deepEqual(events, [
+      ['MAIN', 'BG_BEGIN', 42],
+      ['MAIN', 'BG_GRANT', 42, 'GRANTED', 25, false, undefined, false],
+      ['MAIN', 'BG_EXPIRED', 42, 'CALLBACK', 25, true, undefined, true],
+      ['MAIN', 'BG_CANCEL', 42, 'CANCELLED', 25, true, undefined, true],
+      ['MAIN', 'BG_SETTLED', 42, 'HOST_RESOLVED', 25, true, undefined, true]
+    ]);
+  });
+  await test('CALL cold start is runtime-only and the first UI Want bootstraps once before proof compilation', async () => {
+    const covered = `${project.id}/${runnable.id}`;
+    const f = fixture({ localSelector: true, appRefreshCovers: id => id === covered });
+    const callWant = { parameters: { projectId: project.id, launchMode: 'runLatest',
+      veraVmSafetyBenchmark: 'call-must-not-run', proofSource: 'ignored', cloudKey: 'ignored' } };
+    const guards = ['vmSafetyLaunchRequested', 'extractProjectId', 'extractDevParameters', 'navigateToProject'];
+    const saved = guards.map(name => f.ability[name]);
+    for (const name of guards) { f.ability[name] = () => assert.fail('CALL must skip ' + name); }
+    f.ability.onCreate(callWant, callLaunch);
+    f.ability.onNewWant(callWant, callLaunch);
+    const runtimeInitialization = ['settings', 'store', 'bindings', 'host', 'reader', 'barrier', 'coverage', 'callee',
+      'removeListener', 'liveListener'];
+    assert.deepEqual(f.initialization, runtimeInitialization);
+    assert.equal(f.readCommitted('project/version'), 'project/version');
+    assert.equal(await f.appRefreshCovers(covered), true);
+    assert.equal(await f.appRefreshCovers(`${project.id}/older-version`), false);
+    assert.equal(f.ability.vmSafetyLaunchMode, 'normal');
+    assert.equal(f.ability.pendingRoute, null);
+    guards.forEach((name, index) => { f.ability[name] = saved[index]; });
+    f.ability.onNewWant({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
+    assert.equal(f.ability.pendingRoute.kind, 'proof');
+    assert.deepEqual(f.initialization.slice(runtimeInitialization.length), ['sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'compile',
+      'selector', 'settings', 'modelCheck']);
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library(), { name: 'runner', param: params({ vbc2: 'proof-bytecode' }) }], false);
+    const revision = f.ability.launchRevision;
+    const initialization = f.initialization.slice();
+    f.ability.onNewWant(callWant, callLaunch);
+    assert.equal(f.ability.launchRevision, revision);
+    assert.deepEqual(f.initialization, initialization);
+    await f.launch({ parameters: { projectId: project.id } });
+    f.ability.onWindowStageDestroy();
+    const replacement = f.createStage();
+    replacement.loaded({});
+    replacement.session.attach(replacement.stack);
+    await f.idle();
+    for (const name of ['host', 'callee', 'sweep', 'catalog', 'modelConfig', 'model', 'powerProbe', 'selector', 'modelCheck']) {
+      assert.equal(f.initialization.filter(event => event === name).length, 1, name + ' must initialize once');
+    }
+    assert.equal(f.initialization.filter(event => event === 'calendar').length, 2);
+    assert.equal(f.initialization.filter(event => event === 'microphone').length, 2);
+    f.ability.onDestroy();
+    assert.equal(f.initialization.at(-1), 'calleeCleanup');
+  });
+  await test('A first window stage after CALL bootstraps UI without replaying the CALL Want', async () => {
+    const f = fixture();
+    f.ability.onCreate({ parameters: { projectId: project.id, proofSource: 'ignored' } }, callLaunch);
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library()], false);
+    await f.launch({ parameters: { projectId: project.id, veraRun: '1' } });
+    assert.equal(f.initialization.filter(event => event === 'catalog').length, 1);
+    assert(!f.initialization.includes('compile'));
+    assert.deepEqual(stage.stack.paths, [library(), projectPath(), runnerPath()]);
+  });
+  await test('Normal onCreate preserves UI routing and the isolated VM-safety launch path', async () => {
+    const f = fixture();
+    f.ability.onCreate({ parameters: { proofSource: Buffer.from('proof').toString('base64') } }, uiLaunch);
+    assert.equal(f.ability.pendingRoute.kind, 'proof');
+    assert(f.initialization.indexOf('catalog') < f.initialization.indexOf('compile'));
+    const stage = f.createStage();
+    stage.loaded({});
+    stage.session.attach(stage.stack);
+    await f.idle();
+    assertCommit(f, stage, [library(), { name: 'runner', param: params({ vbc2: 'proof-bytecode' }) }], false);
+    assert.equal(f.initialization.filter(event => event === 'catalog').length, 1);
+    const benchmark = fixture();
+    benchmark.ability.scheduleVmSafetyBenchmark = runId => assert.equal(runId, 'native-benchmark');
+    benchmark.ability.onCreate({ parameters: { veraVmSafetyBenchmark: 'native-benchmark' } }, uiLaunch);
+    assert.equal(benchmark.ability.vmSafetyLaunchMode, 'benchmark');
+    assert.deepEqual(benchmark.initialization, []);
+  });
+  await test('Registry failure preserves library rows instead of publishing zero counts', async () => {
+    let unavailable = true;
+    const compiled = ts.transpileModule(fs.readFileSync(path.join(sourceRoot, 'components/ProjectRows.ets'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+    });
+    const dependencies = {
+      '../vera/ProjectStore': { Project: class {}, ProjectSummary: class {},
+        store: { listProjects: () => [project], summaryOf: () => ({ updatedAt: 1 }) } },
+      '../vera/VeraPermissions': { AbilityContext: { value: {} } },
+      '../vera/FormBindings': {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { countsByProject: () => ({}) }
+      }
+    }, mod = { exports: {} };
+    new Function('require', 'module', 'exports', compiled.outputText)(name => dependencies[name] || {}, mod, mod.exports);
+    for (const page of ['Index', 'AppsPage']) {
+      unavailable = true;
+      const state = { projects: [], reloadGeneration: 0, showApps: true, source: { replace(rows) { this.rows = rows; } } };
+      extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages', page + '.ets'), 'utf8'), ['reload'], state,
+        { ...mod.exports, console: { error() {} } });
+      const check = (cards, failed = false) => {
+        assert.deepEqual(state.projects.map(r => [r.project, r.cards]), [[project, cards]]);
+        assert.deepEqual([state.rowsUnavailable, state.cardsUnavailable], [false, failed]);
+        if (page === 'AppsPage') assert.equal(state.source.rows, state.projects);
+      };
+      const pending = state.reload(); check(null); await pending; check(null, true);
+      unavailable = false; await state.reload(); check(0);
+    }
+  });
+  await test('Registry failure preserves project widget and blocks publication until recovery', async () => {
+    let unavailable = true, publications = 0;
+    const previous = { kind: 'placed', placed: 2, canRefine: true };
+    const state = { widget: previous, widgetVbc2: 'preview', widgetSeed: 'seed', widgetRefreshGeneration: 0,
+      widgetBindingsState: 'ready', projectId: project.id, pageVisible: true, projectOperationPending: false,
+      getUIContext: () => ({ getHostContext: () => ({}) }), showProjectMessage() {}, watchForCard() {} };
+    extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/ProjectPage.ets'), 'utf8'),
+      ['reloadWidget', 'canRemoveWidget', 'addWidget'], state, {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { formsFor: () => [] }, store: { getLatestVersion: () => null },
+        widgetStatus: (_source, _code, placed) => ({ kind: 'none', placed }),
+        WIDGET_READY: 'ready', WIDGET_PLACED: 'placed', WIDGET_ADDED: 'added',
+        async publishLiveWidget() { publications++; return 'added'; }, console: { error() {} }
+      });
+    const recheck = state.reloadWidget();
+    assert.equal(state.widgetBindingsState, 'ready');
+    assert.equal(state.canRemoveWidget(), true);
+    await recheck;
+    assert.equal(state.widget, previous);
+    assert.equal(state.widgetVbc2, 'preview');
+    assert.equal(state.widgetSeed, 'seed');
+    assert.equal(state.widgetBindingsState, 'unavailable');
+    assert.equal(state.canRemoveWidget(), false);
+    await state.addWidget();
+    assert.equal(publications, 0);
+    unavailable = false;
+    await state.reloadWidget();
+    assert.equal(state.widgetBindingsState, 'ready');
+    assert.equal(state.widget.placed, 0);
+  });
+  await test('Registry failure preserves Generate counts and retry never publishes a card', async () => {
+    let unavailable = true;
+    const state = { projectId: project.id, widgetCards: 2, widgetCardsState: 'ready', widgetCardsGeneration: 0,
+      disposed: false, bindFormId: '', hostContext: () => ({}), isSaved() { assert.fail('retry must not save or publish'); } };
+    extractMethods(fs.readFileSync(path.join(sourceRoot, 'pages/GeneratePage.ets'), 'utf8'),
+      ['readWidgetCards', 'refreshWidgetCards', 'widgetActionLabel', 'addToHomeScreen'], state, {
+        async refreshFormBindings() { if (unavailable) throw Error('registry unavailable'); },
+        formBindings: { formsFor: () => [] }, console: { error() {} }
+      });
+    const recheck = state.refreshWidgetCards();
+    assert.equal(state.widgetActionLabel(), 'Update widget');
+    await recheck;
+    assert.equal(state.widgetCards, 2);
+    assert.equal(state.widgetCardsState, 'unavailable');
+    assert.equal(state.widgetActionLabel(), 'Retry card status');
+    await state.addToHomeScreen(false);
+    assert.equal(state.widgetCards, 2);
+    state.widgetCards = 0;
+    await state.refreshWidgetCards();
+    assert.equal(state.widgetCardsState, 'unavailable');
+    assert.equal(state.widgetActionLabel(), 'Retry card status');
+    unavailable = false;
+    await state.addToHomeScreen(false);
+    assert.equal(state.widgetCardsState, 'ready');
+    assert.equal(state.widgetCards, 0);
+    assert.equal(state.widgetActionLabel(), 'Add to home screen');
+  });
   await test('Widget card runs its project in immersive shortcut mode', async () => {
     const widget = fs.readFileSync(path.join(sourceRoot, 'widget/pages/WidgetCard.ets'), 'utf8');
     const runner = fs.readFileSync(path.join(sourceRoot, 'pages/RunnerPage.ets'), 'utf8');
@@ -755,7 +1128,7 @@ async function test(name, run) {
       const compiled = ts.transpileModule('class PageMethods {\n' + match[0] + '\n}', {
         compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
       });
-      assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+      assert.deepEqual(syntaxErrors(compiled), []);
       return new Function('AppRouteParams', compiled.outputText + '\nreturn PageMethods.prototype.' + name + ';')
         (navigation.AppRouteParams).bind(state);
     };
@@ -809,12 +1182,12 @@ async function test(name, run) {
     assert.doesNotMatch(source, /@Entry|Navigation\(|\.overlay\(/);
     assert.match(shell, /import\s*\{ AppsPage \}\s*from '\.\/AppsPage'/);
     assert.match(shell, /else if \(name === 'apps'\)\s*\{\s*AppsPage\(\{ params: params \}\)/);
-    const click = source.match(/\.onClick\(\(\) => \{([\s\S]*?)^    \}\)/m);
+    const click = source.match(/^    \.onClick\(\(\) => \{([\s\S]*?)^    \}\)/m);
     assert(click, 'an app row must navigate to its project');
     const compiled = ts.transpileModule('function open(row: any) {\n' + click[1] + '\n}', {
       compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
     });
-    assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+    assert.deepEqual(syntaxErrors(compiled), []);
     const routes = [];
     new Function('AppRouteParams', compiled.outputText + '\nreturn open;')(navigation.AppRouteParams)
       .call({ pathStack: { pushPath(route) { routes.push(snapshot(route)); } } }, { project });

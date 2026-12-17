@@ -151,8 +151,20 @@ export struct CardView {
     paintGfx(this.contextOf(node), decodeGfxOps(node.ops), resolveTheme(this.preset, this.primary, false),
       this.pictureW(node), this.pictureH(node), node.w, node.h, vp2px(1), pictureBare(node.style), pictureCovers(node.style))
   }
-  private pictureAt(node: CardNode, event: ClickEvent): number[] {
-    return gfxToSurface(gfxFit(this.pictureW(node), this.pictureH(node), node.w, node.h, pictureCovers(node.style)), event.x, event.y)
+  private pictureAt(node: CardNode, event: ClickEvent): number[] | null {
+    let boxW = this.pictureW(node)
+    let boxH = this.pictureH(node)
+    if (![boxW, boxH, node.w, node.h].every((n: number): boolean => Number.isFinite(n) && n > 0) ||
+      !Number.isFinite(event.x) || !Number.isFinite(event.y) ||
+      event.x < 0 || event.y < 0 || event.x > boxW || event.y > boxH) { return null }
+    let fit = gfxFit(boxW, boxH, node.w, node.h, pictureCovers(node.style))
+    let right = fit.offsetX + node.w * fit.scale
+    let bottom = fit.offsetY + node.h * fit.scale
+    if (!(fit.scale > 0) || ![fit.scale, fit.offsetX, fit.offsetY, right, bottom].every((n: number): boolean => Number.isFinite(n)) ||
+      event.x < fit.offsetX || event.x > right || event.y < fit.offsetY || event.y > bottom) { return null }
+    let at = gfxToSurface(fit, event.x, event.y)
+    if (!at.every((n: number): boolean => Number.isFinite(n))) { return null }
+    return [Math.max(0, Math.min(node.w, at[0])), Math.max(0, Math.min(node.h, at[1]))]
   }
 
   /**
@@ -388,6 +400,7 @@ export struct CardView {
           .onReady(() => { this.paintPicture(node) })
           .onClick((event: ClickEvent) => {
             let at = this.pictureAt(node, event)
+            if (at === null) { return }
             this.touched(node)
             this.onPoint(node.pointer, at[0], at[1])
           })

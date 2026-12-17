@@ -2,13 +2,16 @@ import { UIAbility, Want, AbilityConstant, contextConstant } from '@kit.AbilityK
 import { window } from '@kit.ArkUI'
 import { AppNavigationSession, AppRouteParams } from '../vera/AppNavigation'
 import { hilog } from '@kit.PerformanceAnalysisKit'
-import { refreshForms } from '../vera/FormUpdater'
+import { refreshForms, reconcileProject, removeWidgetState, configureCardRefreshCommittedReader, flushCardRefreshes,
+  BACKGROUND_FLUSH_MS, sweepWidgetSnapshots, resolveAppRefreshTarget, configureCardRefreshAppBarrier,
+  appRefreshCovers } from '../vera/FormUpdater'
+import type { WidgetActionTarget } from '../vera/FormUpdater'
 import { store } from '../vera/ProjectStore'
 import { formBindings } from '../vera/FormBindings'
 import { settings } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
 import { resetLogprobsProbe } from '../vera/JevProxy'
-import { requestCalendarPermissions, requestMicrophonePermission } from '../vera/VeraPermissions'
+import { AbilityContext, requestCalendarPermissions, requestMicrophonePermission } from '../vera/VeraPermissions'
 import { runProbe } from '../vera/IntentProbe'
 import { runSdkProbe, requestSdkSearch } from '../vera/VeraSdkProbe'
 import { requestBenchmark, runVmSafetyBenchmark } from '../vera/VeraSearchBenchmark'
@@ -29,10 +32,11 @@ import { setFloorGainOverride } from '../vera/VeraLook3D'
 import { startedByApp, presentDevParameters, describeCaller } from '../components/LaunchTrust'
 import { StageTrace, StateLifecycleDiag } from '../runtime/trace/StageTrace'
 import { InProcessHost } from '../runtime/InProcessHost'
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
+import { widgetBackground, WidgetBackgroundGrant, BackgroundEvent, BackgroundOutcome } from '../runtime/WidgetBackground'
 import { initLocalModel, localModelPresent, downloadLocalModel, releaseLocalModel } from '../vera/LocalModel'
 import { loadLocalModelConfig } from '../vera/LocalModelConfig'
 import { runCodewriterBenchmarksDevice } from '../vera/benchmarks/DeviceBenchmarkAdapter'
+import { registerWidgetActionCall } from '../vera/WidgetActionCall'
 
 const DOMAIN = 0x0000
 
@@ -55,19 +59,34 @@ export default class EntryAbility extends UIAbility {
   private navigationSession: AppNavigationSession | null = null
   private normalLayoutFullScreen: boolean = false
   private diagnosticForegroundCount: number = 0
+  private foreground: boolean = false
   private vmSafetyLaunchMode: string = 'normal'
   private vmSafetyBenchmarkActive: boolean = false
   private vmSafetyBenchmarkTimer: number = -1
   private vmSafetyBenchmarkGeneration: number = 0
+  private widgetActionCleanup: (() => void) | null = null
+  private uiInitialized: boolean = false
+  private initialCallBackgroundPending: boolean = false
+  private runtimeMaintenanceInitialized: boolean = false
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onCreate')
-    if (this.vmSafetyLaunchRequested(want)) {
+    const callLaunch = launchParam.launchReason === AbilityConstant.LaunchReason.CALL
+    if (!callLaunch && this.vmSafetyLaunchRequested(want)) {
       const runId = this.vmSafetyRunId(want)
       this.vmSafetyLaunchMode = runId.length > 0 ? 'benchmark' : 'ignored'
       if (runId.length > 0) { this.scheduleVmSafetyBenchmark(runId) }
       return
     }
+    this.initialCallBackgroundPending = callLaunch
+    this.initializeRuntime(!callLaunch)
+    if (!callLaunch) {
+      this.initializeUi(want)
+      this.navigateToProject()
+    }
+  }
+
+  private initializeRuntime(runMaintenance: boolean): void {
     StateLifecycleDiag.emit('MAIN', 'CREATE')
     try {
       this.context.setOnNewWantSkipScenarios(
@@ -85,20 +104,51 @@ export default class EntryAbility extends UIAbility {
     settings.init(this.context.filesDir)
     store.init(this.context.filesDir)
     formBindings.init(this.context.filesDir)
-    // The phone's own intent rows, before find_intent_function builds its pool once.
+    AbilityContext.value = this.context
+    const host = InProcessHost.get()
+    configureCardRefreshCommittedReader((appId: string) => host.committedState(appId))
+    configureCardRefreshAppBarrier((projectId: string): Promise<void> => host.whenAppRefreshSettled(projectId))
+    host.configureAppRefreshCoverage((appId: string): Promise<boolean> => appRefreshCovers(appId))
+    this.widgetActionCleanup = registerWidgetActionCall(this.callee, this.context, host)
+    store.setWidgetStateRemovedListener(removeWidgetState)
+    store.setLiveVersionChanged((projectId: string): void => {
+      reconcileProject(projectId).catch((e: Error): void => {
+        hilog.error(DOMAIN, 'VERA', 'Live-version widget reconciliation failed: ' + e.message)
+      })
+    })
+    if (runMaintenance) { this.initializeRuntimeMaintenance() }
+  }
+
+  /**
+   * Card-wide cache sweeping and reconciliation are not prerequisites for a
+   * CALL-launched widget action. Defer them until the process receives UI intent.
+   */
+  private initializeRuntimeMaintenance(): void {
+    if (this.runtimeMaintenanceInitialized) { return }
+    this.runtimeMaintenanceInitialized = true
+    sweepWidgetSnapshots()
+  }
+
+  private initializeUi(want?: Want): void {
+    if (this.uiInitialized) { return }
+    this.uiInitialized = true
+    this.initialCallBackgroundPending = false
     loadCatalogFile(this.context.filesDir)
     loadLocalModelConfig(this.context)
     initLocalModel(this.context.filesDir)
     startPowerKeyProbe()
-    this.extractProjectId(want)
-    this.extractDevParameters(want)
+    if (want !== undefined) {
+      this.extractProjectId(want)
+      this.extractDevParameters(want)
+    }
     if (settings.useLocalSelector()) { localJev.prepare() }
     this.fetchLocalModel()
-    this.navigateToProject()
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onNewWant')
+    if (launchParam.launchReason === AbilityConstant.LaunchReason.CALL) { return }
+    this.initializeRuntimeMaintenance()
     if (this.vmSafetyLaunchMode !== 'normal' || this.vmSafetyLaunchRequested(want)) {
       const runId = this.vmSafetyRunId(want)
       if (runId.length > 0) {
@@ -112,8 +162,12 @@ export default class EntryAbility extends UIAbility {
       }
       return
     }
-    this.extractProjectId(want)
-    this.extractDevParameters(want)
+    if (!this.uiInitialized) {
+      this.initializeUi(want)
+    } else {
+      this.extractProjectId(want)
+      this.extractDevParameters(want)
+    }
     this.navigateToProject()
   }
 
@@ -662,6 +716,8 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onWindowStageCreate')
+    this.initializeRuntimeMaintenance()
+    this.initializeUi()
     this.contentReady = false
     let generation = ++this.windowStageGeneration
     this.activeWindowStage = windowStage
@@ -672,7 +728,12 @@ export default class EntryAbility extends UIAbility {
       if (generation !== this.windowStageGeneration) { return }
       this.navigateToProject()
     }
+    session.onProjectRefresh = (projectId: string, isCurrent: () => boolean): void => {
+      InProcessHost.get().postAppRefresh(projectId,
+        (): Promise<WidgetActionTarget | null> => resolveAppRefreshTarget(projectId, isCurrent), isCurrent)
+    }
     this.navigationSession = session
+    session.setForeground(this.foreground)
     let storage = new LocalStorage()
     storage.setOrCreate('navigationSession', session)
     this.normalLayoutFullScreen = false
@@ -889,6 +950,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.widgetActionCleanup?.()
+    this.widgetActionCleanup = null
     if (this.vmSafetyLaunchMode !== 'normal') {
       this.vmSafetyLaunchMode = 'destroyed'
       this.vmSafetyBenchmarkGeneration++
@@ -914,11 +977,15 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
+    this.initializeRuntimeMaintenance()
+    this.initialCallBackgroundPending = false
     this.diagnosticForegroundCount++
     StateLifecycleDiag.emit('MAIN', 'FOREGROUND')
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onForeground')
     AppStorage.setOrCreate('veraForeground', true)
     AppStorage.setOrCreate('veraResume', Date.now())
+    this.foreground = true
+    this.navigationSession?.setForeground(true)
     refreshForms()
   }
 
@@ -926,84 +993,27 @@ export default class EntryAbility extends UIAbility {
     const operation = StateLifecycleDiag.operation()
     const started = StateLifecycleDiag.now()
     const foregroundCount = this.diagnosticForegroundCount
-    StateLifecycleDiag.emit('MAIN', 'BG_BEGIN', operation)
-    let requestId = -1
-    let expiryTimer = -1
-    let expired = false
-    let cancelGrant = (): void => {
-      if (expiryTimer !== -1) {
-        let timer = expiryTimer
-        expiryTimer = -1
-        try { clearTimeout(timer) }
-        catch {
-          try { hilog.warn(DOMAIN, 'VERA', 'Background state timer cleanup failed') } catch {}
-        }
-      }
-      if (requestId < 0) { return }
-      let id = requestId
-      requestId = -1
-      try {
-        backgroundTaskManager.cancelSuspendDelay(id)
-        StateLifecycleDiag.emit('MAIN', 'BG_CANCEL', operation, 'CANCELLED', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-      } catch {
-        StateLifecycleDiag.emit('MAIN', 'BG_CANCEL', operation, 'FAILED', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-        try { hilog.warn(DOMAIN, 'VERA', 'Background state grant cancellation failed') } catch {}
-      }
-    }
-    let grantUnavailable = false
     try {
-      grantUnavailable = typeof backgroundTaskManager.requestSuspendDelay !== 'function'
-      let grant = backgroundTaskManager.requestSuspendDelay('VERA state checkpoint', (): void => {
-        expired = true
-        StateLifecycleDiag.emit('MAIN', 'BG_EXPIRED', operation, 'CALLBACK', StateLifecycleDiag.elapsed(started),
-          this.diagnosticForegroundCount !== foregroundCount, undefined, true)
-        cancelGrant()
-      })
-      if (Number.isSafeInteger(grant.requestId) && grant.requestId >= 0) {
-        requestId = grant.requestId
-        StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation,
-          !Number.isFinite(grant.actualDelayTime) || grant.actualDelayTime <= 0 ? 'INVALID' : 'GRANTED',
-          StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-        if (expired || !Number.isFinite(grant.actualDelayTime) || grant.actualDelayTime <= 0) {
-          cancelGrant()
-        } else {
-          try {
-            expiryTimer = setTimeout((): void => {
-              expiryTimer = -1
-              expired = true
-              StateLifecycleDiag.emit('MAIN', 'BG_EXPIRED', operation, 'TIMER', StateLifecycleDiag.elapsed(started),
-                this.diagnosticForegroundCount !== foregroundCount, undefined, true)
-              cancelGrant()
-            }, Math.min(grant.actualDelayTime, 2147483647))
-          } catch {
-            StateLifecycleDiag.emit('MAIN', 'BG_TIMER_FAILED', operation, 'FAILED', StateLifecycleDiag.elapsed(started),
-              this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
-            cancelGrant()
+      await widgetBackground.checkpoint(async (grant: WidgetBackgroundGrant | null): Promise<void> => {
+        try {
+          await InProcessHost.get().checkpointBackground()
+        } finally {
+          const budget = grant === null ? BACKGROUND_FLUSH_MS : Math.min(BACKGROUND_FLUSH_MS, grant.remainingMs())
+          try { await flushCardRefreshes(budget) }
+          catch {
+            try { hilog.error(DOMAIN, 'VERA', 'Background widget flush failed') } catch {}
           }
         }
-      } else {
-        StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation, 'INVALID', StateLifecycleDiag.elapsed(started))
-        try { hilog.warn(DOMAIN, 'VERA', 'Background state grant unavailable') } catch {}
-      }
+      }, (event: BackgroundEvent, outcome: BackgroundOutcome, expired?: boolean): void => {
+        if (event === 'BG_BEGIN') {
+          StateLifecycleDiag.emit('MAIN', event, operation)
+        } else {
+          StateLifecycleDiag.emit('MAIN', event, operation, outcome, StateLifecycleDiag.elapsed(started),
+            this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
+        }
+      })
     } catch {
-      StateLifecycleDiag.emit('MAIN', 'BG_GRANT', operation, grantUnavailable ? 'UNAVAILABLE' : 'REFUSED',
-        StateLifecycleDiag.elapsed(started))
-      try { hilog.warn(DOMAIN, 'VERA', 'Background state grant refused') } catch {}
-    }
-    let hostResolved = false
-    try {
-      await InProcessHost.get().checkpointBackground()
-      hostResolved = true
-    }
-    catch {
       try { hilog.error(DOMAIN, 'VERA', 'Background state checkpoint failed') } catch {}
-    }
-    finally {
-      cancelGrant()
-      StateLifecycleDiag.emit('MAIN', 'BG_SETTLED', operation, hostResolved ? 'HOST_RESOLVED' : 'HOST_REJECTED',
-        StateLifecycleDiag.elapsed(started), this.diagnosticForegroundCount !== foregroundCount, undefined, expired)
     }
   }
 
@@ -1011,6 +1021,12 @@ export default class EntryAbility extends UIAbility {
     if (this.vmSafetyLaunchMode !== 'normal') { return }
     hilog.info(DOMAIN, 'VERA', 'EntryAbility onBackground')
     AppStorage.setOrCreate('veraForeground', false)
+    this.foreground = false
+    this.navigationSession?.setForeground(false)
+    if (this.initialCallBackgroundPending) {
+      this.initialCallBackgroundPending = false
+      return
+    }
     this.checkpointBackground()
   }
 }

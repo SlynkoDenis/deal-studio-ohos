@@ -84,10 +84,14 @@ function hostModule(mocks={}, observe=()=>{}) {
  class Machine extends V.VirtualMachine {
   execute(action,args=[]) { const value=super.execute(action,args);observe(action,args,value);return value }
  }
+ const forbidden=name=>new Proxy({}, {get(_target,key){throw Error('Unexpected platform access: '+name+'.'+String(key))}})
  const dependencies={
   '@kit.CoreFileKit':{fileIo:filesystem},'@ohos.fileio':{default:worker.legacyFilesystem},
   '@kit.ArkTS':{taskpool,util:worker.util},'@kit.CryptoArchitectureKit':{cryptoFramework:worker.cryptoFramework},
   '@kit.BasicServicesKit':{systemDateTime:{TimeType:{STARTUP:0},getUptime:()=>require('node:perf_hooks').performance.now()}},
+  '@kit.NetworkKit':{http:forbidden('http'),connection:forbidden('connection')},
+  '@kit.PerformanceAnalysisKit':{hilog:forbidden('hilog')},
+  '@kit.BackgroundTasksKit':{backgroundTaskManager:forbidden('backgroundTaskManager')},
   '../vera/FormUpdater':{scheduleCardRefresh:mocks.scheduleCardRefresh||(()=>{})},
   '../vera/VeraInterpreter':{...V,VirtualMachine:Machine},'../vera/VeraUi':U,
   '../vera/VeraGfx':loadVera('VeraGfx'),'../vera/VeraStateCarry':loadVera('VeraStateCarry'),
@@ -127,7 +131,7 @@ function injectEffects(probe,effects) {
   const current=record.current, sequence=record.effectSeq
   record.current={lease:record.leases.get(probe.handle.leaseId)}
   record.effectSeq=effect.id-1
-  try { probe.runtime.deliverEffects(record,[effect],probe.runtime.hostVersion(record)) }
+  try { probe.runtime.deliverEffects(record,[effect],probe.runtime.publication.hostVersion(record)) }
   finally { record.current=current;record.effectSeq=Math.max(sequence,effect.id) }
  }
 }
@@ -662,9 +666,17 @@ probe.destinationHidden=hidden;probe.onDestinationHidden();assert.equal(probe.pa
     })
     for(const page of ['Chat','Generate','Runner']) await test(`destination visibility: ${page} host onShown/onHidden and preview wiring`, async () => {
      const source=fs.readFileSync(path.join(sourceRoot,'pages/'+page+'Page.ets'),'utf8')
-     assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
-     assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*true\s*\}$/)
-     assert.match(declaration(source,'.onShown('),page==='Runner'?/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*false\s*\}$/:/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationShown\(\)\s*\}$/)
+     if(page==='Runner') {
+      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*true/)
+      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.hideDestination\(\)\s*\}$/)
+      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.showDestination\(\)\s*\}$/)
+      assert.match(declaration(source,'private hideDestination('),/\{\s*this\.destinationHidden\s*=\s*true\b/)
+      assert.match(declaration(source,'private showDestination('),/\{\s*this\.destinationHidden\s*=\s*false\b/)
+     } else {
+      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
+      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*true\s*\}$/)
+      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationShown\(\)\s*\}$/)
+     }
      if(page!=='Chat') {
       const calls=[...source.matchAll(/\bVeraPreview\(\{/g)].map(call=>declaration(source.slice(call.index),'VeraPreview(')).filter(call=>! /previewOnly:\s*true\b/.test(call))
       assert(calls.length>0,'runnable previews')

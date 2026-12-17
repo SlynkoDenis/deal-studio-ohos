@@ -1,5 +1,35 @@
 # Changelog
 
+## Widget Snapshot Pipeline: Stage 1C — implemented; action delivery and strict Form rendering enabled, acceptance pending
+
+### Status
+
+- Steps 2–3 and Step 4.1–4.3 were closed by owner-scoped acceptance (2026-12-03…08), accepting the documented test and device gaps. S1C-AC-01–05 stay open: this entry records the implementation, not final acceptance or device evidence.
+- `WIDGET_ACTION_DELIVERY_ENABLED` and `STRICT_FORM_RENDER_ENABLED` are now `true`: the card posts a Call, the Port feeds the host, and the Actor commit answers the source card. The legacy `message` route (`liveFormTap`, `onFormEvent`) remains only as a refusal.
+
+### Steps 0–3 — snapshot pipeline
+
+- Canonical SHA-256 state identity, pure strict widget projection (no init, time or effects), EL1 `(appId, dimension)` snapshot cache with Main as sole writer after successful delivery.
+- Strict Form adapter within a 2000 ms budget: cache reuse after committed-state validation, previous-frame or placeholder fallback, no handlers or writes in Form. Main pushes committed state to all bound cards with shared builds and coalescing; Form alone persists bindings.
+
+### Step 4 — action path
+
+- The Callee Port (exact-schema parsing, authorization first, binding check) is wired to the host with per-action diagnostics. Caller rule: local IPC only; the app itself (uid and token) or the `foundation` broker (uid by process name) whose token holds `ohos.permission.REQUIRE_FORM`; everything else, including lookup failures, is rejected. Covered by harness mocks, not verified on firmware.
+- Actor phase in the host mailbox: headless acquisition, full re-validation right before a journaled turn, durable revision advance per action, effect admission before commit. A durable commit always answers the card, even if a later publication step or the effect fails; unreadable binding registries reject with `BINDING_UNAVAILABLE`. `WidgetSettle` commits only on rest (provisional 300 ms deadline).
+- One process-wide suspend-delay grant (≤10 s) shared with checkpoint, `BUSY` for excess actions. Best effort without OS protection applies only to an authorized Call refused with code `9900002` and the exact preset-time reason. Expiry is rechecked right before Task Pool commit submission; after submission there is no rollback.
+
+### Steps 5–6
+
+- APP refresh on open/foreground for the open project only: sequential, 60 s throttle shared with UI activation (a headless refresh counts), one live-source fetch. Startup/foreground reconciliation resends committed frames to bound cards without activating an Actor.
+- The Form never runs `widgetRefresh` (`RefreshLedger` removed); `onUpdateForm` only re-renders committed state, and Form-side WIDGET refresh is Stage 6 work.
+- CALL cold starts skip card-cache sweeping, and the first `onBackground` skips checkpoint, until UI intent. A refused legacy tap publishes only a status line.
+- Diagnostics `WIDGET_ACTION`, `CARD_REFRESH`, `WIDGET_RECONCILE` and snapshot events carry no state content.
+- Legacy message route and non-strict Form rendering removed.
+
+### Open items
+
+- Not checked on device: cache-miss/LEGACY, BFU/EL2, load, launcher latency, native binding merge for the refusal status.
+
 ## Harness tests refactoring
 
 - Added `tools/vera-harness/run-all.js` and `manifest.js`: one entry point that discovers checks and suites, groups them by family, and supports filtering, parallel jobs, timeouts, JSON reports and platform skips.

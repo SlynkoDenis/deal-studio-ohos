@@ -5,7 +5,7 @@ import { projectIconResource } from '../vera/ProjectIcons'
 import { common } from '@kit.AbilityKit'
 import { app } from '../components/AppStyle'
 import { HOME_STARTERS, HomeStarter } from '../components/ChatStarters'
-import { ProjectRow, confirmDeleteProject, loadProjectRows, tileTint } from '../components/ProjectRows'
+import { ProjectRow, confirmDeleteProject, reloadProjectRows, tileTint } from '../components/ProjectRows'
 import { AppRouteParams } from '../vera/AppNavigation'
 import { openSettings } from '../components/SettingsEntry'
 
@@ -30,10 +30,13 @@ const SHELF_ICON: number = 120
 export struct Index {
   params: AppRouteParams = new AppRouteParams()
   private backgroundPending: boolean = false
+  private reloadGeneration: number = 0
 
   @Consume('navPathStack') pathStack: NavPathStack
 
   @State projects: ProjectRow[] = []
+  @State rowsUnavailable: boolean = false
+  @State cardsUnavailable: boolean = false
   /** What the box at the bottom is for: talking, or making an app. */
   @State makeApp: boolean = true
   @State draft: string = ''
@@ -67,6 +70,7 @@ export struct Index {
   }
 
   aboutToDisappear(): void {
+    this.reloadGeneration++
     if (this.keyboardWindow !== null) {
       try { this.keyboardWindow.off('keyboardHeightChange', this.keyboardListener) } catch (_e) { /* the window is already gone */ }
       this.keyboardWindow = null
@@ -77,9 +81,17 @@ export struct Index {
     this.reload()
   }
 
-  private reload(): void {
-    this.projects = loadProjectRows()
-    if (this.projects.length === 0) { this.showApps = false }
+  private async reload(): Promise<void> {
+    const generation: number = ++this.reloadGeneration
+    await reloadProjectRows((): boolean => generation === this.reloadGeneration,
+      (rows: ProjectRow[] | null, rowsUnavailable: boolean, cardsUnavailable: boolean): void => {
+        this.rowsUnavailable = rowsUnavailable
+        this.cardsUnavailable = cardsUnavailable
+        if (rows !== null) {
+          this.projects = rows
+          if (rows.length === 0) { this.showApps = false }
+        }
+      })
   }
 
   /** Back closes the shelf before it leaves the app. */
@@ -257,6 +269,10 @@ export struct Index {
   @Builder
   zone() {
     Column({ space: 10 }) {
+      if (this.rowsUnavailable || this.cardsUnavailable) {
+        Text(this.rowsUnavailable ? 'Projects unavailable. Tap to retry.' : 'Card status unavailable. Tap to retry.').fontSize(13).fontColor(app.inkMuted)
+          .onClick(() => { this.reload() })
+      }
       Row() {
         Text(this.starterEnglish ? 'Try one of these' : '试试这些')
           .fontSize(15).fontWeight(FontWeight.Medium).fontColor(app.inkStrong).layoutWeight(1)
@@ -341,6 +357,10 @@ export struct Index {
   @Builder
   appsShelf() {
     Column({ space: 20 }) {
+      if (this.rowsUnavailable || this.cardsUnavailable) {
+        Text(this.rowsUnavailable ? 'Projects unavailable. Tap to retry.' : 'Card status unavailable. Tap to retry.').fontSize(13).fontColor(app.inkMuted)
+          .onClick(() => { this.reload() })
+      }
       Row() {
         Text('My apps').fontSize(17).fontWeight(FontWeight.Medium).fontColor(app.inkStrong).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
@@ -357,7 +377,7 @@ export struct Index {
           ListItem() {
             this.appTile(row)
           }
-        }, (row: ProjectRow) => row.project.id + '|' + row.project.name + '|' + row.project.icon + '|' + row.cards.toString())
+        }, (row: ProjectRow) => row.project.id + '|' + row.project.name + '|' + row.project.icon + '|' + (row.cards === null ? 'unknown' : row.cards.toString()))
       }
       .listDirection(Axis.Horizontal)
       .scrollBar(BarState.Off)
@@ -381,7 +401,7 @@ export struct Index {
       Stack({ alignContent: Alignment.TopEnd }) {
         Image(projectIconResource(row.project.icon)).objectFit(ImageFit.Contain)
           .width(SHELF_ICON).height(SHELF_ICON).padding(26).borderRadius(34).backgroundColor(tileTint(row.project.id))
-        if (row.cards > 0) {
+        if (row.cards !== null && row.cards > 0) {
           // A card of this app is on the home screen.
           Column() {
             SymbolGlyph($r('sys.symbol.square_grid_2x2')).fontSize(15).fontColor([app.onPrimary])

@@ -282,7 +282,7 @@ function probe(askBeforeCalls = false) {
   const {HostEffectsBridge} = load(path.join(sourceRoot, 'runtime/HostEffectsBridge.ets'))
   const runtime = new InProcessHost(() => now)
   const deliverEffects = runtime.deliverEffects.bind(runtime)
-  runtime.deliverEffects = (record, effects, version = runtime.hostVersion(record)) => deliverEffects(record, effects, version)
+  runtime.deliverEffects = (record, effects, version = runtime.publication.hostVersion(record)) => deliverEffects(record, effects, version)
   const made = createPreview({runtime, HostOperationFailure, HostEffectsBridge, mocks, askBeforeCalls})
   p = made.probe
   const createActor = runtime.createActor

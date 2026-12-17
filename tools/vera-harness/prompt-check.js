@@ -35,7 +35,11 @@ function load(file){
   const requireLocal=name=>{
     if(name==='@kit.NetworkKit')return {http};
     if(name==='@ohos.net.http')return http;
-    if(name==='@kit.ArkTS')return {util:{TextDecoder:{create:()=>({decodeToString:bytes=>new TextDecoder().decode(bytes)})}}};
+    if(name==='@kit.ArkTS')return {util:{TextEncoder:class{encodeInto(text){return new TextEncoder().encode(text);}},TextDecoder:{create:()=>({decodeToString:bytes=>new TextDecoder().decode(bytes)})}}};
+    if(name==='@kit.CryptoArchitectureKit')return {cryptoFramework:{createMd(algorithm){
+      assert.equal(algorithm,'SHA256');const hash=crypto.createHash('sha256');
+      return {updateSync({data}){hash.update(data);},digestSync(){return {data:hash.digest()};}};
+    }}};
     if(name==='liblocaljev.so')return {default:{status:async()=>JSON.stringify({ready:false,reason:'host-fixture'})}};
     if(name.startsWith('@kit.')||name==='libllama.so')return {};
     if(name.startsWith('.'))return load(path.join(path.dirname(file),name+'.ets'));
@@ -227,7 +231,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const globals={...load(path.join(base,'SelectorMetrics.ets')),
       RunLogRecord:load(path.join(base,'VeraRunLog.ets')).RunLogRecord,appendRunLog:(_dir,rec)=>runLogs.push(rec),AppRouteParams:load(path.join(base,'AppNavigation.ets')).AppRouteParams,
       ...load(path.join(base,'AppName.ets')),withoutWidgetRequests:load(path.join(base,'ProjectText.ets')).withoutWidgetRequests,
-      veraStateStamp:load(path.join(base,'VeraStateStamp.ets')).veraStateStamp,hasWidgetFunction:load(path.join(base,'WidgetStatus.ets')).hasWidgetFunction,refreshForms:()=>{},
+      veraStateStamp:load(path.join(base,'VeraStateStamp.ets')).veraStateStamp,hasWidgetFunction:load(path.join(base,'WidgetStatus.ets')).hasWidgetFunction,refreshProjectListForms:()=>{},
       store:{createProject(name,icon){const project={id:'project-'+(projects.length+1),name,icon};projects.push(project);return project;},
         createVersion(projectId,source,vbc2,note,prompt,origin,composition,lastPrompt,parentVersionId,metrics){const version={id:'version-'+(versions.length+1),projectId,source,vbc2,note,prompt,origin,composition,lastPrompt,parentVersionId,metrics};versions.push(version);return version;},
         listVersions:projectId=>versions.filter(version=>version.projectId===projectId),
@@ -239,7 +243,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),UI_SELECT_FULL:selection.UI_SELECT_FULL,UI_SELECT_PROMPT:selection.UI_SELECT_PROMPT,settings,MODE_DEEPSEEK,MODE_SERVER,MODE_LOCAL,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
       GenerateRequest:llama.GenerateRequest,GenerateResult:llama.GenerateResult,compileVeraSource:compiler.compileVeraSource,CompileError:compiler.CompileError,appUsesWidgetError:compiler.appUsesWidgetError,
       repairPrompt:repairMod.repairPrompt,applyRepair:repairMod.applyRepair,smokeRun:load(path.join(base,'VeraSmoke.ets')).smokeRun,
-      spliceWidget:compiler.spliceWidget,widgetRepairNote:load(path.join(base,'VeraWidgetRefine.ets')).widgetRepairNote,validateWidgetOffMain:load(path.join(base,'agent/WidgetCheckTask.ets')).validateWidgetOffMain,
+      spliceWidget:compiler.spliceWidget,carryWidget:compiler.carryWidget,widgetRepairNote:load(path.join(base,'VeraWidgetRefine.ets')).widgetRepairNote,validateWidgetOffMain:load(path.join(base,'agent/WidgetCheckTask.ets')).validateWidgetOffMain,
       selectUiForPrompt:(...a)=>side.selectUi(...a),describeCatalogForPrompt:()=>'',UI_TOOL_NOTE:'',
       compositionFromJson:j=>j.length>0?{}:null,compositionToJson:()=>'EDITED-RECORD',editComposition:(...a)=>side.edit(...a),selectEdit:()=>null,editProgram:(...a)=>side.editProgram(...a),
       VersionMetrics:class{constructor(){Object.assign(this,{provider:'',model:'',elapsedMs:0,runs:0,attempts:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false});}},
@@ -494,6 +498,26 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     assert.equal(c.versions[1].source,refined);assert.equal(c.versions[1].vbc2,c.compiledVbc2);assert.equal(c.isSaved(),true);
     assert.equal(c.versions[1].parentVersionId,saved.id);assert.equal(c.baseVersionNumber,2);assert.equal(c.nextVersionNumber,3);
     assert.equal(c.toasts.length,2);return {namedProjects:1,savedVersions:2,acceptedPairPreserved:true,versionAncestry:true};
+  });
+  await runAsync('Generate Save continues when the widget registry is unavailable',async()=>{
+    const previous=read('tools/vera-harness/examples/widget-counter.vera').replace('return widget(state);','return ui.Column("default", [ui.Text("body", "Counter")]);');
+    const withoutWidget=compiler.withoutWidget(previous);
+    for(const canCarry of [true,false]){
+      const c=page(),source=canCarry?withoutWidget:withoutWidget.replace(/\bcount\b/g,'total');
+      const vbc2=compiler.compileVeraSource(source).vbc2;
+      const baseVbc2=compiler.compileVeraSource(previous).vbc2;
+      c.versions.push({id:'version-1',projectId:'project-1',source:previous,vbc2:baseVbc2});
+      Object.assign(c,{generating:false,projectId:'project-1',baseVersionId:'version-1',nextVersionNumber:2,
+        savedVbc2:baseVbc2,compiledSource:source,compiledVbc2:vbc2});
+      c.readWidgetCards=async()=>{throw Error('registry unavailable');};
+      assert.equal(await c.commitSave(),true,c.status);
+      assert.equal(c.versions.length,2);
+      const saved=c.versions[1];
+      assert.equal(saved.source,canCarry?compiler.carryWidget(source,previous):source);
+      assert.equal(saved.vbc2,compiler.compileVeraSource(saved.source).vbc2);
+      assert.equal(c.toasts[0].message,canCarry?'Saved as version 2':'Saved as version 2. Existing home-screen cards may show "Open app"');
+    }
+    return {widgetPreservedWhenCompatible:true,warningWhenIncompatible:true};
   });
   await runAsync('Generate screen cancellation during capability wait sends no model request',async()=>{
     reset();const c=page();const pending=c.runAttempt('A counter.','');c.cancelRequested=true;await pending;

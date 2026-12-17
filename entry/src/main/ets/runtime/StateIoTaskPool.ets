@@ -146,24 +146,28 @@ export class StateIoTaskPool {
     return '@state-io:' + (++this.sequence)
   }
 
-  private enqueue(request: StateIoTaskRequest): Promise<StateIoTaskReply> {
+  private enqueue(request: StateIoTaskRequest, beforeSubmit?: () => void): Promise<StateIoTaskReply> {
     let envelope: StateIoTaskRequest = {
       operationId: this.envelopeId(), kind: request.kind, appId: request.appId,
       expectedStamp: request.expectedStamp, commit: request.commit, publication: request.publication
     }
-    let pending = this.tail.then(() => this.execute(envelope))
+    let pending = this.tail.then(() => this.execute(envelope, beforeSubmit))
     this.tail = pending.then(() => {}, () => {})
     return pending
   }
 
-  private async execute(request: StateIoTaskRequest): Promise<StateIoTaskReply> {
+  private async execute(request: StateIoTaskRequest, beforeSubmit?: () => void): Promise<StateIoTaskReply> {
     if (this.fenced) { throw new StateIoError('STATE_UNAVAILABLE', 'task-fenced') }
-    let execution: Promise<Object>
+    let task: taskpool.Task
     try {
-      let task = new taskpool.Task(stateIoTask, this.root, this.options, request)
+      task = new taskpool.Task(stateIoTask, this.root, this.options, request)
       task.setTransferList(request.commit ? [request.commit.payload] : [])
-      execution = taskpool.execute(task, taskpool.Priority.MEDIUM)
     } catch (_error) { throw new StateIoError('STATE_TASK_SUBMIT_FAILED', 'task-submit') }
+    try { beforeSubmit?.() }
+    catch (_error) { throw new StateIoError('STATE_UNAVAILABLE', 'submission-guard') }
+    let execution: Promise<Object>
+    try { execution = taskpool.execute(task, taskpool.Priority.MEDIUM) }
+    catch (_error) { throw new StateIoError('STATE_TASK_SUBMIT_FAILED', 'task-submit') }
     let reply: StateIoTaskReply
     try { reply = await execution as StateIoTaskReply }
     catch (_error) { return this.unknown(request, 'task-execute') }
@@ -248,7 +252,7 @@ export class StateIoTaskPool {
     return reply.header as StateHeader | null
   }
 
-  async commit(request: CommitTaskRequest): Promise<CommitTaskResult> {
+  async commit(request: CommitTaskRequest, beforeSubmit?: () => void): Promise<CommitTaskResult> {
     let id = ''
     let reserved = false
     try {
@@ -276,13 +280,13 @@ export class StateIoTaskPool {
           minIntervalMs: request.backupPolicy.minIntervalMs, retry: request.backupPolicy.retry
         }
       }
-      let reply = await this.enqueue({ operationId: id, kind: 'commit', commit: owned })
+      let reply = await this.enqueue({ operationId: id, kind: 'commit', commit: owned }, beforeSubmit)
       return { operationId: id, result: reply.result as CommitResult }
     } catch (error) { return this.refused(id, error) }
     finally { if (reserved) { this.pendingIds.delete(id) } }
   }
 
-  async publishGeneration(request: PublishGenerationRequest): Promise<CommitTaskResult> {
+  async publishGeneration(request: PublishGenerationRequest, beforeSubmit?: () => void): Promise<CommitTaskResult> {
     let id = ''
     let reserved = false
     try {
@@ -297,7 +301,7 @@ export class StateIoTaskPool {
         operationId: id, appId: request.appId, nextVmGeneration: request.nextVmGeneration,
         expectedSource: request.expectedSource, expectedRevision: request.expectedRevision, expectedStamp: request.expectedStamp
       }
-      let reply = await this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned })
+      let reply = await this.enqueue({ operationId: id, kind: 'publishGeneration', publication: owned }, beforeSubmit)
       return { operationId: id, result: reply.result as CommitResult }
     } catch (error) { return this.refused(id, error) }
     finally { if (reserved) { this.pendingIds.delete(id) } }

@@ -24,7 +24,8 @@ const FIRST_APP_UID = 10000
 // caller. The navigation parameters (projectId, launchMode, veraRun) are not listed:
 // the launcher, the widget and shortcuts send those.
 export const DEV_PARAMETER_NAMES: string[] = [
-  'deepseekKey', 'typesafeKey', 'exaKey', 'reasoningEffort', 'veraServer', 'localJev',
+  'deepseekKey', 'cloudKey', 'apiBase', 'apiModel', 'typesafeKey', 'exaKey', 'reasoningEffort', 'veraServer', 'localJev',
+  'jevProxy', 'proofSource', 'veraSurface', 'veraRefineEdit',
   'probeTarget', 'probeParams', 'probeMode', 'probeSdkTarget', 'probeSdkParams',
   'probeSdkSearch', 'veraBenchmark', 'veraVmSafetyBenchmark', 'veraSdkEval', 'veraUiEval', 'veraUiAb',
   'veraCompose', 'veraComposePlan', 'veraCustom', 'veraAlign', 'veraWhole',

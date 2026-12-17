@@ -1607,7 +1607,6 @@ class Analyzer {
         this.addError('E2115', 'widget must be synchronous: function widget(state: init return type[, size: number]): ui.View', placeOf('widget'))
       }
     }
-    // The card's periodic update (LiveFormService.liveFormRefresh): the state brought up to date with the clock.
     let refresh = this.model.functions.get('widgetRefresh')
     if (refresh !== undefined) {
       let init = this.model.functions.get('init')

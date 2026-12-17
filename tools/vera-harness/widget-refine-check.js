@@ -20,6 +20,17 @@ for (const [from,to,name] of [['count: number','count: string','AppState'],['cou
 assert.match(widgetRefinementError(base,base),/add function widget/)
 assert.equal(validateWidgetRefinement(base,candidate,compiled.vbc2), '')
 assert.equal(smokeRun(compiled),'')
+const timed = spliceWidget(base, `import * as time from "std/time"
+function cardClock(): number { return time.nowSeconds(); }
+function widget(state: AppState): ui.View {
+  if (state.count > 10) { return ui.NumberText("metric", cardClock(), "", "", 1); }
+  return compact(state);
+}`)
+const timedCompiled = compileVeraSource(timed)
+const {widgetStatus, WIDGET_NEEDS_UPDATE} = loadVera('WidgetStatus')
+assert.equal(widgetStatus(timed, timedCompiled.vbc2, 0).kind, WIDGET_NEEDS_UPDATE)
+assert.match(validateWidgetRefinement(base, timed, timedCompiled.vbc2), /reads the clock.*widgetRefresh/)
+assert.match(smokeRun(timedCompiled), /home-screen widget.*reads the clock/)
 
 // What a tap starts the card finishes (it runs the app's frames after a tap): a wheel's Spin passes. One that takes longer than the card
 // runs them leaves its button off for good, and the reason asks for a handler that finishes at once. A picture that does nothing on the
@@ -29,7 +40,7 @@ assert.equal(smokeRun(compiled),'')
   const wheelBase = withoutWidget(wheel)
   assert.equal(validateWidgetRefinement(wheelBase, wheel, compileVeraSource(wheel).vbc2), '', 'a wheel that lands within the card\'s frames passes')
   const slow = wheel.replace('let speed: number = state.speed - 900 * ms / 1000;', 'let speed: number = state.speed - 30 * ms / 1000;')
-  assert.match(validateWidgetRefinement(withoutWidget(slow), slow, compileVeraSource(slow).vbc2), /"Spin" that button stays off on the card for good[\s\S]*finishes at once/)
+  assert.match(validateWidgetRefinement(withoutWidget(slow), slow, compileVeraSource(slow).vbc2), /"Spin" that button stays disabled in the settle check[\s\S]*finishes at once/)
   const once = wheel.replace('ui.Button("primary", "Spin", "spin", 0, state.speed === 0)', 'ui.Button("primary", "Spin", "spin", 0, state.spins === 0)')
   assert.notEqual(once, wheel)
   assert.equal(validateWidgetRefinement(withoutWidget(once), once, compileVeraSource(once).vbc2), '',
@@ -38,7 +49,7 @@ assert.equal(smokeRun(compiled),'')
     'ui.Surface("default", 100, 100, "wheelCard", "", ""),\n      ui.Text("caption", result(state))')
   assert.notEqual(dead, wheel)
   assert.match(validateWidgetRefinement(withoutWidget(dead), dead, compileVeraSource(dead).vbc2), /In the app a touch on the picture does something \(its handler "onTouch"\)/)
-  assert.match(widgetRefinementPrompt(false), /After a tap the card runs the app's own frame handlers for up to 20 s/)
+  assert.match(widgetRefinementPrompt(false), /After an accepted action commits, Main may run a bounded WIDGET_SETTLE continuation[\s\S]*up to 20 s of simulated time/)
   assert.match(widgetRefinementPrompt(false), /for size 3, draws its picture wide/)
   assert.match(widgetRefinementPrompt(false), /ALWAYS MOVING[\s\S]*gfx\.drift\(direction, speed/)
 }
@@ -344,6 +355,27 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     'function widgetRefresh(state: AppState): AppState { sdk.call("ohos.vibrator.startVibration", ["duration", "100"], "onSource"); return state; }')
   assert.notEqual(other, live)
   assert.match(checkWidget(compileVeraSource(other).vbc2), /phone action/)
+  const twice = live.replace('"asof", "marketdata.data[0][3]"], "onSource");',
+    '"asof", "marketdata.data[0][3]"], "onSource");\n  ' +
+    'sdk.call("Vera.Source.fetch", ["url", "https://example.com/second.json", "paths", "value"], "onSource");')
+  assert.notEqual(twice, live)
+  assert.match(checkWidget(compileVeraSource(twice).vbc2), /more than one Vera\.Source\.fetch call in one refresh/)
+  // A picture's handler runs for down and up in one turn: one fetch in the handler is two in the turn.
+  const panda = readText(path.join(__dirname, 'examples/widget-panda.vera'), 'utf8')
+  const pandaTouch = 'function pandaTouch(state: AppState, p: gfx.Pointer): AppState {\n' +
+    '  if (p.phase === "down") { return { hops: state.hops + 1 }; }\n  return state;\n}'
+  const fetchedTouch = 'function pandaTouch(state: AppState, p: gfx.Pointer): AppState {\n' +
+    '  sdk.call("Vera.Source.fetch", ["url", "https://example.com/panda.json", "paths", "hops"], "onSource");\n' +
+    '  return state;\n}\nfunction onSource(state: AppState, answer: string): AppState { return state; }'
+  const fetched = 'import * as sdk from "std/sdk"\n' + panda.replace(pandaTouch, fetchedTouch)
+  assert.notEqual(fetched, panda)
+  const centerError = checkWidget(compileVeraSource(fetched).vbc2)
+  assert.match(centerError, /more than one Vera\.Source\.fetch call in one widget turn/)
+  const offCenter = fetched.replace('  sdk.call("Vera.Source.fetch",', '  if (p.x >= 40) { return state; }\n  sdk.call("Vera.Source.fetch",')
+    .replace(/function widget\([\s\S]*$/, 'function widget(state: AppState): ui.View { return ui.Surface("default", 100, 100, "panda", "", "pandaTouch"); }')
+  const offCenterCode = compileVeraSource(offCenter).vbc2
+  assert.equal(checkWidget(offCenterCode), '', 'the center tap makes no fetches')
+  assert.equal(validateWidgetRefinement(withoutWidget(offCenter), offCenter, offCenterCode), centerError)
   const built = live.replace('["url", "https://iss.moex.com', '["url", state.note + "https://iss.moex.com')
   assert.throws(() => compileVeraSource(built), /E2114/)
   assert.match(widgetRefinementPrompt(false), /Vera\.Source\.fetch/)
@@ -378,7 +410,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   const message = checkWidget(compileVeraSource(buzzing).vbc2)
   assert.match(message, /makes a phone call/)
   assert.match(message, /NEW handler/)
-  assert.match(widgetRefinementPrompt(), /must not make phone calls/)
+  assert.match(widgetRefinementPrompt(), /widget action or APP refresh turn is at most one sdk\.call\("Vera\.Source\.fetch", \.\.\.\) with a result handler/)
 }
 // A drum that jumps when it is hit: ui.Motion is a card kind with the presets a card can play, and the prompt says so.
 {
@@ -400,7 +432,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   assert.equal(checkWidget(compileVeraSource(panda).vbc2), '')
   assert.match(widgetRefinementPrompt(), /ui\.Surface\(style, width, height, "draw", "", "touch"\)/)
   assert.match(widgetRefinementPrompt(), /gfx\.Shape\[\]/)
-  assert.match(widgetRefinementPrompt(), /a card has no frames/)
+  assert.match(widgetRefinementPrompt(), /a card has no frames driven by a VERA handler/)
   assert(CARD_KINDS.includes('Surface'), 'Surface is a card kind')
   assert.match(widgetRefinementPrompt(), /std\/gfx \(always available as gfx/, 'the gfx functions come with it')
   const buzzing = panda.replace('if (p.phase === "down") { return { hops: state.hops + 1 }; }',
@@ -566,7 +598,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
         localRequests.push({prefix: loadVera('LlamaEngine').engine.buildPrompt(request)})
         return Object.assign(new GenerateResult(), {text: localResponse})
       }},
-      initTrace() {}, trace() {}, refreshForms() {}, appAgentHost: () => ({}),
+      initTrace() {}, trace() {}, refreshProjectListForms() {}, appAgentHost: () => ({}),
       window: {getLastWindow: async () => ({on() {}})},
       async writeWidget(program, ask, history, state) {
         writes.push({program, ask, history, state})
@@ -587,7 +619,8 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
       requestLabel: '', liveState: '', metricTotals: {}, runMetrics: {}, promptTemplate: '',
       compiledSource: original, compiledVbc2: initial.vbc2, snapshotRequestId: 0, snapshotting: false,
       previewController: {flushAndSnapshot: async () => ''},
-      hostContext: () => ({filesDir: '/fixture/files'}), readWidgetCards: () => 0,
+      hostContext: () => ({filesDir: '/fixture/files'}), readWidgetCards: async () => 0,
+      async refreshWidgetCards() { this.widgetCards = await this.readWidgetCards(); this.widgetCardsState = 'ready' },
       getUIContext: () => ({setKeyboardAvoidMode() {}, animateTo(options, work) { work() },
         getPromptAction: () => ({showToast() {}})}),
       loadResources: async () => {}, currentBase: () => ({}), ratePerMillion: () => 0,

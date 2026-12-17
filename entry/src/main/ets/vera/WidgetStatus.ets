@@ -1,4 +1,5 @@
 import { appUsesWidgetError } from './VeraCompiler'
+import { widgetReadsClock } from './WidgetClock'
 
 /** Whether a program declares the home-screen widget, widget(state). */
 export function hasWidgetFunction(source: string): boolean {
@@ -12,6 +13,8 @@ export const WIDGET_READY: string = 'ready'
 export const WIDGET_PLACED: string = 'placed'
 /** Cards are on the home screen, but the latest version, which they draw, has no widget: they show "Open app". */
 export const WIDGET_BROKEN: string = 'broken'
+/** The widget reads the clock, which the card refuses: it shows a status until the widget is made again. */
+export const WIDGET_NEEDS_UPDATE: string = 'needsUpdate'
 
 export class WidgetStatus {
   kind: string = WIDGET_NONE
@@ -35,6 +38,12 @@ export function widgetStatus(source: string, vbc2: string, placed: number): Widg
   status.reason = appUsesWidgetError(source)
   status.canRefine = status.reason.length === 0
   if (!has) { status.kind = status.canRefine ? WIDGET_NONE : WIDGET_UNAVAILABLE; return status }
+  // A widget saved before the card refused ambient time may still read std/time: it cannot draw until it is made again.
+  if (widgetReadsClock(vbc2)) {
+    status.kind = WIDGET_NEEDS_UPDATE
+    status.reason = 'This widget reads the clock, which a home-screen card cannot do.'
+    return status
+  }
   status.kind = placed > 0 ? WIDGET_PLACED : WIDGET_READY
   return status
 }
