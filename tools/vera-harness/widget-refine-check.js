@@ -585,7 +585,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
       withoutWidgetRequests, WIDGET_ASK, TAB_WIDGET: 'widget', TAB_PREVIEW: 'preview', KeyboardAvoidMode: {RESIZE: 'resize'},
       settings: {init() {}, getMode: () => 'DeepSeek', getModel: () => 'test', getCloudModel: () => 'test', useLocalModel: () => false, useJevProxy: () => false,
         hasServerUrl: () => true, getBaseUrl: () => 'https://fixture.invalid'},
-      MODE_DEEPSEEK: 'DeepSeek', MODE_LOCAL: 'Local', MODE_SERVER: 'Server', UI_SELECT_MODE: 'full', UI_SELECT_FULL: 'full',
+      MODE_DEEPSEEK: 'DeepSeek', MODE_SERVER: 'Server', UI_SELECT_MODE: 'full', UI_SELECT_FULL: 'full',
       MAX_RETRIES: 3, GenerateRequest, GenerateResult, throwIfCancelled,
       CompileError: loadVera('VeraCompiler').CompileError, widgetRepairNote,
       logStep() {}, logMark() {}, traceCompile() {},
@@ -813,41 +813,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     assert.equal(p.widgetBase, good, 'only Save advances the server Redo baseline')
     assert.equal(p.baseVersionId, 'v2')
   }
-  function assertFreshPrefix(prefix, baseline, ask) {
-    const assistant = '<|im_start|>assistant\n'
-    const start = prefix.indexOf(assistant) + assistant.length
-    const end = prefix.indexOf('\n<|im_end|>\n', start)
-    const user = prefix.slice(end + '\n<|im_end|>\n<|im_start|>user\n'.length)
-    assertFreshRequest(prefix.slice(start, end), user, baseline, ask)
-  }
-  for (const original of oldPrograms) {
-    const f = await fixture(original), p = f.page, baseline = withoutWidget(original)
-    const ask = WIDGET_ASK + 'New local widget'
-    await submit(p, 'New local widget', 'Local')
-    assertFreshPrefix(f.localRequests[0].prefix, baseline, ask)
-    assert.equal(p.widgetFresh, true, 'empty local output must keep Redo fresh')
-    assert.equal(p.compiledSource, original)
-    assert.equal(p.requestHistory, f.initial.prompt)
-    const reply = 'function widget(state: AppState): ui.View { return compact(state); }'
-    f.setLocalResponse(reply)
-    await submit(p, 'New local widget', 'Local')
-    assertFreshPrefix(f.localRequests[1].prefix, baseline, ask)
-    const good = spliceWidget(baseline, reply).trim()
-    assert.equal(p.compiledSource, good)
-    assert.equal(p.widgetFresh, false)
-    assert.doesNotMatch(p.requestHistory, /Old widget/)
-    assert.equal(p.widgetBase, baseline)
-    assert.equal((await saveWidget(p)), true)
-    assert.equal(p.widgetBase, good)
-    await submit(p, 'Refine local widget', 'Local')
-    assert(f.localRequests[2].prefix.includes(good), 'later refinements must see the replacement widget')
-    assert(f.localRequests[2].prefix.includes(ask), 'later refinements keep the replacement widget history')
-    const refine = await fixture(original, false)
-    await submit(refine.page, 'Change old widget', 'Local')
-    assert(refine.localRequests[0].prefix.includes(original), 'ordinary refinement keeps its widget')
-    assert.match(refine.localRequests[0].prefix, /Old widget/)
-  }
-  console.log('PASS GeneratePage Redo dispatch: Server/local outbound source/history stripped, failures retry fresh, ordinary refinements retain context')
+  console.log('PASS GeneratePage Redo dispatch: Server outbound source/history stripped, failures retry fresh, ordinary refinements retain context')
   console.log('PASS GeneratePage server Redo: failures retain fresh state, success reveals widget/actions, baseline preserved until Save')
   console.log('PASS GeneratePage Redo: helper/import removal, failures and retries, unsaved refinements, app preservation, saved baseline advancement')
 })().catch(e => { console.error(e); process.exit(1) })

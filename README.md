@@ -62,23 +62,23 @@ implementation. First run should confirm the rendered tree matches what
 
 ## Generation modes
 
-The Generate screen cycles through three ways to turn a prompt into a VERA-L
+The Generate screen cycles through two ways to turn a prompt into a VERA-L
 program. The button top-left switches between them.
 
 | mode | model | who writes the code |
 |---|---|---|
-| `DeepSeek` | `deepseek-flash` over HTTPS | the device: generate, compile, feed diagnostics back, retry |
-| `Local` | Qwen2.5-Coder-3B in-process via llama.cpp | the device, same loop |
+| `DeepSeek` | `deepseek-flash` over HTTPS, or the on-device model when enabled | the device: generate, compile, feed diagnostics back, retry |
 | `Server` | whatever `vera-server` runs | the server, which returns finished vbc2 |
 
-DeepSeek and Local are the same agent loop — `compileVeraSource` runs on the
-phone, compiler diagnostics go back to the model, up to three attempts — and
-differ only in where the model lives. Server is the original path and is kept
-for comparison: there the phone only ships a prompt and receives bytecode.
+DeepSeek is the agent loop — `compileVeraSource` runs on the phone, compiler
+diagnostics go back to the model, up to three attempts. The on-device model
+(gear > **On-device model**) replaces the cloud writer in that loop; see
+`CLAUDE.md` for how it runs through Dealer. Server is the original path and is
+kept for comparison: there the phone only ships a prompt and receives bytecode.
 
-DeepSeek has no GBNF grammar to constrain decoding the way llama.cpp does, so
-`vera.gbnf` is unused in that mode; the reply is cleaned up by
-`extractVeraSource` in case the model wraps the program in a markdown fence.
+DeepSeek has no GBNF grammar to constrain decoding, so `vera.gbnf` is unused in
+that mode; the reply is cleaned up by `extractVeraSource` in case the model
+wraps the program in a markdown fence.
 
 The [local selector playground](tools/vera-playground/README.md) compares Cloud
 Jev and Rust Q4 previews that use the same DeepSeek plan. The
@@ -114,7 +114,7 @@ hdc shell aa start -a EntryAbility -b com.vera.probe.dyn \
 
 There is no default. It used to be one machine's address written into the
 source, which meant nothing to anyone else; with none given, Server mode says
-so and the other two modes are unaffected.
+so and the DeepSeek mode is unaffected.
 
 ## Running it
 

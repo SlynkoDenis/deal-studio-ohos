@@ -19,6 +19,7 @@ import { OperationCancellation, isCancelled, throwIfCancelled } from './Operatio
 import { noteService, httpFailure, SERVICE_DEEPSEEK, SERVICE_SEARCH } from './ServiceHealth'
 import { noteTool } from './ToolLog'
 import { dealer, DealerError, DealerReply, DealerSession, DealerStep, DealerWatch, dealerUsesLocal } from './DealerBridge'
+import { prepareLocalRequest } from './LocalRequest'
 
 // Application generation uses this budget for both reasoning and source on every attempt.
 export const DEEPSEEK_GENERATION_MAX_TOKENS: number = 32768
@@ -458,9 +459,7 @@ export async function generateProgram(request: GenerateRequest, onToken: TokenCa
   try {
     const active = dealer.session('gen', watch)
     session = active
-    if (request.systemPrompt.length > 0) {
-      session.system((canSearch ? SEARCH_NOTE_GEN : '') + request.systemPrompt)
-    }
+    let system = (canSearch ? SEARCH_NOTE_GEN : '') + request.systemPrompt
     let input = request.userPrompt
     if (request.previousSource.length > 0) {
       if (!request.repairByEdit) {
@@ -469,6 +468,14 @@ export async function generateProgram(request: GenerateRequest, onToken: TokenCa
       }
       input = 'Existing program:\n```vera\n' + request.previousSource + '\n```\n\n' + input
     }
+    let localAdapter = ''
+    if (dealerUsesLocal('gen')) {
+      let prepared = prepareLocalRequest(system, input)
+      system = prepared.system
+      input = prepared.user
+      localAdapter = prepared.adapter
+    }
+    if (system.length > 0) { session.system(system) }
     active.user(input)
     const turn = await sent(active.run((round: number): DealerStep => {
       let step = new DealerStep()
@@ -478,6 +485,7 @@ export async function generateProgram(request: GenerateRequest, onToken: TokenCa
       step.tools = toolSchemas(request.uiTool, canSearch && searches < MAX_SEARCHES_GEN).map(schemaName)
       // Keep the schemas on the wire for the cached prefix and force an answer after the tool budget.
       step.toolChoice = request.repairByEdit || request.toolsOff || round > MAX_TOOL_ROUNDS ? 'none' : ''
+      step.localAdapter = round > MAX_TOOL_ROUNDS ? '' : localAdapter
       if (round > MAX_TOOL_ROUNDS) { active.user(LOOKUPS_OVER) }
       progress.round = round
       report('request')
@@ -640,6 +648,12 @@ async function askOnce(src: string, purpose: string, tag: string, system: string
   step.maxTokens = maxTokens
   step.thinking = thinking
   step.temperature = temperature
+  if (onPhone) {
+    let prepared = prepareLocalRequest(system, user)
+    system = prepared.system
+    user = prepared.user
+    step.localAdapter = prepared.adapter
+  }
   let watch = new DealerWatch()
   if (onText !== undefined) {
     const preview = onText

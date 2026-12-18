@@ -11,6 +11,7 @@ assert.ok(trust.startedByApp({parameters:{localJev:'1','ohos.aafwk.param.callerB
 assert.equal(trust.startedByApp({parameters:{localJev:'1','ohos.aafwk.param.callerNativeName':'aa'}}),false)
 const {settings} = loadVera('SettingsStore')
 const {localJev} = loadVera('LocalJev')
+const dealer = loadVera('DealerBridge').dealer
 const {OperationController} = loadVera('OperationCancellation')
 const C = loadVera('VeraComposition')
 const {askJev} = loadVera('VeraCompose')
@@ -36,6 +37,23 @@ const stream = {
   },
 }
 // Fake native load to test routing without any weights. Real worker integration is separate.
+
+let localReady = false
+let allowPrepare = true
+localJev.prepare = async () => { if (allowPrepare) localReady = true }
+localJev.isReady = () => localReady
+localJev.statusNote = () => localReady ? 'experimental / uncalibrated' : 'archive_not_linked'
+localJev.identity = () => JSON.stringify({ready:localReady,abi:1,productionAllowed:false})
+dealer.decideLocalJev = async (body, cancellation) => {
+  if (!localReady) return JSON.stringify({answers:{},local:{status:'uncertain',reason:'archive_not_linked',productionAllowed:false}})
+  try {
+    const result = await stream.query(body)
+    seen.push({body, request: JSON.parse(body), response: result.response})
+    return JSON.stringify(result.response)
+  } catch (_e) {
+    return JSON.stringify({answers:{},local:{status:'uncertain',reason:'local_inference_failed',productionAllowed:false}})
+  }
+}
 const adapter = installLocalSelector({loadVera,stream,onEvent:e=>seen.push(e)})
 globalThis.__veraLocalJev.status = async () => JSON.stringify({ready:true,abi:1,productionAllowed:false})
 globalThis.__veraHttp = () => client(async () => {
@@ -89,16 +107,13 @@ const body = JSON.stringify({model:'jev-latest',state:'A checklist',questions:{p
   assert.equal(JSON.parse(await askSelector(body,'cloud-key')).answers.part.choice,'b')
   assert.equal(network,1,'TypeSafe default preserved')
   adapter.close()
-  // Independent failed-load instance: no inference or fallback on unavailable models.
-  const {LocalJev} = loadVera('LocalJev')
-  const unavailable = new LocalJev()
-  let calledUnavailable = false
-  globalThis.__veraLocalJev = {status:async()=>JSON.stringify({ready:false,reason:'archive_not_linked'}),
-    experimentalDecisions:async()=>{calledUnavailable=true;throw Error('must not run')}}
-  await unavailable.prepare()
-  assert.equal(unavailable.isReady(),false)
-  assert.equal(JSON.parse(await unavailable.ask(body)).local.reason,'archive_not_linked')
-  assert.equal(calledUnavailable,false)
-  delete globalThis.__veraLocalJev
+  // Unavailable local model: no inference or fallback.
+  settings.setLocalSelector(true)
+  allowPrepare = false
+  localReady = false
+  const unavailable = JSON.parse(await askSelector(body, 'even-with-cloud-key'))
+  settings.setLocalSelector(false)
+  assert.equal(unavailable.local.reason, 'archive_not_linked')
+  assert.equal(network, 1, 'unavailable local model must not fall back')
   console.log('local-selector-check ok: generation, structural edit, readiness, uncertainty, cancellation, cloud defaults')
 })().catch(error=>{adapter.close();console.error(error);process.exitCode=1}).finally(finish)

@@ -1,15 +1,13 @@
 /**
  * ArkTS interface to the embedding half of the llama.cpp NAPI module
- * (napi_llama.cpp's llamaEmbedInit/llamaEmbedBatch/llamaEmbedFree) -- a
- * second, independent model+context from LlamaEngine.ets's generation one,
- * loaded once and kept alive for the process lifetime, the same "load once,
- * keep alive" shape VeraIntentRegistry.loadRegistry() and VeraSdkIndex
- * .loadSdkIndex() already use.
+ * (napi_llama.cpp's llamaEmbedInit/llamaEmbedBatch/llamaEmbedFree), loaded
+ * once and kept alive for the process lifetime, the same "load once, keep
+ * alive" shape VeraIntentRegistry.loadRegistry() and VeraSdkIndex
+ * .loadSdkIndex() already use. Local generation lives in libdealer.so.
  *
  * Model: EmbeddingGemma-300M, Q4_K_M GGUF (~236MB), downloaded once from
  * Hugging Face, at a pinned revision, to {filesDir}/models/ (VeraCapabilities.ets) -- no
- * vera-server dependency, unlike the generation model
- * (LlamaEngine.defaultModelPath), because this one is small and public
+ * vera-server dependency, because this one is small and public
  * enough to fetch directly over the INTERNET permission the app already has.
  *
  * Supersedes an earlier attempt at @ohos.data.intelligence
@@ -17,7 +15,7 @@
  * but its model asset, arkdata_text_embedding_chs, was not in the test
  * device's ROM (dcas_service's own model manifest lists only
  * msdp_autofill_bert) -- a firmware gap no app code can fix. llama.cpp was
- * already vendored for LlamaEngine.ets, and ggml has native gemma-embedding
+ * already vendored for the local model, and ggml has native gemma-embedding
  * architecture support, so EmbeddingGemma over that path sidesteps the gap
  * entirely rather than waiting on it.
  *

@@ -113,12 +113,13 @@ Run `hdc shell /data/local/tmp/vera-local-jev-abi-check --laya` for Laya Q4.
 
 ## Integrated experimental adapter
 
-The developer-only bridge is implemented in `entry/src/main/cpp/napi_local_jev.cpp`,
-with `liblocaljev.so` types, async readiness and experimental decision calls.
-`VeraSelector.ets` routes both generation and structural edits through it when
+The bridge lives in `entry/src/main/cpp/napi_dealer.cpp` and `DealerBridge.ets`: Dealer
+registers the embedded Rust model as its custom decision provider (`vera-local-jev`),
+and `VeraSelector.ets` routes generation and structural edits through it when
 Settings > Jev selector is Local experimental (or a trusted native launch supplies
-`--ps localJev 1`). The demo choice persists across restarts. Cloud defaults and guarded regular
-prediction remain unchanged. See [integration and verification](../../docs/local-selector-integration.md)
+`--ps localJev 1`). The choice persists across restarts. Cloud defaults and guarded
+regular prediction remain unchanged. See
+[integration and verification](../../docs/local-selector-integration.md)
 for the actual build, host usage, cancellation limits and remaining device checks.
 
 The C ABI also exposes `local_jev_status` (loads the model off-thread) and
@@ -127,33 +128,22 @@ The host uses `local-jev-shared` for shared-state Q8 and
 `local-laya --experimental-decisions` for Laya. Both use the same Rust policy for
 experimental decisions.
 
-## NAPI wiring reference
+## App wiring
 
-The integrated test module is linked in
-[entry/src/main/cpp/CMakeLists.txt](../../entry/src/main/cpp/CMakeLists.txt).
-Use the archive built for that app ABI and the [C header](include/local_jev.h).
-Pass `-DVERA_LOCAL_JEV_ARCHIVE=/absolute/path/to/liblocal_jev.a` in the
-module's [native build arguments](../../entry/build-profile.json5).
+[entry/src/main/cpp/CMakeLists.txt](../../entry/src/main/cpp/CMakeLists.txt) links the
+archive into `libdealer.so` when `VERA_LOCAL_JEV_ARCHIVE` is set (environment or CMake
+`-D`) and defines `VERA_LOCAL_JEV=1`. Without an archive the same file compiles the
+`archive_not_linked` stub. There is no separate NAPI module or type package:
+`DealerBridge.ets` calls `dealer.decideLocalJev`, `LocalJev.ets` reads
+`dealerLocalJevStatus` from `libdealer.so`, and `napi_dealer.cpp` translates Dealer's
+decision request into the Rust JSON input.
 
-```cmake
-add_library(localjev SHARED napi_local_jev.cpp)
-target_include_directories(localjev PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../native/local-jev/include")
-target_link_libraries(localjev PRIVATE "${VERA_LOCAL_JEV_ARCHIVE}" libace_napi.z.so)
-```
+The bridge copies UTF-8 input into a Dealer request, calls the experimental Rust API
+on Dealer's worker, copies and frees the returned string, and resolves on the
+completion thread. Cancellation is checked before and after the synchronous Rust call;
+it does not interrupt an already-running inference, and a late result is discarded.
 
-The bridge copies UTF-8 input before queuing work, calls the experimental Rust API
-on a worker, copies and frees the returned string, and resolves its promise on the
-completion thread. `LocalJev.ets` discards cancelled results. Native work is bounded
-to one operation; cancellation does not interrupt an already-running inference.
-The type package and dependency are included:
-
-```typescript
-export const status: () => Promise<string>
-export const experimentalDecisions: (request: string) => Promise<string>
-```
-
-Both entry points feed the application's common selector boundary:
+Local decisions feed the application's common selector boundary:
 
 - Generation and component selection use `host.askJev` in
   [AgentAppHost.ets](../../entry/src/main/ets/vera/agent/AgentAppHost.ets)

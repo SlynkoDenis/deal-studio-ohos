@@ -38,7 +38,19 @@ async function sendSelector(body: string, apiKey: string, call: SelectorCall,
     cancellation?: OperationCancellation): Promise<string> {
   if (call.backend === 'local-experimental') {
     let started = Date.now()
-    let reply = await localJev.ask(body, cancellation)
+    await localJev.prepare()
+    throwIfCancelled(cancellation)
+    let reply: string
+    if (!localJev.isReady()) {
+      reply = uncertainLocal(localJev.statusNote())
+    } else {
+      try {
+        reply = await dealer.decideLocalJev(body, cancellation, JEV_TIMEOUT_MS)
+      } catch (_e) {
+        throwIfCancelled(cancellation)
+        reply = uncertainLocal('local_inference_failed')
+      }
+    }
     throwIfCancelled(cancellation)
     let fields: Record<string, Object> = {}
     fields['backend'] = 'local-experimental'
@@ -86,4 +98,16 @@ function questionShapes(body: string): string {
   } catch (_e) {
     return '?'
   }
+}
+
+function uncertainLocal(reason: string): string {
+  let local: Record<string, Object> = {}
+  local['status'] = 'uncertain'
+  local['reason'] = reason
+  local['productionAllowed'] = false
+  let answers: Record<string, Object> = {}
+  let reply: Record<string, Object> = {}
+  reply['answers'] = answers
+  reply['local'] = local
+  return JSON.stringify(reply)
 }

@@ -2,7 +2,7 @@
 // the cloud (LocalModel.ets). Plain C++ over the llama.cpp C API, no NAPI: napi_llama.cpp is only the glue, and
 // tools/llama-chat-test runs this same file on the host against a real GGUF.
 //
-// The prompt arrives already rendered in the model's chat template (QwenTemplate.ets), so this knows nothing of
+// The prompt arrives already rendered in the model's chat template (local_chat.cpp), so this knows nothing of
 // messages or tools. What it does know:
 //   - the context is kept between calls, and a prompt that begins like the last one (the same system prompt, the same
 //     program) decodes only the tokens after the part they share. A model with recurrent layers (Qwen3.5: three in four
@@ -122,6 +122,11 @@ public:
 
     ChatResult run(const ChatParams& p, const std::function<void(const std::string&)>& on_piece,
                    const std::atomic<bool>& stop) {
+        return run(p, on_piece, [&stop]() { return stop.load(); });
+    }
+
+    ChatResult run(const ChatParams& p, const std::function<void(const std::string&)>& on_piece,
+                   const std::function<bool()>& stop) {
         ChatResult r;
         if (!ctx_) { return fail(r, "the model is not loaded"); }
         std::string wrong = use_adapter(p.adapter);
@@ -152,7 +157,7 @@ public:
 
         // In batches ending on whole multiples of kBatch, so a checkpoint falls at the same places in every prompt.
         for (size_t at = keep; at < tokens.size();) {
-            if (stop.load()) { r.finish = "cancelled"; return r; }
+            if (stop()) { r.finish = "cancelled"; return r; }
             size_t end = std::min(tokens.size(), (at / kBatch + 1) * kBatch);
             int len = static_cast<int>(end - at);
             llama_batch batch = llama_batch_get_one(tokens.data() + at, len);
@@ -173,7 +178,7 @@ public:
         std::string pending;  // bytes of a character not yet whole
         r.finish = "length";
         for (int i = 0; i < budget; i++) {
-            if (stop.load()) { r.finish = "cancelled"; break; }
+            if (stop()) { r.finish = "cancelled"; break; }
             llama_token tok = llama_sampler_sample(smpl, ctx_, -1);
             llama_sampler_accept(smpl, tok);
             if (llama_vocab_is_eog(vocab, tok)) { r.finish = "stop"; break; }

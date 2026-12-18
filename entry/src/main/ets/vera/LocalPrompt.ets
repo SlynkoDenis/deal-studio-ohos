@@ -77,7 +77,7 @@ export function localMessages(messages: Record<string, Object>[], known: string[
   return out
 }
 
-/** Whether a request starts something, changes it or mends it, and what it quotes as having gone wrong (LocalModel.ets's adapterFor). */
+/** Whether a request starts something, changes it or mends it, and what it quotes as having gone wrong (LocalRequest.selectLocalAdapter). */
 export class RequestKind {
   /** 'first', 'refine' (a change asked of what exists) or 'repair' (a failure quoted back) */
   turn: string = 'first'

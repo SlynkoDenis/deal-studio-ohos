@@ -4,22 +4,15 @@
  * which sections are chosen, and a failure here never falls through to normal generation -- each field just
  * keeps its literal default.
  *
- * Mode-aware, matching GeneratePage.ets's three generation modes:
- *  - 'deepseek': a real HTTP call via VeraGeneration.extractTemplateContent,
- *    the same shape as its existing extractUiNeeds (thinking off, small
- *    maxTokens, defensive JSON extraction, never throws).
- *  - 'local': a real one-shot call into the already-loaded on-device model
- *    via LlamaEngine's synchronous generate(), no network.
+ * Mode-aware, matching GeneratePage.ets's generation modes:
+ *  - 'deepseek': a real HTTP/Dealer call via VeraGeneration.extractTemplateContent;
  *  - 'server': skipped outright -- Server mode's only primitive is the
- *    whole-program /compile endpoint, deliberately independent of any
- *    DeepSeek key, so there is nothing narrower to call into.
- * ChatPage.ets has no mode switch (always DeepSeek-cloud) and always passes
- * 'deepseek'.
+ *    whole-program /compile endpoint.
+ * ChatPage.ets has no mode switch and always passes 'deepseek'.
  */
 
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { ContentFieldSpec, ListFieldSpec, FragmentSpec, fragments } from './VeraTemplates'
-import { GenerateRequest, engine } from './LlamaEngine'
 import { extractTemplateContent } from './VeraGeneration'
 
 export class ContentFillResult {
@@ -318,15 +311,6 @@ export function parseContentResponse(raw: string | null, fields: ContentFieldSpe
   return new ContentFillResult(values, 'content: ' + notes.join(' '))
 }
 
-function fillContentLocal(systemPrompt: string, userPrompt: string, maxTokens: number): string | null {
-  let request = new GenerateRequest()
-  request.systemPrompt = systemPrompt
-  request.userPrompt = userPrompt
-  request.maxTokens = maxTokens
-  request.temperature = 0.2
-  let result = engine.generate(request, (_t: string): void => {})
-  return result.text.length > 0 ? result.text : null
-}
 
 /**
  * One content field flattened for a single-call, multi-slot composed request: `token` is still
@@ -440,10 +424,8 @@ export async function fillSectionsContent(chosenKinds: string[], userPrompt: str
   let prompt = buildContentPrompt(asSpecs, searchText, lists)
   let budget = 220 + 160 * lists.length
   throwIfCancelled(cancellation)
-  let raw: string | null = mode === 'local'
-    ? fillContentLocal(prompt, userPrompt, budget)
-    : (ask !== null ? await ask(prompt, userPrompt, budget) :
-      await extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation))
+  let raw: string | null = ask !== null ? await ask(prompt, userPrompt, budget) :
+    await extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation)
   throwIfCancelled(cancellation)
 
   let parsed: Record<string, Object> = {}

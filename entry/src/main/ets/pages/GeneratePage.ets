@@ -1,9 +1,7 @@
 import { copyText } from '../components/Clipboard'
 import { common } from '@kit.AbilityKit'
 import { KeyboardAvoidMode, window } from '@kit.ArkUI'
-import { fileIo as fs } from '@kit.CoreFileKit'
 import { http } from '@kit.NetworkKit'
-import { request } from '@kit.BasicServicesKit'
 import { Version, VersionMetrics, store } from '../vera/ProjectStore'
 import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'
@@ -14,10 +12,8 @@ import { widgetRefinementPrompt, widgetRepairNote } from '../vera/VeraWidgetRefi
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
 import { hasWidgetFunction } from '../vera/WidgetStatus'
-import { engine, LlamaEngine, GenerateRequest, GenerateResult, loadRawfileText } from '../vera/LlamaEngine'
-import { CodeRequestHandler, CodeResponse, ProgramInitialRequest, ProgramEditRequest, ProgramRepairRequest } from '../vera/codewriter/routing/CodeRequestRouter'
-import { LlamaPrefixInferenceServer } from '../vera/codewriter/inference/implementations/LlamaPrefixInferenceServer'
-import { createReplacementProgramRouter } from '../vera/codewriter/routing/implementations/ReplacementProgramRouter'
+import { GenerateRequest, GenerateResult, loadRawfileText } from '../vera/LlamaEngine'
+import { CodeRequestHandler } from '../vera/codewriter/routing/CodeRequestRouter'
 import { compileVeraSource, CompileError, spliceWidget, appUsesWidgetError, carryWidget, withoutWidget, widgetRefinementError } from '../vera/VeraCompiler'
 import { applyRepair, repairPrompt } from '../vera/VeraRepair'
 import { smokeRun } from '../vera/VeraSmoke'
@@ -26,7 +22,7 @@ import { logMark, logStep, initTrace, trace, traceCompile } from '../vera/VeraTi
 import { generateProgram, DEEPSEEK_GENERATION_MAX_TOKENS, SideCall, GenerateProgress, getSideCalls } from '../vera/VeraGeneration'
 import { OperationController, throwIfCancelled } from '../vera/OperationCancellation'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
-import { settings, MODE_DEEPSEEK, MODE_SERVER, MODE_LOCAL } from '../vera/SettingsStore'
+import { settings, MODE_DEEPSEEK, MODE_SERVER } from '../vera/SettingsStore'
 import { localJev } from '../vera/LocalJev'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { withoutWidgetRequests } from '../vera/ProjectText'
@@ -301,7 +297,6 @@ export struct GeneratePage {
   @State generatedSource: string = ''
   @State status: string = ''
   @State @Watch('threadMoved') generating: boolean = false
-  @State modelReady: boolean = false
   @State mode: string = MODE_DEEPSEEK
   // The model the picker last selected. The subtitle and chip highlights read
   // this instead of settings.getModel() directly so that tapping a chip (which
@@ -399,7 +394,6 @@ export struct GeneratePage {
   }
   /** The full request history, shown under the one-line request when it is tapped. */
   @State historyOpen: boolean = false
-  @State downloading: boolean = false
   /** How to set up what is missing (a key, a server address); shown where the preview would be, not in the status line. */
   @State setupHint: string = ''
   /** The bytecode last saved as a version: Save is off while the program on screen is the one already saved. */
@@ -517,9 +511,6 @@ export struct GeneratePage {
   private pageLife: OperationController = new OperationController()
   /** Optional operation writer injection; unset preserves the selected mode's production default. */
   private handleCodeRequest: CodeRequestHandler | undefined = undefined
-  private programWriter: CodeRequestHandler | undefined = undefined
-  private programWriterOwner: OperationController | null = null
-  private programOnToken: (token: string) => void = (_token: string): void => {}
   // The server request is the only GeneratePage operation whose transport is
   // owned directly by this page; retain its destroy function so Stop and page
   // disposal can interrupt the in-flight HTTP request, not only ignore its result.
@@ -585,8 +576,7 @@ export struct GeneratePage {
     this.pendingHistory = history.length > 0 ? history + '\n\nRefinement:\n' + ask : ask
     this.metricRunId = this.runId + 1
     this.metricMode = this.mode
-    this.metricModel = this.mode === MODE_DEEPSEEK ? settings.getModel() :
-      (this.mode === MODE_LOCAL ? 'qwen2.5-coder-3b-instruct-q4_k_m' : '')
+    this.metricModel = this.mode === MODE_DEEPSEEK ? settings.getModel() : ''
     this.metricLocal = this.mode === MODE_DEEPSEEK && settings.useLocalModel()
     this.metricCloudPriced = this.mode === MODE_DEEPSEEK && settings.getCloudModel() === 'deepseek-flash' &&
       settings.getBaseUrl().replace(/\/+$/, '') === 'https://api.deepseek.com'
@@ -1071,12 +1061,10 @@ export struct GeneratePage {
   }
 
   private checkProvider(): void {
-    if (this.mode === MODE_DEEPSEEK) {
-      this.checkDeepSeek()
-    } else if (this.mode === MODE_SERVER) {
+    if (this.mode === MODE_SERVER) {
       this.checkServer()
     } else {
-      this.checkModel()
+      this.checkDeepSeek()
     }
   }
 
@@ -1174,80 +1162,6 @@ export struct GeneratePage {
     }
   }
 
-  private async checkModel(): Promise<void> {
-    let filesDir = this.hostContext().filesDir
-    let modelPath = LlamaEngine.defaultModelPath(filesDir)
-    this.setupHint = ''
-    if (!LlamaEngine.modelExists(filesDir) && !settings.hasServerUrl()) {
-      // The model is fetched from vera-server, so with no address there is nothing to fetch it from.
-      this.modelReady = false
-      this.status = 'Model not downloaded'
-      return
-    }
-    if (!LlamaEngine.modelExists(filesDir)) {
-      // hdc file send is blocked on release-provisioned installs, so the
-      // model is fetched from the vera-server /models endpoint instead.
-      await this.downloadModel(modelPath)
-    }
-    if (this.disposed) { return }
-    this.modelReady = LlamaEngine.modelExists(filesDir)
-    if (!this.modelReady) {
-      this.status = 'Model not found'
-      return
-    }
-    this.status = 'Model ready'
-    if (!engine.isReady()) {
-      this.status = 'Loading model...'
-      let ok = engine.init({
-        modelPath: modelPath,
-        nCtx: 16384,
-        nThreads: 4,
-        nGpuLayers: 0
-      })
-      this.status = ok ? 'Model loaded' : 'Model load failed'
-      this.modelReady = ok
-    }
-  }
-
-  private async downloadModel(modelPath: string): Promise<void> {
-    let context = this.hostContext()
-    let filesDir = context.filesDir
-    try {
-      fs.mkdirSync(filesDir + '/models', true)
-    } catch (_e) {}
-    this.status = 'Downloading model (one-time, ~1.9GB)...'
-    this.downloading = true
-    try {
-      if (canIUse('SystemCapability.Request.FileTransferAgent')) {
-        if (canIUse('SystemCapability.MiscServices.Download')) {
-          let task = await request.downloadFile(context, {
-            url: serverUrl() + '/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf',
-            filePath: modelPath
-          })
-          task.on('progress', (received: number, total: number): void => {
-            if (!this.disposed && total > 0) {
-              this.status = 'Downloading model ' + Math.floor(received * 100 / total).toString() + '%'
-            }
-          })
-          await new Promise<void>((resolve, reject) => {
-            task.on('complete', (): void => { resolve() })
-            task.on('fail', (err: number): void => { reject(new Error('download failed, code ' + err.toString())) })
-          })
-          if (this.disposed) { return }
-          this.status = 'Model downloaded'
-          return
-        }
-        throw new Error('SystemCapability.MiscServices.Download is not supported')
-      }
-      throw new Error('SystemCapability.Request.FileTransferAgent is not supported')
-    } catch (e) {
-      if (this.disposed) { return }
-      this.status = 'Model download failed: ' + (e as Error).message
-    } finally {
-      if (!this.disposed) { this.downloading = false }
-    }
-  }
-
   /**
    * The component index and the development hooks, once the search is ready (its model is theirs too). A preparation that
    * failed is tried again by the next search (VeraCapabilities.begin); this then waits for the one that works, so the
@@ -1318,7 +1232,6 @@ export struct GeneratePage {
       this.checkDeepSeek()
       return
     }
-    if (this.mode === MODE_LOCAL && !this.modelReady) { return }
     this.prepareRequest(this.prompt.trim())
     let operation = this.beginOperation()
     this.generating = true
@@ -1682,75 +1595,28 @@ export struct GeneratePage {
    * The one place that knows which model is behind the loop. Everything after
    * it -- compile, collect diagnostics, retry -- is identical for both.
    */
-  private async callModel(request: GenerateRequest | ProgramInitialRequest | ProgramEditRequest | ProgramRepairRequest,
+  private async callModel(request: GenerateRequest,
       onToken: (token: string) => void, run: number,
       operation: OperationController): Promise<GenerateResult> {
     throwIfCancelled(operation)
-    // One model request, whether it is the first attempt, a repair after a
-    // compile error, or the local engine's write.
     this.countModelCall(run)
-    if (this.mode === MODE_DEEPSEEK) {
-      if (!(request instanceof GenerateRequest)) { throw new Error('Cloud workflow requires conversation inputs') }
-      // Initial generation, refinement, and retries share reasoning and output settings.
-      await ensureCapabilities(this.hostContext())
-      if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
-      request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
-      // A tool waiting for the search to be ready (its model downloads on the first start) says so in the status line,
-      // and gives the line back when it is done.
-      let saved = false
-      let shownBefore = ''
-      let shownWaiting = ''
-      return generateProgram(request, onToken, (progress: GenerateProgress): void => {
-        if (run !== this.runId) { return }
-        if (progress.phase === 'search') {
-          if (!saved) { saved = true; shownBefore = this.status }
-          this.status = progress.waiting
-          shownWaiting = progress.waiting
-        } else if (saved) {
-          // Given back only if nothing else wrote the line meanwhile.
-          if (this.status === shownWaiting) { this.status = shownBefore }
-          saved = false
-        }
-      }, operation, true)
-    }
-    if (request instanceof GenerateRequest) { throw new Error('Whole-program writing requires an operation request') }
-    if (this.programWriterOwner !== operation) {
-      this.programWriterOwner = operation
-      this.programWriter = this.handleCodeRequest !== undefined ? this.handleCodeRequest :
-        createReplacementProgramRouter(new LlamaPrefixInferenceServer((token: string): void => {
-          if (this.programWriterOwner === operation) { this.programOnToken(token) }
-        }, engine), operation).handleCodeRequest
-    }
-    this.programOnToken = onToken
-    let handleCodeRequest = this.programWriter!
-    // Narrow before invoking the generic handler, preserving each operation's paired response type.
-    let answer: CodeResponse
-    let edits = false
-    if (request instanceof ProgramInitialRequest) {
-      answer = await handleCodeRequest(request)
-    } else if (request instanceof ProgramEditRequest) {
-      let edited = await handleCodeRequest(request)
-      edits = edited.format !== 'program'
-      answer = edited
-    } else {
-      let repaired = await handleCodeRequest(request)
-      edits = repaired.format !== 'program'
-      answer = repaired
-    }
-    let result = new GenerateResult()
-    result.text = answer.text ?? ''
-    if (!(request instanceof ProgramInitialRequest) && edits && result.text.trim().length > 0) {
-      let applied = applyRepair(request.source, result.text)
-      if (applied.error.length > 0) { throw new Error('Program edits did not apply: ' + applied.error) }
-      result.text = applied.source
-    }
-    result.finishReason = answer.finishReason
-    result.inputTokens = answer.metadata.inputTokens
-    result.outputTokens = answer.metadata.outputTokens
-    result.cacheHitTokens = answer.metadata.cacheHitTokens
-    result.prefillMs = answer.metadata.prefillMs
-    result.thinkMs = answer.metadata.thinkMs
-    return result
+    await ensureCapabilities(this.hostContext())
+    if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
+    request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
+    let saved = false
+    let shownBefore = ''
+    let shownWaiting = ''
+    return generateProgram(request, onToken, (progress: GenerateProgress): void => {
+      if (run !== this.runId) { return }
+      if (progress.phase === 'search') {
+        if (!saved) { saved = true; shownBefore = this.status }
+        this.status = progress.waiting
+        shownWaiting = progress.waiting
+      } else if (saved) {
+        if (this.status === shownWaiting) { this.status = shownBefore }
+        saved = false
+      }
+    }, operation, true)
   }
 
   /**
@@ -1793,45 +1659,20 @@ export struct GeneratePage {
     metrics.attempt = this.attempt
 
     let language = this.systemPrompt + (this.makeWidget ? '\n\n' + widgetRefinementPrompt() : '') + appRefinementNote(this.previousSource)
-    let request: GenerateRequest | ProgramInitialRequest | ProgramEditRequest | ProgramRepairRequest
     if (errorFeedback.length === 0) { this.repairByEdit = true }
-    // Only DeepSeek is asked for edits; the local model rewrites as before.
-    let editing = errorFeedback.length > 0 && this.repairByEdit && this.mode === MODE_DEEPSEEK
-    if (this.mode !== MODE_DEEPSEEK) {
-      // Diagnostics must refer to the failed candidate, never the last accepted source.
-      if (errorFeedback.length > 0) {
-        let repair = new ProgramRepairRequest(2048)
-        repair.source = this.failedSource
-        repair.prompt = userPrompt
-        repair.problem = errorFeedback
-        request = repair
-      } else if (this.previousSource.length > 0) {
-        let edit = new ProgramEditRequest(2048)
-        edit.source = this.previousSource
-        edit.change = userPrompt
-        request = edit
-      } else {
-        let initial = new ProgramInitialRequest(2048)
-        initial.prompt = userPrompt
-        request = initial
-      }
-      request.language = language
-      request.sampling.grammar = this.grammar
-    } else {
-      let cloud = new GenerateRequest()
-      cloud.systemPrompt = language
-      cloud.baseLanguage = this.promptTemplate
-      cloud.uiSelected = this.uiSelected
-      cloud.uiTool = this.uiSelected.length > 0
-      cloud.grammar = this.grammar
-      cloud.maxTokens = 2048
-      cloud.temperature = 0.2
-      cloud.previousSource = errorFeedback.length > 0 ? this.failedSource : this.previousSource
-      cloud.repairByEdit = errorFeedback.length > 0 && editing
-      cloud.userPrompt = errorFeedback.length > 0 ?
-        repairPrompt(userPrompt, errorFeedback, editing, this.failedSource) : userPrompt
-      request = cloud
-    }
+    let editing = errorFeedback.length > 0 && this.repairByEdit
+    let request = new GenerateRequest()
+    request.systemPrompt = language
+    request.baseLanguage = this.promptTemplate
+    request.uiSelected = this.uiSelected
+    request.uiTool = this.uiSelected.length > 0
+    request.grammar = this.grammar
+    request.maxTokens = 2048
+    request.temperature = 0.2
+    request.previousSource = errorFeedback.length > 0 ? this.failedSource : this.previousSource
+    request.repairByEdit = errorFeedback.length > 0 && editing
+    request.userPrompt = errorFeedback.length > 0 ?
+      repairPrompt(userPrompt, errorFeedback, editing, this.failedSource) : userPrompt
 
     let genStart = Date.now()
     let firstTokenAt = 0
@@ -3069,8 +2910,7 @@ host.worldGuide = this.worldGuide
 
   private modeLabel(): string {
     if (this.mode === MODE_DEEPSEEK) { return settings.providerLabel() }
-    if (this.mode === MODE_SERVER) { return 'Server' }
-    return 'Local'
+    return 'Server'
   }
 
   /** The open tab is the tinted one; the others are the page's own colour, so the row reads as one control. */
@@ -3085,8 +2925,7 @@ host.worldGuide = this.worldGuide
   private canGenerate(): boolean {
     if (this.baseError.length > 0) { return false }
     if (this.mode === MODE_SERVER) { return settings.hasServerUrl() }
-    if (this.mode === MODE_DEEPSEEK) { return settings.hasApiKey() }
-    return this.modelReady
+    return settings.hasApiKey()
   }
 
   private totalCacheHitTokens(): number {
@@ -4292,30 +4131,6 @@ host.worldGuide = this.worldGuide
     .width('100%')
   }
 
-  @Builder
-  modelCard() {
-    // The model (~1.9 GB) is fetched from vera-server, so what is missing is either the address or the download.
-    Column({ space: 8 }) {
-      Text('Model not downloaded').fontSize(14).fontWeight(FontWeight.Medium)
-      Text(settings.hasServerUrl() ?
-        'One-time download of about 1.9 GB from the server, best over WiFi.' :
-        'It is downloaded from vera-server, and no server address is set. Choose Server in the settings to see how to set one.')
-        .fontSize(12).fontColor(app.inkSoft)
-      if (settings.hasServerUrl()) {
-        Button('Download')
-          .attributeModifier(new PrimaryButton())
-          .fontSize(12)
-          .height(32)
-          .onClick(() => { this.checkModel() })
-      }
-    }
-    .alignItems(HorizontalAlign.Start)
-    .width('100%')
-    .padding(16)
-    .backgroundColor(app.warningFill)
-    .borderRadius(14)
-  }
-
   /** Sends what was typed: a request for an app while there is none, a change to it once there is. */
   private currentBase(): RequestBase {
     let base = new RequestBase()
@@ -4649,9 +4464,6 @@ host.worldGuide = this.worldGuide
                 ListItem() { this.buildCard() }
               } else if (this.runs.length > 0 && !this.compiled) {
                 ListItem() { this.failedCard() }
-              }
-              if (this.mode === MODE_LOCAL && !this.modelReady && !this.generating && !this.downloading) {
-                ListItem() { this.modelCard() }
               }
             }
             .layoutWeight(1)

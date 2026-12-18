@@ -1,7 +1,7 @@
 'use strict'
-const {loadVera}=require('./source-loader')
+const {loadVera,loadSource}=require('./source-loader')
 const {InferenceSuffix,InferenceUnsupportedError,validateInferencePrompt}=loadVera('codewriter/inference/InferenceServer')
-const qwen=loadVera('QwenTemplate')
+const qwen=loadSource(require('node:path').join(__dirname,'QwenTemplate.ets'))
 function trainedLocalInference({endpoint,contextTokens,adapters={},template='qwen3.5',post,observe=()=>{}}){
   const base=endpoint.replace(/\/v1\/?$/,'').replace(/\/$/,'')
   return {async complete(prompt,options,cancellation){

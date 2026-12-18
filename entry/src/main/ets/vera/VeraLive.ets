@@ -21,7 +21,8 @@
 
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { settings } from './SettingsStore'
-import { dealer, DealerStep, DealerWatch } from './DealerBridge'
+import { dealer, DealerStep, DealerWatch, dealerUsesLocal } from './DealerBridge'
+import { prepareLocalRequest } from './LocalRequest'
 import { webSearchHits, SearchHit, SearchHits } from './VeraWebSearch'
 
 const DOMAIN = 0x0000
@@ -150,6 +151,12 @@ async function askModel(system: string, user: string): Promise<string | null> {
   if (!settings.hasApiKey()) { return null }
   let step = new DealerStep()
   step.maxTokens = 200
+  if (dealerUsesLocal('live')) {
+    let prepared = prepareLocalRequest(system, user)
+    system = prepared.system
+    user = prepared.user
+    step.localAdapter = prepared.adapter
+  }
   try {
     return (await dealer.ask('live', system, user, step, new DealerWatch(), undefined,
       settings.useLocalModel() ? 60000 : 20000)).text

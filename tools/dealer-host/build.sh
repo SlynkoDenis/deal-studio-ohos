@@ -33,6 +33,8 @@ export CARGO_TARGET_DIR="$(cd "$target" && pwd)"
 (cd "$dealer" && cargo build -p dealer-ffi --release --locked)
 g++ -std=c++17 -O1 -g -fPIC -shared -Wall -Wextra ${DEALER_HOST_FLAGS:-} \
   -I "$here/tools/dealer-host/shim" -I "$headers" -I "$dealer/crates/dealer-ffi/include" \
-  "$here/entry/src/main/cpp/napi_dealer.cpp" "$CARGO_TARGET_DIR/release/libdealer_ffi.a" \
+  -I "$here/entry/src/main/cpp" \
+  "$here/entry/src/main/cpp/napi_dealer.cpp" "$here/entry/src/main/cpp/local_chat_stub.cpp" \
+  "$CARGO_TARGET_DIR/release/libdealer_ffi.a" \
   -Wl,--exclude-libs,ALL -lpthread -ldl -lm -o "$out"
 echo "dealer-host: $(git -C "$dealer" rev-parse --short HEAD) -> $out"

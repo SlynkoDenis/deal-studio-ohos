@@ -6,7 +6,7 @@
  * has to be the one this build sends.
  *
  * The file can choose only among what the code knows: the templates in LOCAL_MODEL_TEMPLATES and the adapters in
- * LOCAL_MODEL_ADAPTERS (when each is put on: LocalModel.adapterFor). Anything else, or a value missing or malformed, is
+ * LOCAL_MODEL_ADAPTERS (when each is put on: LocalRequest.selectLocalAdapter). Anything else, or a value missing or malformed, is
  * refused whole: the phone then has no on-device model, and says why (localModelConfigError). The fields are those of
  * LocalModelRelease below, the files under "files": "base" and an adapter's name, each {"url", "bytes", "sha256"}.
  *
@@ -17,15 +17,15 @@ import { common } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
 
 export const LOCAL_MODEL_CONFIG_FILE: string = 'local-model.json'
-/** The chat templates QwenTemplate.ets renders. */
+/** The chat templates the native local runtime renders. */
 export const LOCAL_MODEL_TEMPLATES: string[] = ['qwen2.5', 'qwen3.5']
-/** The adapters llama_chat.h loads and LocalModel.adapterFor puts on. */
+/** The adapters llama_chat.h loads and LocalRequest.selectLocalAdapter puts on. */
 export const LOCAL_MODEL_ADAPTERS: string[] = ['refine', 'repair']
 
 const KEYS: string[] = ['name', 'label', 'template', 'nCtx', 'requestsV2', 'requestIndex', 'rewrites', 'files']
 const FILE_KEYS: string[] = ['url', 'bytes', 'sha256']
 
-/** A file of the model beside its base: an adapter, named as llamaChatRun knows it ('refine' or 'repair'). */
+/** A file of the model beside its base: an adapter, named as llama_chat.h loads it ('refine' or 'repair'). */
 export class LocalModelAdapter {
   name: string = ''
   bytes: number = 0
@@ -40,7 +40,7 @@ export class LocalModelRelease {
   /** The model's name wherever one is shown or recorded (SettingsStore.getModel), and its files' names on the phone. */
   name: string = ''
   label: string = ''
-  /** 'qwen2.5' or 'qwen3.5': the base model's template (QwenTemplate.ets). */
+  /** 'qwen2.5' or 'qwen3.5': the base model's template (local_chat.cpp). */
   template: string = ''
   /** The context the model is loaded with: the longest request it was trained on (vera-tuning, --max-len). */
   nCtx: number = 0

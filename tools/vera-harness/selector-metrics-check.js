@@ -11,6 +11,7 @@ const {OperationController} = loadVera('OperationCancellation')
 const M = loadVera('SelectorMetrics'), H = loadVera('ServiceHealth'), S = loadVera('RunStages')
 const {askSelector} = loadVera('VeraSelector')
 const {localJev} = loadVera('LocalJev')
+const dealer = loadVera('DealerBridge').dealer
 const {resetLogprobsProbe} = loadVera('JevProxy')
 const body = JSON.stringify({model:'jev-latest',state:'s',questions:{part:{type:'choice',instructions:'Choose a part',criteria:{a:'checklist',b:'timer'}},unit:{type:'choice',instructions:'Choose a unit',criteria:{a:'minutes',b:'seconds'}}}})
 const choice = (value, probabilities = {[value]:1}) => ({type:'choice',choice:value,confidence:1,probabilities})
@@ -22,7 +23,16 @@ const cloud = usage => httpReply(200,{choices:[{message:{content:'A'}}],usage})
 const usage = {prompt_tokens:100,prompt_cache_hit_tokens:60,completion_tokens:1}
 const near = (actual, expected) => assert(Math.abs(actual-expected)<1e-12,`${actual} != ${expected}`)
 ;(async () => {
-  globalThis.__veraLocalJev = {status:async()=>JSON.stringify({ready:true,abi:1,productionAllowed:false}),experimentalDecisions:async()=>JSON.stringify({...answer,local:{status:'diagnostic',diagnostic:true,productionAllowed:false}})}
+
+let localFail = false
+localJev.prepare = async () => {}
+localJev.isReady = () => true
+localJev.statusNote = () => 'experimental / uncalibrated'
+localJev.identity = () => JSON.stringify({ready:true,abi:1,productionAllowed:false})
+dealer.decideLocalJev = async () => {
+  if (localFail) return JSON.stringify({answers:{},local:{status:'uncertain',reason:'local_inference_failed',productionAllowed:false}})
+  return JSON.stringify({...answer, local:{status:'diagnostic',diagnostic:true,productionAllowed:false}})
+}
   settings.setLocalSelector(true)
   await localJev.prepare()
   H.resetServiceHealth()
@@ -42,10 +52,11 @@ const near = (actual, expected) => assert(Math.abs(actual-expected)<1e-12,`${act
   assert.equal(S.appMs(stages),1008,'replace coarse Jev timing; retain fast/zero calls')
   assert.equal(stages[1].ms,8);assert.match(stages[1].note,/2 selector call/)
   assert.deepEqual(M.selectorStages(stages,fast),stages,'idempotent close/finish')
-  globalThis.__veraLocalJev.experimentalDecisions=async()=>{throw Error('inference failed')}
+  localFail = true
   const failed=new OperationController();await askSelector(body,'',failed)
   assert.equal(M.selectorCalls(failed)[0].ok,false);assert.equal(H.serviceNotes()[0].failed,1)
   assert.equal(requests,0,'no fallback on inference failure')
+  localFail = false
   const cancelled=new OperationController();cancelled.cancel()
   await assert.rejects(askSelector(body,'',cancelled),{name:'OperationCancelledError'})
   assert.deepEqual(M.selectorCalls(cancelled),[],'pre-cancel is not a call')

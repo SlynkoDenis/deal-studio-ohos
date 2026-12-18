@@ -219,7 +219,7 @@ if (localUrl) {
   if (requestsV2) loadVera('LocalSignatures').setRequestIndexText(fs.readFileSync(path.join(__dirname, '../../entry/src/main/resources/rawfile/local-requests.json'), 'utf8'))
 }
 const localRequest = localUrl ? loadVera('LocalRequest').localRequest : null
-const qwen = localUrl ? loadVera('QwenTemplate') : null
+const qwen = localUrl ? require('./source-loader').loadSource(require('node:path').join(__dirname, 'QwenTemplate.ets')) : null
 
 /** One request to the on-device model as the phone sends it; null when it does not fit its context, as the phone gives up. */
 async function localAsk(system, user, budget, meta) {

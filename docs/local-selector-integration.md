@@ -16,10 +16,10 @@ fallbacks, not a cloud selector fallback.
   checks actual loaded-model readiness in this mode, not presence of a TypeSafe key.
 - `LocalJev.ets` loads asynchronously, reports readiness and discards cancelled results.
   A failed initial load stays unavailable for that process; restart after fixing the build.
-- `napi_local_jev.cpp` copies input before queueing async work, bounds native work to
-  one operation, and frees Rust-owned replies. In-flight model execution is not
-  interrupted on cancellation: its result is discarded, and another native call can
-  report busy until the current call completes.
+- `napi_dealer.cpp` registers `vera-local-jev` as Dealer's custom decision provider and
+  translates decision requests into the Rust JSON input, freeing Rust-owned replies.
+  In-flight model execution is not interrupted on cancellation: the bridge checks before
+  and after the synchronous Rust call and discards a late result.
 - Rust owns the experimental temperature-1 softmax, finite-score/type/option validation,
   deterministic ties, and warnings. No separate ArkTS/JS probability conversion exists.
 - `local_jev_predict` refuses the shared-state Q8 and Laya Q4 profiles. Use the
@@ -82,12 +82,12 @@ export VERA_LOCAL_JEV_ARCHIVE="$PWD/native/local-jev/target/aarch64-unknown-linu
 ./build-hap.sh --unsigned
 ```
 
-The path must exist and must match the app ABI. Without an archive the NAPI module
-is still packaged but reports `archive_not_linked`. For an incremental switch from
-an embedded build to the stub, set `VERA_LOCAL_JEV_ARCHIVE=''` explicitly; the explicit
-environment value overrides a stale CMake cache. Some build wrappers sanitize their
-environment; if so use the module's `externalNativeOptions.arguments` CMake `-D` option
-locally rather than committing an absolute machine path.
+The path must exist and must match the app ABI. Without an archive `libdealer.so` is
+still packaged but the local selector reports `archive_not_linked`. For an incremental
+switch from an embedded build to the stub, set `VERA_LOCAL_JEV_ARCHIVE=''` explicitly;
+the explicit environment value overrides a stale CMake cache. Some build wrappers
+sanitize their environment; if so use the module's `externalNativeOptions.arguments`
+CMake `-D` option locally rather than committing an absolute machine path.
 
 Use the repository's system signing and **in-place update** workflow. Never uninstall,
 clear data or change bundle identity. Do not replace an app containing newer unrelated

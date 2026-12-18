@@ -3,36 +3,19 @@
  * (github.com/egavrin/vera-tuning), run by llama.cpp on the phone's CPU. Which one, where its files are and what it was
  * trained in is rawfile/local-model.json's to say (LocalModelConfig.ets, LOCAL_MODEL), not this file's.
  *
- * When Dealer routes a chat request to the phone (DealerBridge.ets intercepts the local provider's request), the
- * messages and tools are rendered in the model's chat template (QwenTemplate.ets, checked against the training renderer).
- * llamaChatRun (napi_llama.cpp, llama_chat.h) writes the reply, which DealerBridge streams back to Dealer as SSE text
- * deltas, tool calls and usage. Tool calls are read out of the reply's <tool_call> blocks.
- *
- * One model, one context: requests queue and run one at a time, and a request that begins like the one before (the
- * same system prompt, the same program) decodes only what follows the shared part (for Qwen3.5, whose layers are mostly
- * recurrent, up to the last checkpoint inside it: llama_chat.h). Cancelling the request being
- * written stops it between tokens; a cancelled request still waiting never starts.
- *
- * A release may have LoRA adapters over its model ('refine', 'repair': LocalModelRelease.adapters). Which one a request is
- * answered with is read off the request, as vera-tuning reads an example into its set (adapterFor): one changes what
- * exists, one mends what failed, and the model alone answers the rest. llama_chat.h keeps no prompt across a change of
- * adapter, so the first repair after a section reads its whole prompt again.
- *
- * The model file is not in the HAP, nor are its adapters. downloadLocalModel fetches them once from where
- * local-model.json says into {filesDir}/models and checks the size and SHA-256 it gives for each before any is used.
+ * Prompt rendering and reply parsing live in libdealer.so (local_chat.cpp); this file keeps the download,
+ * presence, configuration and the thin compatibility runner used by the codewriter / legacy local path.
  */
 
 import { common } from '@kit.AbilityKit'
 import { request } from '@kit.BasicServicesKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { nativeChatFree, nativeChatInit, nativeChatRun, nativeChatStop, NativeChatReply } from './LlamaEngine'
-import { describeRequest } from './LocalPrompt'
+import { dealerLocalConfigure, dealerLocalFree, dealerLocalRun, dealerLocalStop, DealerNativeLocalAdapter, DealerNativeLocalModel, DealerNativeLocalResult } from 'libdealer.so'
 import { localRequest } from './LocalRequest'
-import { renderQwenPrompt, parseQwenReply, renderQwen35Prompt, parseQwen35Reply, qwen35Answer, answerStart, shownSoFar, QwenReply } from './QwenTemplate'
 import { LOCAL_MODEL, LocalModelAdapter, localModelConfigError } from './LocalModelConfig'
 import { settings } from './SettingsStore'
-import { OperationCancellation, isCancelled, cancellationError, throwIfCancelled } from './OperationCancellation'
+import { OperationCancellation, isCancelled, cancellationError } from './OperationCancellation'
 
 /** The model's download size in MB, the base and its adapters together, from the sizes local-model.json gives. */
 export function localModelSize(): string {
@@ -41,22 +24,7 @@ export function localModelSize(): string {
   return Math.round(bytes / 1e6).toString() + ' MB'
 }
 
-function renderPrompt(messages: Record<string, Object>[], tools: Object[] | null): string {
-  return LOCAL_MODEL.template === 'qwen3.5' ? renderQwen35Prompt(messages, tools) : renderQwenPrompt(messages, tools)
-}
-
-function parseReply(text: string, tools: Object[] | null): QwenReply {
-  return LOCAL_MODEL.template === 'qwen3.5' ? parseQwen35Reply(text, tools) : parseQwenReply(text)
-}
-/** Six of the phone's fourteen cores: as many as there are fast ones, leaving the slow four and the UI alone. */
-const N_THREADS: number = 6
-const DEFAULT_MAX_TOKENS: number = 4096
-
 let filesDirectory: string = ''
-let loading: Promise<boolean> | null = null
-let queueTail: Promise<void> = Promise.resolve()
-let runningId: number = 0
-let nextId: number = 0
 let lastStatus: string = ''
 
 /** Called once from EntryAbility, before any request. */
@@ -79,31 +47,37 @@ export function localModelPresent(): boolean {
   return true
 }
 
-/**
- * The adapter a request is answered with, '' for the model alone: 'refine' when it asks for a change of what exists, 'repair'
- * when it quotes a failure (describeRequest, which vera-tuning's export sorts its examples by too), and only when the model
- * has that one.
- */
-export function adapterFor(messages: Record<string, Object>[], known: LocalModelAdapter[] = LOCAL_MODEL.adapters): string {
-  let user = ''
-  for (let m of messages) {
-    if (m['role'] === 'user' && typeof m['content'] === 'string') { user = m['content'] as string }
+/** The runtime configuration passed to the native local model runtime. */
+export function localModelNativeConfig(): DealerNativeLocalModel {
+  let adapters: DealerNativeLocalAdapter[] = []
+  for (let a of LOCAL_MODEL.adapters) {
+    let one: DealerNativeLocalAdapter = { name: a.name, path: adapterPath(a) }
+    adapters.push(one)
   }
-  let system = messages.length > 0 && messages[0]['role'] === 'system' && typeof messages[0]['content'] === 'string' ? messages[0]['content'] as string : ''
-  let turn = describeRequest(system, user).turn
-  for (let a of known) {
-    if (a.name === turn) { return a.name }
+  let config: DealerNativeLocalModel = {
+    modelPath: localModelPath(), nCtx: LOCAL_MODEL.nCtx, nThreads: 6,
+    template: LOCAL_MODEL.template, adapters: adapters
   }
-  return ''
+  return config
 }
 
 /** A line for the status bar: what the on-device model is doing, '' before it was asked for anything. */
 export function localModelStatus(): string { return lastStatus }
 
+export class LocalToolCall {
+  name: string = ''
+  arguments: string = '{}'
+}
+
+export class LocalReply {
+  content: string = ''
+  toolCalls: LocalToolCall[] = []
+}
+
 /** What one request came back with, besides the text. */
 export class LocalCompletion {
   content: string = ''
-  reply: QwenReply = new QwenReply()
+  reply: LocalReply = new LocalReply()
   /** 'stop', 'length' or 'tool_calls', as chat-completions says it. */
   finishReason: string = ''
   inputTokens: number = 0
@@ -113,126 +87,65 @@ export class LocalCompletion {
   decodeMs: number = 0
 }
 
-function ensureLoaded(): Promise<boolean> {
-  if (loading !== null) { return loading }
-  if (LOCAL_MODEL.name.length === 0) { return Promise.reject(new Error('No on-device model: ' + localModelConfigError())) }
-  if (!localModelPresent()) {
-    return Promise.reject(new Error('The on-device model is not on this phone yet (' + LOCAL_MODEL.file +
-      '); it downloads on the first start with --ps localModel 1'))
-  }
-  let config: Record<string, Object> = {}
-  config['model_path'] = localModelPath()
-  config['n_ctx'] = LOCAL_MODEL.nCtx
-  config['n_threads'] = N_THREADS
-  for (let a of LOCAL_MODEL.adapters) { config[a.name + '_path'] = adapterPath(a) }
-  lastStatus = 'Loading the on-device model'
-  let started = Date.now()
-  let p = nativeChatInit(JSON.stringify(config)).then((ok: boolean): boolean => {
-    lastStatus = ok ? 'On-device model loaded in ' + (Date.now() - started).toString() + ' ms' : 'The on-device model did not load'
-    console.info('VERA-LOCAL ' + lastStatus)
-    if (!ok) { loading = null }
-    return ok
-  })
-  loading = p
-  return p
-}
-
 function numberOr(payload: Record<string, Object>, key: string, fallback: number): number {
   let v = payload[key]
   return typeof v === 'number' ? v as number : fallback
 }
 
-/** Runs `job` after every request queued before it; the queue goes on whether it succeeds or not. */
-function enqueue<T>(job: () => Promise<T>): Promise<T> {
-  let result = queueTail.then(job)
-  queueTail = result.then((): void => {}, (): void => {})
-  return result
-}
-
 /**
  * One chat-completions request, answered on the phone. `onShown` gets the reply's text as it is written, never a tool
- * call; the result holds all of it. Throws when the model is missing or fails, and cancellationError() when cancelled.
+ * call; the result holds all of it.
  */
 export function localChat(payload: Record<string, Object>, onShown: (piece: string) => void,
     cancellation?: OperationCancellation): Promise<LocalCompletion> {
-  return executeLocalChat(payload, onShown, cancellation, null)
+  let messages = localRequest(payload['messages'] as Record<string, Object>[], LOCAL_MODEL.requestsV2)
+  let prepared: Record<string, Object> = {}
+  Object.keys(payload).forEach((key: string): void => { prepared[key] = payload[key] })
+  prepared['messages'] = messages
+  return executeLocalChat(prepared, onShown, cancellation)
 }
 
 /** Codewriter pipelines supply the final logical messages and explicit adapter selection. */
 export function localChatPrepared(payload: Record<string, Object>, adapter: string, onShown: (piece: string) => void,
     cancellation?: OperationCancellation): Promise<LocalCompletion> {
-  return executeLocalChat(payload, onShown, cancellation, adapter)
+  let prepared: Record<string, Object> = {}
+  Object.keys(payload).forEach((key: string): void => { prepared[key] = payload[key] })
+  prepared['adapter'] = adapter
+  return executeLocalChat(prepared, onShown, cancellation)
 }
 
 function executeLocalChat(payload: Record<string, Object>, onShown: (piece: string) => void,
-    cancellation: OperationCancellation | undefined, preparedAdapter: string | null): Promise<LocalCompletion> {
-  let id = ++nextId
-  return enqueue<LocalCompletion>(async (): Promise<LocalCompletion> => {
-    throwIfCancelled(cancellation)
-    let ok = await ensureLoaded()
-    if (!ok) { throw new Error('The on-device model did not load') }
-    throwIfCancelled(cancellation)
-    // As this release was trained to be asked (LocalRequest.ets).
-    let inputMessages = payload['messages'] as Record<string, Object>[]
-    let messages = preparedAdapter === null ? localRequest(inputMessages, LOCAL_MODEL.requestsV2) : inputMessages
-    let tools = Array.isArray(payload['tools']) ? payload['tools'] as Object[] : null
-    let toolsCallable = tools !== null && payload['tool_choice'] !== 'none'
-    let params: Record<string, Object> = {}
-    params['prompt'] = renderPrompt(messages, tools)
-    params['adapter'] = preparedAdapter === null ? adapterFor(messages) : preparedAdapter
-    params['max_tokens'] = Math.max(1, Math.round(numberOr(payload, 'max_tokens', DEFAULT_MAX_TOKENS)))
-    params['temperature'] = numberOr(payload, 'temperature', 0.2)
-    params['top_p'] = numberOr(payload, 'top_p', 0.95)
-    // A new seed each request: a caller that asks again (a second attempt) expects another answer, as the cloud gives.
-    params['seed'] = typeof payload['seed'] === 'number' ? payload['seed'] as number : Math.floor(Math.random() * 2147483647)
-    let written = ''
-    let start = -1  // where the answer begins in `written`: past a leading <think> block
-    let shown = 0
-    let settled = false
-    let unregister = cancellation !== undefined
-      ? cancellation.onCancel((): void => { if (runningId === id) { nativeChatStop() } }) : (): void => {}
-    runningId = id
-    lastStatus = 'On-device model writing'
-    let native: NativeChatReply
-    try {
-      native = await nativeChatRun(JSON.stringify(params), (piece: string): void => {
-        if (settled) { return }
-        written += piece
-        if (start < 0) {
-          start = LOCAL_MODEL.template === 'qwen3.5' ? answerStart(written) : 0
-          if (start < 0) { return }
-          shown = start
-        }
-        let upTo = shownSoFar(written)
-        if (upTo > shown) {
-          onShown(written.substring(shown, upTo))
-          shown = upTo
-        }
-      })
-    } finally {
-      settled = true
-      runningId = 0
-      unregister()
-    }
+    cancellation?: OperationCancellation): Promise<LocalCompletion> {
+  if (LOCAL_MODEL.name.length === 0) {
+    return Promise.reject(new Error('No on-device model: ' + localModelConfigError()))
+  }
+  if (!localModelPresent()) {
+    return Promise.reject(new Error('The on-device model is not on this phone yet (' + LOCAL_MODEL.file +
+      '); it downloads on the first start with --ps localModel 1'))
+  }
+  if (isCancelled(cancellation)) { return Promise.reject(cancellationError()) }
+  try {
+    dealerLocalConfigure(localModelNativeConfig())
+  } catch (e) {
+    return Promise.reject(e as Error)
+  }
+  let unregister = cancellation !== undefined
+    ? cancellation.onCancel((): void => { dealerLocalStop() }) : (): void => {}
+  return dealerLocalRun(JSON.stringify(payload), onShown).then((native: DealerNativeLocalResult): LocalCompletion => {
     if (native.finish === 'cancelled' || isCancelled(cancellation)) { throw cancellationError() }
     if (native.finish === 'error') {
       lastStatus = 'On-device model: ' + native.error
       throw new Error('On-device model: ' + native.error)
     }
     let out = new LocalCompletion()
-    out.reply = parseReply(native.text, tools)
-    // The text outside the calls and past a leading <think> block; without either, the reply as written.
-    out.content = out.reply.content
-    if (!toolsCallable && out.reply.toolCalls.length > 0) {
-      // Tools were shown but not offered this round: a call the model wrote anyway is not made, and its text stays the answer.
-      out.reply.toolCalls = []
-      out.content = LOCAL_MODEL.template === 'qwen3.5' ? qwen35Answer(native.text) : native.text
-      out.reply.content = out.content
+    out.reply.content = native.content
+    for (let call of native.toolCalls) {
+      let one = new LocalToolCall()
+      one.name = call.name
+      one.arguments = call.arguments
+      out.reply.toolCalls.push(one)
     }
-    // The text not yet shown: the tail, or nothing when what was shown is not how the text begins.
-    let before = start < 0 ? '' : written.substring(start, shown)
-    if (out.content.length > before.length && out.content.startsWith(before)) { onShown(out.content.substring(before.length)) }
-    // An unfinished call is no call (QwenTemplate's readCall35), so a reply the limit cut inside one stays 'length'.
+    out.content = native.content
     out.finishReason = out.reply.toolCalls.length > 0 ? 'tool_calls' : (native.finish === 'length' ? 'length' : 'stop')
     out.inputTokens = native.inputTokens
     out.cachedTokens = native.cachedTokens
@@ -241,10 +154,9 @@ function executeLocalChat(payload: Record<string, Object>, onShown: (piece: stri
     out.decodeMs = native.decodeMs
     lastStatus = 'On-device model: ' + native.inputTokens.toString() + ' tokens in (' + native.cachedTokens.toString() +
       ' kept), ' + native.outputTokens.toString() + ' out, ' + Math.round(native.prefillMs + native.decodeMs).toString() + ' ms'
-    let adapter = params['adapter'] as string
-    console.info('VERA-LOCAL ' + lastStatus + ' adapter=' + (adapter.length > 0 ? adapter : 'none') + ' finish=' + out.finishReason)
+    console.info('VERA-LOCAL ' + lastStatus + ' adapter=' + String(payload['adapter'] || 'none') + ' finish=' + out.finishReason)
     return out
-  })
+  }).finally((): void => { unregister() })
 }
 
 function usageOf(c: LocalCompletion): Record<string, Object> {
@@ -315,12 +227,8 @@ export async function localChatStream(payload: Record<string, Object>, onLine: (
  * already queued, and not at all when it was switched on again meanwhile. The next request loads it anew.
  */
 export function releaseLocalModel(): Promise<void> {
-  return enqueue<void>(async (): Promise<void> => {
-    if (settings.useLocalModel() || loading === null) { return }
-    try { await loading } catch (_e) {}
-    if (settings.useLocalModel()) { return }
-    nativeChatFree()
-    loading = null
+  if (settings.useLocalModel()) { return Promise.resolve() }
+  return dealerLocalFree().then((): void => {
     lastStatus = ''
   })
 }

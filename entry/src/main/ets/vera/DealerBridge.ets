@@ -13,11 +13,12 @@ import {
   dealerSessionSetSystem, dealerSessionSetModel, dealerSessionSetReasoning, dealerSessionSetOptions,
   dealerSessionSetTools, dealerSessionAppend,
   dealerSessionHistory, dealerSessionDelete, dealerSessionStep, DealerNativeHistoryMessage, DealerNativeRequest,
-  DealerNativeResponse, DealerNativeChat, DealerNativeProvider, DealerNativeModel, DealerNativeTool
+  DealerNativeResponse, DealerNativeChat, DealerNativeProvider, DealerNativeModel, DealerNativeTool,
+  DealerNativeLocalModel, DealerNativeLocalAdapter
 } from 'libdealer.so'
 import { settings } from './SettingsStore'
 import { OperationCancellation, OperationController, throwIfCancelled } from './OperationCancellation'
-import { localChat, LocalCompletion } from './LocalModel'
+import { localModelNativeConfig } from './LocalModel'
 import { TurnTiming, logStep, logTurn, traceTurn } from './VeraTiming'
 
 const TAG: string = 'VERA-DEALER'
@@ -27,7 +28,6 @@ const READ_TIMEOUT: number = 300000
 /** Dealer's DEALER_API_MODEL_RESPONSE: the answer came, and was not what the API allows. */
 const BAD_RESPONSE: string = '5'
 const INCOMPLETE_RESPONSE: string = 'Incomplete model response; tools not executed'
-const LOCAL_BASE_URL: string = 'http://local/'
 const REASONING_NONE: number = 1
 const REASONING_MINIMAL: number = 2
 const REASONING_LOW: number = 4
@@ -72,6 +72,8 @@ export class DealerStep {
   tools: string[] = []
   /** "none": the tools are shown but cannot be called. */
   toolChoice: string = ''
+  /** LoRA adapter selected by managed prompt preparation; '' for the base model. */
+  localAdapter: string = ''
 }
 
 /** What a response says as it goes. */
@@ -122,6 +124,7 @@ class Endpoint {
   model: string = ''
   deepSeek: boolean = false
   local: boolean = false
+  apiId: string = ''
 }
 
 /** One HTTP exchange for Dealer: streams SSE as it arrives and reports the final status at EOF. */
@@ -456,20 +459,23 @@ class Bridge {
    * key is another provider.
    */
   private endpoint(kind: string, base: string, key: string, model: string, decision: boolean,
-      local: boolean = false, deepSeek: boolean = false): Endpoint {
+      local: boolean = false, deepSeek: boolean = false, apiId: string = ''): Endpoint {
     this.open()
     let at = new Endpoint()
     at.model = model
     at.local = local
     at.deepSeek = deepSeek
-    let place = kind + '\n' + base + '\n' + key
+    at.apiId = apiId
+    let place = kind + '\n' + base + '\n' + key + '\n' + apiId
     let known = this.providers.get(place)
     if (known === undefined) {
       known = kind + '-' + (this.providers.size + 1).toString()
-      let baseUrl = local ? LOCAL_BASE_URL : (base.length === 0 || base.endsWith('/') ? base : base + '/')
+      let baseUrl = local ? '' : (base.length === 0 || base.endsWith('/') ? base : base + '/')
       let provider: DealerNativeProvider = {
-        id: known, baseUrl: baseUrl, chatPath: decision ? '' : 'chat/completions',
-        decisionPath: decision ? 'systemone' : ''
+        id: known, baseUrl: baseUrl,
+        chatPath: apiId.length > 0 || decision ? '' : 'chat/completions',
+        decisionPath: apiId.length > 0 || !decision ? '' : 'systemone',
+        apiId: apiId
       }
       dealerAddProvider(provider)
       this.providers.set(place, known)
@@ -477,7 +483,15 @@ class Bridge {
     at.provider = known
     if (!this.models.has(known + '\n' + model)) {
       let levels = decision || local ? 0 : CLOUD_REASONING_LEVELS
-      let added: DealerNativeModel = { provider: known, id: model, key: key, decision: decision, reasoningLevels: levels }
+      let added: DealerNativeModel = {
+        provider: known, id: model, key: key, decision: decision, reasoningLevels: levels, apiId: apiId
+      }
+      if (apiId === 'vera-local') {
+        let local: DealerNativeLocalModel = localModelNativeConfig()
+        let adapters: DealerNativeLocalAdapter[] = local.adapters
+        local.adapters = adapters
+        added.local = local
+      }
       dealerAddModel(added)
       this.models.add(known + '\n' + model)
       console.info(TAG + ' model ' + model + ' at ' + known)
@@ -487,7 +501,7 @@ class Bridge {
 
   private chatModel(purpose: string): Endpoint {
     if (dealerUsesLocal(purpose)) {
-      return this.endpoint('local', '', '', settings.getModel(), false, true)
+      return this.endpoint('local', '', '', settings.getModel(), false, true, false, 'vera-local')
     }
     let key = settings.getApiKey()
     if (key.length === 0) { throw new Error('No cloud API key for ' + purpose) }
@@ -550,6 +564,27 @@ class Bridge {
     let decision = await this.call<Object>((call: number): Promise<Object> =>
       dealerDecide(call, at.provider, at.model, JSON.stringify(request['state']), questions), timing, cancellation, timeoutMs)
     return JSON.stringify(decision)
+  }
+
+  /** The embedded experimental selector, served by Dealer's custom decision API. */
+  async decideLocalJev(body: string, cancellation?: OperationCancellation, timeoutMs: number = 0): Promise<string> {
+    let request = JSON.parse(body) as Record<string, Object>
+    let at = this.endpoint('local-jev', '', '', 'local-jev', true, false, false, 'vera-local-jev')
+    let questions = request['questions'] as Record<string, Object>
+    let timing = new TurnTiming()
+    let decision = await this.call<Object>((call: number): Promise<Object> =>
+      dealerDecide(call, at.provider, at.model, JSON.stringify(request['state']), questions, '{}'), timing, cancellation, timeoutMs)
+    let root = decision as Record<string, Object>
+    let reply: Record<string, Object> = {}
+    reply['model'] = root['model']
+    reply['answers'] = root['answers']
+    reply['usage'] = root['usage']
+    let metadata = root['metadata'] as Record<string, Object> | undefined
+    if (metadata !== undefined && metadata !== null) {
+      if (metadata['local'] !== undefined) { reply['local'] = metadata['local'] }
+      if (metadata['scores'] !== undefined) { reply['scores'] = metadata['scores'] }
+    }
+    return JSON.stringify(reply)
   }
 
   /** Makes a call that waits for a service: its number is dealer's for it, its failure a DealerError. */
@@ -619,93 +654,13 @@ class Bridge {
     }
     let asked: Call = call
     if (asked.local) {
-      this.sendLocal(exchange, number, asked, request.body)
+      dealerFinish(exchange, 0, 'local provider uses the custom stream API')
       return
     }
     new HttpExchange(exchange, asked, request, request.body)
   }
 
-  /** The on-device model is a provider too: its reply becomes the SSE stream Dealer's chat API parses. */
-  private sendLocal(exchange: number, number: number, call: Call, body: string): void {
-    let payload: Record<string, Object>
-    try {
-      payload = JSON.parse(body) as Record<string, Object>
-    } catch (e) {
-      dealerFinish(exchange, 0, (e as Error).message)
-      return
-    }
-    call.timing.bodyChars = body.length
-    let ended = false
-    let encoder = new util.TextEncoder()
-    let close = (status: number, failure: string): void => {
-      if (ended) { return }
-      ended = true
-      dealerFinish(exchange, status, failure)
-    }
-    call.hangUp = (why: string): void => close(0, why)
-    let sendChunk = (bytes: Uint8Array): void => {
-      dealerChunk(exchange, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
-    }
-    let sendSse = (value: Record<string, Object>): void => {
-      if (ended) { return }
-      sendChunk(encoder.encodeInto('data: ' + JSON.stringify(value) + '\n\n'))
-    }
-    let deltaLine = (delta: Record<string, Object>): void => {
-      let choice: Record<string, Object> = {}
-      choice['index'] = 0
-      choice['delta'] = delta
-      let chunk: Record<string, Object> = {}
-      chunk['choices'] = [choice]
-      sendSse(chunk)
-    }
-    dealerHead(exchange, 200, EVENT_STREAM)
-    localChat(payload, (piece: string): void => {
-      if (piece.length === 0) { return }
-      let delta: Record<string, Object> = {}
-      delta['content'] = piece
-      deltaLine(delta)
-    }, call.cancellation).then((completion: LocalCompletion): void => {
-      if (ended) { return }
-      let prefix = 'call_local_' + number.toString() + '_'
-      for (let i = 0; i < completion.reply.toolCalls.length; i++) {
-        let found = completion.reply.toolCalls[i]
-        let fn: Record<string, Object> = {}
-        fn['name'] = found.name
-        fn['arguments'] = found.arguments.length > 0 ? found.arguments : '{}'
-        let item: Record<string, Object> = {}
-        item['index'] = i
-        item['id'] = prefix + i.toString()
-        item['type'] = 'function'
-        item['function'] = fn
-        let delta: Record<string, Object> = {}
-        delta['tool_calls'] = [item]
-        deltaLine(delta)
-      }
-      let finishDelta: Record<string, Object> = {}
-      let finishChoice: Record<string, Object> = {}
-      finishChoice['index'] = 0
-      finishChoice['delta'] = finishDelta
-      finishChoice['finish_reason'] = completion.finishReason
-      let finishChunk: Record<string, Object> = {}
-      finishChunk['choices'] = [finishChoice]
-      sendSse(finishChunk)
-      let hit = Math.max(0, Math.min(completion.cachedTokens, completion.inputTokens))
-      let usage: Record<string, Object> = {}
-      usage['prompt_tokens'] = completion.inputTokens
-      usage['completion_tokens'] = completion.outputTokens
-      usage['total_tokens'] = completion.inputTokens + completion.outputTokens
-      usage['prompt_cache_hit_tokens'] = hit
-      usage['prompt_cache_miss_tokens'] = Math.max(0, completion.inputTokens - hit)
-      let usageChunk: Record<string, Object> = {}
-      usageChunk['choices'] = []
-      usageChunk['usage'] = usage
-      sendSse(usageChunk)
-      if (!ended) { sendChunk(encoder.encodeInto('data: [DONE]\n\n')) }
-      close(200, '')
-    }, (error: Error): void => {
-      close(0, error.message)
-    })
-  }
+
 }
 
 /** Maps a request's thinking setting to Dealer's reasoning-level bit. */
@@ -729,7 +684,8 @@ function requestOptions(at: Endpoint, step: DealerStep, session: boolean): Recor
   options['max_tokens'] = step.maxTokens
   if (step.toolChoice.length > 0 || session) { options['tool_choice'] = step.toolChoice.length > 0 ? step.toolChoice : null }
   // Dealer encodes this option; null clears it when a resumed session changes model or reasoning mode.
-  if (!at.local && !at.deepSeek && !step.thinking) { options['enable_thinking'] = false }
+  if (at.local) { options['local_adapter'] = step.localAdapter }
+  else if (!at.deepSeek && !step.thinking) { options['enable_thinking'] = false }
   else if (session) { options['enable_thinking'] = null }
   return options
 }

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,11 @@
 #include <vector>
 
 #include "dealer_api.h"
+#include "local_chat.h"
+#ifdef VERA_LOCAL_JEV
+#include "local_jev.h"
+#include <nlohmann/json.hpp>
+#endif
 
 static_assert(DEALER_API_VERSION_MAJOR == 1, "The bridge requires Dealer ABI 1.x");
 
@@ -265,6 +271,10 @@ struct Module {
     std::map<int64_t, std::shared_ptr<Session>> sessions;
     std::set<std::string> openSessions;
     std::vector<std::unique_ptr<Tool>> tools;
+    /** Loaded llama runtimes by provider/model and the direct codewriter runner. */
+    std::map<std::string, std::shared_ptr<LocalRuntime>> locals;
+    std::shared_ptr<LocalRuntime> direct;
+    std::string directKey;
 };
 
 Module &TheModule()
@@ -287,6 +297,98 @@ bool Ready(napi_env env)
     Throw(env, Failure{DEALER_API_INVALID_STATE, "Dealer is not initialized"});
     return false;
 }
+
+void SetDealerError(dealer_instance *instance, uint8_t **error, const std::string &message)
+{
+    if (error == nullptr) {
+        return;
+    }
+    *error = nullptr;
+    uint8_t *buf = nullptr;
+    if (instance != nullptr && instance->vtable->allocate(instance, message.size() + 1, &buf) == DEALER_API_OK && buf != nullptr) {
+        std::memcpy(buf, message.c_str(), message.size() + 1);
+        *error = buf;
+    }
+}
+
+LocalModelSpec LocalSpecOf(napi_env env, napi_value given)
+{
+    LocalModelSpec spec;
+    spec.model_path = StringOf(env, Prop(env, given, "modelPath"));
+    spec.n_ctx = static_cast<int>(IntOf(env, Prop(env, given, "nCtx")));
+    if (spec.n_ctx <= 0) {
+        spec.n_ctx = 16384;
+    }
+    spec.n_threads = static_cast<int>(IntOf(env, Prop(env, given, "nThreads")));
+    if (spec.n_threads <= 0) {
+        spec.n_threads = 6;
+    }
+    spec.template_name = StringOf(env, Prop(env, given, "template"));
+    if (spec.template_name.empty()) {
+        spec.template_name = "qwen3.5";
+    }
+    for (napi_value item : ItemsOf(env, Prop(env, given, "adapters"))) {
+        std::string name = StringOf(env, Prop(env, item, "name"));
+        std::string path = StringOf(env, Prop(env, item, "path"));
+        if (!name.empty() && !path.empty()) {
+            spec.adapters.emplace_back(name, path);
+        }
+    }
+    return spec;
+}
+
+std::string LocalSpecKey(const LocalModelSpec &spec)
+{
+    std::string key = spec.model_path + "|" + std::to_string(spec.n_ctx) + "|" + std::to_string(spec.n_threads) + "|" + spec.template_name;
+    for (const auto &a : spec.adapters) {
+        key += "|" + a.first + "=" + a.second;
+    }
+    return key;
+}
+
+napi_value JsonOf(napi_env env, const std::string &text)
+{
+    if (text.empty()) {
+        napi_value empty = nullptr;
+        napi_create_object(env, &empty);
+        return empty;
+    }
+    napi_value global = nullptr, json = nullptr, parse = nullptr, input = nullptr, out = nullptr;
+    napi_get_global(env, &global);
+    napi_get_named_property(env, global, "JSON", &json);
+    napi_get_named_property(env, json, "parse", &parse);
+    napi_create_string_utf8(env, text.c_str(), text.size(), &input);
+    if (napi_call_function(env, json, parse, 1, &input, &out) != napi_ok) {
+        ClearException(env);
+        napi_create_object(env, &out);
+    }
+    return out;
+}
+
+std::shared_ptr<LocalRuntime> FindLocal(const std::string &provider, const std::string &model)
+{
+    Module &module = TheModule();
+    std::lock_guard<std::mutex> lock(module.mutex);
+    auto found = module.locals.find(provider + "\n" + model);
+    return found == module.locals.end() ? nullptr : found->second;
+}
+
+dealer_status LocalStreamCallback(dealer_instance *instance, void * /*user*/, dealer_str provider, dealer_str model,
+    const dealer_chat_request *request, dealer_cancel *cancel, dealer_chat_event_visitor visit, uint8_t **error)
+{
+    auto runtime = FindLocal(Copy(provider), Copy(model));
+    if (!runtime) {
+        SetDealerError(instance, error, "no local model runtime registered for " + Copy(provider) + "/" + Copy(model));
+        return DEALER_API_NOT_FOUND;
+    }
+    return runtime->Stream(instance, request, cancel, visit, error);
+}
+
+dealer_status LocalJevDecision(dealer_instance *instance, void * /*user*/, dealer_str provider, dealer_str model,
+    const dealer_decision_request *request, dealer_cancel *cancel, dealer_decision_response_visitor visit, void *user_data,
+    uint8_t **error);
+
+
 
 struct Post {
     std::function<void(napi_env)> run;
@@ -477,6 +579,19 @@ napi_value Init(napi_env env, napi_callback_info info)
         instance->vtable->destroy(instance);
         return fail(Failure{DEALER_API_INVALID_STATE, "Dealer ABI version mismatch"});
     }
+    uint8_t *error = nullptr;
+    status = instance->vtable->register_stream_api(instance, Str("vera-local"), nullptr, LocalStreamCallback, nullptr, &error);
+    if (status != DEALER_API_OK) {
+        std::string message = TakeError(instance, error);
+        instance->vtable->destroy(instance);
+        return fail(Failure{status, message});
+    }
+    status = instance->vtable->register_decision_api(instance, Str("vera-local-jev"), nullptr, LocalJevDecision, nullptr, &error);
+    if (status != DEALER_API_OK) {
+        std::string message = TakeError(instance, error);
+        instance->vtable->destroy(instance);
+        return fail(Failure{status, message});
+    }
     int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         instance->vtable->destroy(instance);
@@ -488,7 +603,7 @@ napi_value Init(napi_env env, napi_callback_info info)
     callbacks.reasoning_delta = OnReasoning;
     callbacks.tool_started = OnToolStarted;
     callbacks.step_completed = OnStepCompleted;
-    uint8_t *error = nullptr;
+    error = nullptr;
     status = instance->vtable->register_session_listener(instance, &callbacks, nullptr, nullptr, &error);
     if (status != DEALER_API_OK) {
         std::string message = TakeError(instance, error);
@@ -557,14 +672,19 @@ napi_value AddProvider(napi_env env, napi_callback_info info)
     std::string base = StringOf(env, Prop(env, argv[0], "baseUrl"));
     std::string chat = StringOf(env, Prop(env, argv[0], "chatPath"));
     std::string decision = StringOf(env, Prop(env, argv[0], "decisionPath"));
+    std::string customApi = StringOf(env, Prop(env, argv[0], "apiId"));
     const std::string chatApi = DEALER_API_CHAT_COMPLETIONS;
     const std::string decisionApi = DEALER_API_SYSTEM_ONE;
     std::vector<dealer_api_configuration> apis;
-    if (!chat.empty()) {
-        apis.push_back({Str(chatApi), Str(chat)});
-    }
-    if (!decision.empty()) {
-        apis.push_back({Str(decisionApi), Str(decision)});
+    if (!customApi.empty()) {
+        apis.push_back({Str(customApi), Str("")});
+    } else {
+        if (!chat.empty()) {
+            apis.push_back({Str(chatApi), Str(chat)});
+        }
+        if (!decision.empty()) {
+            apis.push_back({Str(decisionApi), Str(decision)});
+        }
     }
     dealer_provider provider{Str(id), Str(base), apis.data(), apis.size()};
     auto *instance = TheModule().instance;
@@ -586,25 +706,42 @@ napi_value AddModel(napi_env env, napi_callback_info info)
     std::string key = StringOf(env, Prop(env, argv[0], "key"));
     bool decision = BoolOf(env, Prop(env, argv[0], "decision"));
     uint32_t reasoning = static_cast<uint32_t>(IntOf(env, Prop(env, argv[0], "reasoningLevels")));
+    std::string requestedApi = StringOf(env, Prop(env, argv[0], "apiId"));
+    napi_value localGiven = Prop(env, argv[0], "local");
+    napi_valuetype localType = napi_undefined;
+    napi_typeof(env, localGiven, &localType);
+    bool local = localType == napi_object;
+    LocalModelSpec spec;
+    if (local) {
+        spec = LocalSpecOf(env, localGiven);
+        if (requestedApi.empty()) {
+            requestedApi = "vera-local";
+        }
+    }
     auto *instance = TheModule().instance;
     auto *api = instance->vtable;
     uint8_t *error = nullptr;
     dealer_status status;
     if (decision) {
-        const std::string apiId = DEALER_API_SYSTEM_ONE;
+        std::string apiId = requestedApi.empty() ? DEALER_API_SYSTEM_ONE : requestedApi;
         dealer_decision_model model{Str(id), Str(apiId)};
         status = api->register_decision_model(instance, Str(provider), &model, &error);
     } else {
-        const std::string apiId = DEALER_API_CHAT_COMPLETIONS;
+        std::string apiId = requestedApi.empty() ? DEALER_API_CHAT_COMPLETIONS : requestedApi;
         dealer_chat_model model{Str(id), Str(apiId), DEALER_MODEL_CAPABILITY_TOOL_CALLS, reasoning, 0, 0};
         status = api->register_chat_model(instance, Str(provider), &model, &error);
         // A session switched to another provider can still carry DeepSeek reasoning history.
-        if (status == DEALER_API_OK) {
+        if (status == DEALER_API_OK && !local) {
             status = api->register_builtin_dialect(instance, Str(provider), Str(id), DEALER_DIALECT_DEEPSEEK, &error);
         }
     }
     if (status == DEALER_API_OK && !key.empty()) {
         status = api->register_bearer_auth(instance, Str(key), Str(provider), Str(id), &error);
+    }
+    if (status == DEALER_API_OK && local) {
+        auto runtime = std::make_shared<LocalRuntime>(spec);
+        std::lock_guard<std::mutex> lock(TheModule().mutex);
+        TheModule().locals[provider + "\n" + id] = runtime;
     }
     return Done(env, status, error);
 }
@@ -974,52 +1111,92 @@ struct DecisionRequest {
 };
 
 struct DecisionResult {
-    std::deque<std::string> strings;
-    std::vector<std::vector<dealer_probability>> probabilities;
-    std::vector<dealer_answer> answers;
-    dealer_decision_result view{};
+    struct Answer {
+        std::string name;
+        int32_t kind = DEALER_QUESTION_CHOICE;
+        std::string choice;
+        double value = 0.0;
+        double confidence = 0.0;
+        uint32_t present = 0;
+        std::vector<std::pair<std::string, double>> probabilities;
+        std::string legendJson;
+    };
+    std::string model;
+    std::string metadata;
+    dealer_usage usage{};
+    std::vector<Answer> answers;
 
     void Take(const dealer_decision_result &given)
     {
-        probabilities.reserve(given.answer_count);
+        model = Copy(given.model);
+        metadata = Copy(given.metadata_json);
+        usage = given.usage;
         answers.reserve(given.answer_count);
         for (size_t i = 0; i < given.answer_count; i++) {
-            dealer_answer answer = given.answers[i];
-            auto &items = probabilities.emplace_back();
-            items.reserve(answer.probability_count);
-            for (size_t j = 0; j < answer.probability_count; j++) {
-                const auto &one = answer.probabilities[j];
-                items.push_back({Hold(strings, Copy(one.name)), {}, one.value});
+            const dealer_answer &raw = given.answers[i];
+            Answer answer;
+            answer.name = Copy(raw.name);
+            answer.kind = raw.kind;
+            if (raw.kind == DEALER_QUESTION_CHOICE) {
+                const auto &a = raw.data.choice;
+                answer.choice = Copy(a.choice);
+                answer.confidence = a.confidence;
+                answer.present = a.present;
+                answer.probabilities.reserve(a.probability_count);
+                for (size_t j = 0; j < a.probability_count; j++) {
+                    answer.probabilities.emplace_back(Copy(a.probabilities[j].name), a.probabilities[j].value);
+                }
+            } else if (raw.kind == DEALER_QUESTION_NOUL) {
+                answer.value = raw.data.noul.noul;
+            } else if (raw.kind == DEALER_QUESTION_SCORE) {
+                const auto &a = raw.data.score;
+                answer.value = a.score;
+                answer.confidence = a.confidence;
+                answer.present = a.present;
+                answer.legendJson = Copy(a.legend_json);
+                answer.probabilities.reserve(a.probability_count);
+                for (size_t j = 0; j < a.probability_count; j++) {
+                    answer.probabilities.emplace_back(Copy(a.probabilities[j].name), a.probabilities[j].value);
+                }
             }
-            answer.name = Hold(strings, Copy(answer.name));
-            answer.choice = answer.kind == DEALER_QUESTION_CHOICE ? Hold(strings, Copy(answer.choice)) : dealer_str{};
-            answer.probabilities = items.data();
-            answers.push_back(answer);
+            answers.push_back(std::move(answer));
         }
-        view = {Hold(strings, Copy(given.model)), given.usage, answers.data(), answers.size()};
     }
 };
 
-napi_value DecisionOf(napi_env env, const dealer_decision_result &result)
+napi_value DecisionOf(napi_env env, const DecisionResult &result)
 {
-    napi_value answers = Object(env, {});
-    for (size_t i = 0; i < result.answer_count; i++) {
-        const dealer_answer &given = result.answers[i];
+    napi_value answers2 = Object(env, {});
+    for (const auto &given : result.answers) {
         napi_value answer = nullptr;
         if (given.kind == DEALER_QUESTION_NOUL) {
             answer = Object(env, {{"type", String(env, "noul")}, {"noul", Double(env, given.value)}});
         } else {
-            napi_value probabilities = Object(env, {});
-            for (size_t j = 0; j < given.probability_count; j++) {
-                const auto &one = given.probabilities[j];
-                Define(env, probabilities, one.name, Double(env, one.value));
-            }
             bool choice = given.kind == DEALER_QUESTION_CHOICE;
-            answer = Object(env, {{"type", String(env, choice ? "choice" : "score")},
-                                  {choice ? "choice" : "score", choice ? String(env, given.choice) : Double(env, given.value)},
-                                  {"confidence", Double(env, given.confidence)}, {"probabilities", probabilities}});
+            napi_value object = nullptr;
+            napi_create_object(env, &object);
+            napi_set_named_property(env, object, "type", String(env, choice ? "choice" : "score"));
+            if (choice) {
+                napi_set_named_property(env, object, "choice", String(env, given.choice));
+            } else {
+                napi_set_named_property(env, object, "score", Double(env, given.value));
+                if ((given.present & DEALER_ANSWER_LEGEND) != 0 && !given.legendJson.empty()) {
+                    napi_set_named_property(env, object, "legend", JsonOf(env, given.legendJson));
+                }
+            }
+            if ((given.present & DEALER_ANSWER_CONFIDENCE) != 0) {
+                napi_set_named_property(env, object, "confidence", Double(env, given.confidence));
+            }
+            if ((given.present & DEALER_ANSWER_PROBABILITIES) != 0) {
+                napi_value probabilities = Object(env, {});
+                for (const auto &one : given.probabilities) {
+                    napi_set_named_property(env, probabilities, one.first.c_str(), Double(env, one.second));
+                }
+                napi_set_named_property(env, object, "probabilities", probabilities);
+            }
+            answer = object;
         }
-        Define(env, answers, given.name, answer);
+        Define(env, answers2, Str(given.name), answer);
     }
     napi_value usage = Object(env, {});
     if (result.usage.present & DEALER_USAGE_INPUT_TOKENS) {
@@ -1028,23 +1205,33 @@ napi_value DecisionOf(napi_env env, const dealer_decision_result &result)
     if (result.usage.present & DEALER_USAGE_OUTPUT_TOKENS) {
         napi_set_named_property(env, usage, "output_tokens", Double(env, static_cast<double>(result.usage.output_tokens)));
     }
-    return Object(env, {{"model", String(env, result.model)}, {"answers", answers}, {"usage", usage}});
+    napi_value object = nullptr;
+    napi_create_object(env, &object);
+    napi_set_named_property(env, object, "model", String(env, result.model));
+    napi_set_named_property(env, object, "answers", answers2);
+    napi_set_named_property(env, object, "usage", usage);
+    if (!result.metadata.empty() && result.metadata != "{}") {
+        napi_set_named_property(env, object, "metadata", JsonOf(env, result.metadata));
+    }
+    return object;
 }
 
-// dealerDecide(call, provider, model, state, questions): named questions in, normalized answer out.
+// dealerDecide(call, provider, model, state, questions, options?): normalized answer out.
 napi_value Decide(napi_env env, napi_callback_info info)
 {
-    napi_value argv[5] = {};
-    Args(env, info, argv);
+    size_t argc = 6;
+    napi_value argv[6] = {};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (!Ready(env)) {
         return nullptr;
     }
     auto *instance = TheModule().instance;
     auto request = std::make_shared<DecisionRequest>(env, argv[4]);
+    std::string options = argc >= 6 ? StringOf(env, argv[5]) : "";
     return Waiting(env, IntOf(env, argv[0]),
         [instance, provider = StringOf(env, argv[1]), id = StringOf(env, argv[2]), state = StringOf(env, argv[3]),
-         request = std::move(request)](dealer_cancel *cancel, Failure &failure) -> Make {
-            dealer_decision_request given{Str(state), {request->questions.data(), request->questions.size()}};
+         options, request = std::move(request)](dealer_cancel *cancel, Failure &failure) -> Make {
+            dealer_decision_request given{Str(state), {request->questions.data(), request->questions.size()}, Str(options)};
             auto result = std::make_shared<DecisionResult>();
             auto visit = [](dealer_instance *, void *data, const dealer_decision_result *response,
                             uint8_t **) -> dealer_status {
@@ -1058,8 +1245,125 @@ napi_value Decide(napi_env env, napi_callback_info info)
                 failure.message = TakeError(instance, error);
                 return nullptr;
             }
-            return [result = std::move(result)](napi_env env) { return DecisionOf(env, result->view); };
+            return [result = std::move(result)](napi_env env) { return DecisionOf(env, *result); };
         });
+}
+
+dealer_status LocalJevDecision(dealer_instance *instance, void * /*user*/, dealer_str /*provider*/, dealer_str model,
+    const dealer_decision_request *request, dealer_cancel *cancel, dealer_decision_response_visitor visit, void *user_data,
+    uint8_t **error)
+{
+    if (instance != nullptr && cancel != nullptr && instance->vtable->is_cancelled(instance, cancel) != 0) {
+        return DEALER_API_CANCELLED;
+    }
+    std::string model_name = Copy(model);
+#ifdef VERA_LOCAL_JEV
+    nlohmann::ordered_json body;
+    body["state"] = Copy(request->state);
+    nlohmann::ordered_json questions = nlohmann::ordered_json::object();
+    for (size_t i = 0; i < request->questions.count; i++) {
+        const auto &q = request->questions.items[i];
+        nlohmann::ordered_json item = nlohmann::ordered_json::object();
+        std::string kind = q.kind == DEALER_QUESTION_CHOICE ? "choice" : (q.kind == DEALER_QUESTION_NOUL ? "noul" : "score");
+        item["type"] = kind;
+        item["instructions"] = Copy(q.instructions);
+        if (q.options.count > 0) {
+            if (q.kind == DEALER_QUESTION_SCORE) {
+                nlohmann::ordered_json levels = nlohmann::ordered_json::array();
+                for (size_t j = 0; j < q.options.count; j++) {
+                    levels.push_back(Copy(q.options.items[j].name));
+                }
+                item["criteria"] = levels;
+            } else {
+                nlohmann::ordered_json criteria = nlohmann::ordered_json::object();
+                for (size_t j = 0; j < q.options.count; j++) {
+                    std::string key = Copy(q.options.items[j].name);
+                    std::string desc = Copy(q.options.items[j].description);
+                    criteria[key] = desc.empty() ? key : desc;
+                }
+                item["criteria"] = criteria;
+            }
+        }
+        questions[Copy(q.name)] = item;
+    }
+    body["questions"] = questions;
+    std::string payload = body.dump();
+    char *raw = local_jev_experimental_decisions(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+    if (raw == nullptr) {
+        SetDealerError(instance, error, "Local Jev returned no reply");
+        return DEALER_API_ERROR;
+    }
+    std::string text(raw);
+    local_jev_free(raw);
+    if (instance != nullptr && cancel != nullptr && instance->vtable->is_cancelled(instance, cancel) != 0) {
+        return DEALER_API_CANCELLED;
+    }
+    std::deque<std::string> strings;
+    std::vector<std::vector<dealer_probability>> probability_storage;
+    std::vector<dealer_answer> answers;
+    std::string metadata = "{}";
+    try {
+        nlohmann::ordered_json reply = nlohmann::ordered_json::parse(text);
+        if (reply.contains("answers") && reply["answers"].is_object()) {
+            for (auto it = reply["answers"].begin(); it != reply["answers"].end(); ++it) {
+                const auto &a = it.value();
+                if (!a.is_object() || !a.contains("type") || !a["type"].is_string()) { continue; }
+                std::string type = a["type"].get<std::string>();
+                dealer_answer answer{};
+                answer.name = Hold(strings, it.key());
+                if (type == "choice" && a.contains("choice") && a["choice"].is_string()) {
+                    answer.kind = DEALER_QUESTION_CHOICE;
+                    answer.data.choice.choice = Hold(strings, a["choice"].get<std::string>());
+                    if (a.contains("probabilities") && a["probabilities"].is_object()) {
+                        auto &items = probability_storage.emplace_back();
+                        for (auto p = a["probabilities"].begin(); p != a["probabilities"].end(); ++p) {
+                            if (p.value().is_number()) {
+                                dealer_probability prob{};
+                                prob.name = Hold(strings, p.key());
+                                prob.value = p.value().get<double>();
+                                items.push_back(prob);
+                            }
+                        }
+                        answer.data.choice.probabilities = items.data();
+                        answer.data.choice.probability_count = items.size();
+                        answer.data.choice.present |= DEALER_ANSWER_PROBABILITIES;
+                    }
+                    answers.push_back(answer);
+                } else if (type == "noul" && a.contains("noul") && a["noul"].is_number()) {
+                    answer.kind = DEALER_QUESTION_NOUL;
+                    answer.data.noul.noul = a["noul"].get<double>();
+                    answers.push_back(answer);
+                }
+            }
+        }
+        nlohmann::ordered_json meta = nlohmann::ordered_json::object();
+        if (reply.contains("local")) { meta["local"] = reply["local"]; }
+        if (reply.contains("scores")) { meta["scores"] = reply["scores"]; }
+        if (!meta.contains("local")) {
+            meta["local"] = {{"status", "uncertain"}, {"reason", "invalid_local_reply"}, {"productionAllowed", false}};
+        }
+        metadata = meta.dump();
+    } catch (...) {
+        metadata = "{\"local\":{\"status\":\"uncertain\",\"reason\":\"invalid_local_reply\",\"productionAllowed\":false}}";
+        answers.clear();
+    }
+    dealer_decision_result result{};
+    result.model = Str(model_name);
+    result.usage = {};
+    result.answers = answers.data();
+    result.answer_count = answers.size();
+    result.metadata_json = Str(metadata);
+    return visit == nullptr ? DEALER_API_OK : visit(instance, user_data, &result, error);
+#else
+    std::string metadata = "{\"local\":{\"status\":\"uncertain\",\"reason\":\"archive_not_linked\",\"productionAllowed\":false}}";
+    dealer_decision_result result{};
+    result.model = Str(model_name);
+    result.usage = {};
+    result.answers = nullptr;
+    result.answer_count = 0;
+    result.metadata_json = Str(metadata);
+    return visit == nullptr ? DEALER_API_OK : visit(instance, user_data, &result, error);
+#endif
 }
 
 // --- Sessions -----------------------------------------------------------------------------------
@@ -1343,6 +1647,169 @@ napi_value SessionStep(napi_env env, napi_callback_info info)
     }, session);
 }
 
+// --- Direct local runner (codewriter / legacy local path) --------------------------------------
+
+std::atomic<bool> g_direct_stop{false};
+
+void DeliverLocalPiece(napi_env env, napi_value callback, void *, void *data)
+{
+    auto *piece = static_cast<std::string *>(data);
+    if (env != nullptr && callback != nullptr) {
+        napi_value str = nullptr, undef = nullptr, ignored = nullptr;
+        napi_create_string_utf8(env, piece->c_str(), piece->size(), &str);
+        napi_get_undefined(env, &undef);
+        napi_call_function(env, undef, callback, 1, &str, &ignored);
+        ClearException(env);
+    }
+    delete piece;
+}
+
+napi_value LocalConfigure(napi_env env, napi_callback_info info)
+{
+    napi_value argv[1] = {};
+    Args(env, info, argv);
+    LocalModelSpec spec = LocalSpecOf(env, argv[0]);
+    std::string key = LocalSpecKey(spec);
+    Module &module = TheModule();
+    std::lock_guard<std::mutex> lock(module.mutex);
+    if (module.direct && module.directKey == key) {
+        return nullptr;
+    }
+    module.direct = std::make_shared<LocalRuntime>(spec);
+    module.directKey = key;
+    return nullptr;
+}
+
+struct LocalRunWork {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    napi_threadsafe_function on_piece = nullptr;
+    std::shared_ptr<LocalRuntime> runtime;
+    std::string request;
+    std::string result;
+};
+
+napi_value LocalRun(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto *job = new LocalRunWork();
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) {
+        delete job;
+        return Throw(env, Failure{DEALER_API_INVALID_STATE, "Cannot create local promise"});
+    }
+    job->request = StringOf(env, argv[0]);
+    {
+        Module &module = TheModule();
+        std::lock_guard<std::mutex> lock(module.mutex);
+        job->runtime = module.direct;
+    }
+    napi_valuetype cbType = napi_undefined;
+    if (argc >= 2) {
+        napi_typeof(env, argv[1], &cbType);
+    }
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "dealerLocalRun", NAPI_AUTO_LENGTH, &name);
+    if (cbType == napi_function) {
+        napi_create_threadsafe_function(env, argv[1], nullptr, name, 0, 1, nullptr, nullptr, nullptr, DeliverLocalPiece,
+                                        &job->on_piece);
+    }
+    g_direct_stop.store(false);
+    napi_create_async_work(
+        env, nullptr, name,
+        [](napi_env, void *data) {
+            auto *j = static_cast<LocalRunWork *>(data);
+            if (!j->runtime) {
+                j->result = "{\"text\":\"\",\"content\":\"\",\"finish\":\"error\",\"error\":\"on-device model is not configured\",\"inputTokens\":0,\"cachedTokens\":0,\"outputTokens\":0,\"prefillMs\":0,\"decodeMs\":0,\"toolCalls\":[]}";
+                return;
+            }
+            napi_threadsafe_function tsfn = j->on_piece;
+            auto onPiece = [tsfn](const std::string &piece) {
+                if (tsfn != nullptr) {
+                    napi_call_threadsafe_function(tsfn, new std::string(piece), napi_tsfn_nonblocking);
+                }
+            };
+            j->result = j->runtime->RunDirect(j->request, onPiece, []() { return g_direct_stop.load(); });
+        },
+        [](napi_env env, napi_status, void *data) {
+            auto *j = static_cast<LocalRunWork *>(data);
+            napi_value out = JsonOf(env, j->result);
+            if (j->on_piece != nullptr) {
+                napi_release_threadsafe_function(j->on_piece, napi_tsfn_release);
+            }
+            napi_resolve_deferred(env, j->deferred, out);
+            napi_delete_async_work(env, j->work);
+            delete j;
+        },
+        job, &job->work);
+    napi_queue_async_work(env, job->work);
+    return promise;
+}
+
+napi_value LocalStop(napi_env env, napi_callback_info)
+{
+    g_direct_stop.store(true);
+    napi_value undef = nullptr;
+    napi_get_undefined(env, &undef);
+    return undef;
+}
+
+napi_value LocalFree(napi_env env, napi_callback_info)
+{
+    auto *job = new LocalRunWork();
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) {
+        delete job;
+        return Throw(env, Failure{DEALER_API_INVALID_STATE, "Cannot create local promise"});
+    }
+    {
+        Module &module = TheModule();
+        std::lock_guard<std::mutex> lock(module.mutex);
+        job->runtime = module.direct;
+        module.direct.reset();
+        module.directKey.clear();
+    }
+    g_direct_stop.store(true);
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "dealerLocalFree", NAPI_AUTO_LENGTH, &name);
+    napi_create_async_work(
+        env, nullptr, name,
+        [](napi_env, void *data) {
+            auto *j = static_cast<LocalRunWork *>(data);
+            if (j->runtime) { j->runtime->Unload(); }
+        },
+        [](napi_env env, napi_status, void *data) {
+            auto *j = static_cast<LocalRunWork *>(data);
+            napi_value undef = nullptr;
+            napi_get_undefined(env, &undef);
+            napi_resolve_deferred(env, j->deferred, undef);
+            napi_delete_async_work(env, j->work);
+            delete j;
+        },
+        job, &job->work);
+    napi_queue_async_work(env, job->work);
+    return promise;
+}
+
+napi_value LocalJevStatus(napi_env env, napi_callback_info)
+{
+    std::string text;
+#ifdef VERA_LOCAL_JEV
+    char *raw = local_jev_status();
+    if (raw != nullptr) {
+        text = raw;
+        local_jev_free(raw);
+    } else {
+        text = "{\"ready\":false,\"reason\":\"status_failed\"}";
+    }
+#else
+    text = "{\"ready\":false,\"reason\":\"archive_not_linked\"}";
+#endif
+    return String(env, text);
+}
+
 // ------------------------------------------------------------------------------------------------
 
 napi_value Register(napi_env env, napi_value exports)
@@ -1374,6 +1841,11 @@ napi_value Register(napi_env env, napi_value exports)
         function("dealerSessionAppend", SessionAppend),
         function("dealerSessionSetTools", SessionSetTools),
         function("dealerSessionStep", SessionStep),
+        function("dealerLocalConfigure", LocalConfigure),
+        function("dealerLocalRun", LocalRun),
+        function("dealerLocalStop", LocalStop),
+        function("dealerLocalFree", LocalFree),
+        function("dealerLocalJevStatus", LocalJevStatus),
     };
     if (napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc) != napi_ok) {
         OH_LOG_ERROR(LOG_APP, "cannot define the dealer functions");

@@ -36,6 +36,21 @@ export interface DealerNativeProvider {
   /** Relative to baseUrl; '' for an API the provider has not. */
   chatPath: string
   decisionPath: string
+  /** A custom registered API id (local stream or local decision); '' for the built-in APIs. */
+  apiId?: string
+}
+
+export interface DealerNativeLocalAdapter {
+  name: string
+  path: string
+}
+
+export interface DealerNativeLocalModel {
+  modelPath: string
+  nCtx: number
+  nThreads: number
+  template: string
+  adapters: DealerNativeLocalAdapter[]
 }
 
 export interface DealerNativeModel {
@@ -46,6 +61,10 @@ export interface DealerNativeModel {
   decision: boolean
   /** Supported DEALER_REASONING_* bits; 0 when the model has no reasoning levels. */
   reasoningLevels: number
+  /** API id override for custom local APIs. */
+  apiId?: string
+  /** Present for the local llama provider. */
+  local?: DealerNativeLocalModel
 }
 
 export interface DealerNativeTool {
@@ -71,6 +90,19 @@ export interface DealerNativeChat {
   options: string
 }
 
+export interface DealerNativeLocalResult {
+  text: string
+  content: string
+  finish: string
+  error: string
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  prefillMs: number
+  decodeMs: number
+  toolCalls: { name: string, arguments: string }[]
+}
+
 /** Opens the JSONL store directory. `onSend(exchange, call, request)` handles each HTTP request. */
 export const dealerInit: (path: string, onSend: (exchange: number, call: number, request: DealerNativeRequest) => void) => void
 /** The answer to `exchange`: its head once (status 0: streaming before the final status is known), chunks, then finish exactly once. */
@@ -91,9 +123,9 @@ export const dealerCancel: (call: number) => void
 /** One request without tools or a session; only the final response is returned. */
 export const dealerAsk: (call: number, provider: string, model: string,
   request: DealerNativeChat) => Promise<DealerNativeResponse>
-/** Named System One questions in; normalized { model, answers, usage } out. */
+/** Named System One questions in; normalized { model, answers, usage, metadata? } out. */
 export const dealerDecide: (call: number, provider: string, model: string, state: string,
-  questions: Record<string, Object>) => Promise<Object>
+  questions: Record<string, Object>, options?: string) => Promise<Object>
 
 /** Creates a persisted session. Events: 'text', 'reasoning', and 'tool_started' (tool name). */
 export const dealerSessionCreate: (id: string, provider: string, model: string,
@@ -117,3 +149,11 @@ export const dealerSessionSetTools: (session: number, names: string[]) => void
 export const dealerSessionAppend: (session: number, text: string) => void
 /** One model response and the tools it calls. */
 export const dealerSessionStep: (call: number, session: number) => Promise<DealerNativeResponse>
+
+/** Direct local runner used by the codewriter/local compatibility path. */
+export const dealerLocalConfigure: (config: DealerNativeLocalModel) => void
+export const dealerLocalRun: (requestJson: string, onPiece?: (piece: string) => void) => Promise<DealerNativeLocalResult>
+export const dealerLocalStop: () => void
+export const dealerLocalFree: () => Promise<void>
+/** Readiness JSON for the embedded local decision model. */
+export const dealerLocalJevStatus: () => string

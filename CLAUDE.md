@@ -157,8 +157,7 @@ template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `rew
 download. `LocalModelConfig.ets` reads it and refuses it whole, naming the field, for a template or adapter the code does
 not know or any value missing or malformed; the phone then has no on-device model and says why. Three in four
 of Qwen3.5's layers are recurrent, so a shared prompt beginning is kept only up to a checkpoint of their state, taken
-every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. The pipeline does not change, only the transport: `DealerBridge.ets` serves the local provider's chat-completions requests through `LocalModel.ets`, which renders the request in the model's chat
-template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and streams text deltas, tool calls and usage back to Dealer as SSE. A new screen still needs the cloud key for its plan;
+every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. The local provider is Dealer's custom stream API: `DealerBridge.ets` registers the model with its native runtime config, and `local_chat.cpp` renders the Qwen template (Qwen2.5/Qwen3.5), runs a per-model `ChatSession` and emits Dealer chat events directly (no SSE round-trip). `LocalPrompt`/`LocalSignatures`/`LocalRequest` prepare the app's prompts and adapter choice in managed code before Dealer. A new screen still needs the cloud key for its plan;
 JevProxy still asks the cloud (it reads logprobs), Jev and Exa are not model calls. `VERA-LOCAL` in hilog.
 
 What the local model is sent differs from the cloud's on the way out, and only there (the cloud's requests do not change):
@@ -167,12 +166,12 @@ index as vera-tuning's `data/v2/request-index.json`); programs to edit or repair
 (`LocalPassthrough.ets`, filled out before they are checked or kept). vera-tuning's examples are rendered by this same code,
 for the model trained on `data/v2`: they apply only to a model with `requestsV2` (`LocalRequest.ets`), which VERA v2 has
 and the earlier epoch2, trained on the requests without them, did not; `local-model-check.js` holds its `requestIndex` to
-`local-requests.json`'s version. LoRA adapters (`adapterFor`): `refine` answers a change, `repair` a quoted failure, the
+`local-requests.json`'s version. LoRA adapters (`LocalRequest.selectLocalAdapter`): `refine` answers a change, `repair` a quoted failure, the
 model alone the rest; `adapter=` in the `VERA-LOCAL` line says which. Changing the adapter drops the kept prompt. The whole
 program written again after failed edits is offered only by a model with `rewrites` (none yet). Checks:
 `local-signatures-check.js`, `local-passthrough-check.js`,
-`tools/vera-harness/qwen-template-check.js` (with `VERA_TUNING_DIR=~/work/vera/vera-tuning` it renders the held-out
-splits through transformers too and needs the same bytes), `local-model-check.js`, and the native side on the host
+`tools/vera-harness/qwen-template-check.js` (runs the native C++ template/parser test
+`tools/qwen-template-test.cpp`), `local-model-check.js`, and the native side on the host
 against a real GGUF: `cmake -S tools/llama-chat-test -B /tmp/llama-chat-test-build && cmake --build
 /tmp/llama-chat-test-build -j && /tmp/llama-chat-test-build/llama_chat_test MODEL.gguf` (with `REFINE=A.gguf REPAIR=B.gguf`, adapters of that model too).
 

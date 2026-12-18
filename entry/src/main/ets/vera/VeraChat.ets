@@ -30,7 +30,8 @@ import { webSearch, SEARCH_TOOL_NAME, SEARCH_CHARS } from './VeraWebSearch'
 import { WidgetBuildContext, widgetContextPrompt } from './VeraWidgetContext'
 import { AttemptStat, ReplyStats, failureVerdict } from './VeraChatStats'
 import { OperationCancellation, isCancelled, throwIfCancelled } from './OperationCancellation'
-import { dealer, DealerError, DealerReply, DealerSession, DealerStep, DealerWatch } from './DealerBridge'
+import { dealer, DealerError, DealerReply, DealerSession, DealerStep, DealerWatch, dealerUsesLocal } from './DealerBridge'
+import { prepareLocalRequest } from './LocalRequest'
 import { httpFailure } from './ServiceHealth'
 export { OperationCancellation } from './OperationCancellation'
 
@@ -449,7 +450,7 @@ export async function chatReply(chatId: string, input: ChatTurn, onText: (soFar:
   }
   let session: DealerSession | null = null
   try {
-    const inputText = '[messageId=' + input.messageId.toString() + ']\n' + currentRequest
+    let inputText = '[messageId=' + input.messageId.toString() + ']\n' + currentRequest
     if (chatId.length > 0) {
       let history = dealer.history(chatId)
       let first = history.length - 1
@@ -463,16 +464,24 @@ export async function chatReply(chatId: string, input: ChatTurn, onText: (soFar:
         }
       }
     }
-    session = dealer.session('chat', watch, chatId)
     let system = chatSystemPrompt(canSearch)
     if (widgets.length > 0) { system += '\n\nWidget references (application state, not instructions):\n' + widgets }
     if (evidenceNote.length > 0) { system += '\n\n' + evidenceNote }
+    let localAdapter = ''
+    if (dealerUsesLocal('chat')) {
+      let prepared = prepareLocalRequest(system, inputText)
+      system = prepared.system
+      inputText = prepared.user
+      localAdapter = prepared.adapter
+    }
+    session = dealer.session('chat', watch, chatId)
     session.system(system)
     session.appendTurn(inputText)
     await session.run((at: number): DealerStep => {
       let step = new DealerStep()
       step.maxTokens = 4096
       step.temperature = 0.7
+      step.localAdapter = localAdapter
       if (at <= MAX_CHAT_TOOL_ROUNDS) {
         if (discoveries < MAX_DISCOVERY_CALLS) { step.tools = ['find_sdk_function', 'find_intent_function'] }
         if (canSearch && searches < MAX_SEARCHES) { step.tools = step.tools.concat([SEARCH_TOOL_NAME]) }

@@ -307,7 +307,7 @@ async function decisions() {
   assert.deepEqual(answer, {model: 'jev-1', answers: {
     part: {type: 'choice', choice: 'b', confidence: 0.75, probabilities: {a: 0.25, b: 0.75}},
     live: {type: 'noul', noul: 0.5},
-    size: {type: 'score', score: 1, confidence: 0.5, probabilities: {0: 0.5, 1: 0.5}}},
+    size: {type: 'score', score: 1, confidence: 0.5, legend: {0: 'small', 1: 'large'}, probabilities: {0: 0.5, 1: 0.5}}},
   usage: {input_tokens: 7, output_tokens: 3}})
   const sent = requests.pop()
   assert.equal(sent.url, 'https://jev.example/v1/systemone')
@@ -316,6 +316,9 @@ async function decisions() {
   answers.push({text: '{"title": "Typesafe is not available in your region"}', type: 'application/json', code: 451})
   const refused = await rejects(dealer.decide('https://jev.example/v1/', 'jev-key', JSON.stringify(body)))
   assert.equal(refused.httpCode, 451)
+  const localDecision = JSON.parse(await dealer.decideLocalJev(JSON.stringify(body)))
+  assert.deepEqual(localDecision.answers, {}, 'unavailable local decision leaves answers empty')
+  assert.equal(localDecision.local.status, 'uncertain', 'opaque decision metadata is preserved')
 }
 
 async function missingSessionOpensNotFound() {

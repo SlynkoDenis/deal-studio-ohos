@@ -12,7 +12,8 @@
  */
 
 import { settings } from './SettingsStore'
-import { dealer, DealerStep, DealerWatch } from './DealerBridge'
+import { dealer, DealerStep, DealerWatch, dealerUsesLocal } from './DealerBridge'
+import { prepareLocalRequest } from './LocalRequest'
 
 /** The program's address for this function; the compiler lets the `Vera.` prefix through without the SDK index. */
 export const ASK_TARGET: string = 'Vera.Ask.text'
@@ -66,7 +67,14 @@ async function askModel(prompt: string, maxWords: number): Promise<string | null
   step.temperature = 0.7
   try {
     let system = SYSTEM + ' Keep to ' + maxWords.toString() + ' words at most.'
-    let reply = await dealer.ask('ask', system, prompt, step, new DealerWatch(), undefined,
+    let user = prompt
+    if (dealerUsesLocal('ask')) {
+      let prepared = prepareLocalRequest(system, user)
+      system = prepared.system
+      user = prepared.user
+      step.localAdapter = prepared.adapter
+    }
+    let reply = await dealer.ask('ask', system, user, step, new DealerWatch(), undefined,
       settings.useLocalModel() ? 120000 : 35000)
     return reply.text.trim()
   } catch (_e) {
