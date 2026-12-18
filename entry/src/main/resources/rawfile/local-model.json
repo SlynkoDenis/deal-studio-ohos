@@ -1,6 +1,6 @@
 {
-  "name": "vera-v3-qwen3.5-0.8b-base",
-  "label": "VERA v3 Qwen3.5 0.8B",
+  "name": "vera-v4-e2-qwen3.5-2b-base",
+  "label": "VERA v4 Qwen3.5 2B (epoch 2)",
   "template": "qwen3.5",
   "nCtx": 8192,
   "requestsV2": true,
@@ -9,9 +9,9 @@
   "rewrites": false,
   "files": {
     "base": {
-      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/5aef43ed4636ac466f8953321098da3e9def08f2/base-q4_k_m.gguf",
-      "bytes": 529296864,
-      "sha256": "1e6c8de2ddef085fe33c7ecc7951cc0144ca2a99f729dbc6ee8c7a55bc49ddb7"
+      "url": "https://huggingface.co/egavrin/vera-v2-qwen3.5-0.8b-base/resolve/2df1805242db2f290bcf1d8c03882cca0ce18147/base-q4_k_m.gguf",
+      "bytes": 1274396128,
+      "sha256": "5bcde5f5c67365c6d85dd7e602be4761a127ea788beba27c29c326101c697502"
     }
   }
 }

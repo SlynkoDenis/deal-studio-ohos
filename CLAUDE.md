@@ -137,9 +137,10 @@ same `apiBase` / `apiModel` / `cloudKey`.
 
 `--ps localModel 1` answers every one of those requests on the phone instead (`--ps localModel 0` goes back; also
 the gear > Writer > the option marked **On the phone**): the model `rawfile/local-model.json` describes, run by llama.cpp on the CPU, now
-VERA v3, Qwen3.5-0.8B fully fine-tuned on vera-tuning's data/v3 -- one set, `language`, so one file and no LoRA adapter:
-the phone writes and answers, it does not edit or repair (Hugging Face `egavrin/vera-v2-qwen3.5-0.8b-base`, branch `v3`,
-pinned to one revision; 529 MB, downloaded once into `{filesDir}/models` and checked against its SHA-256). A new model, or
+VERA v4, Qwen3.5-2B fully fine-tuned on vera-tuning's data/v4 -- one set, `language`, so one file and no LoRA adapter:
+the phone writes and answers, it does not edit or repair (Hugging Face `egavrin/vera-v2-qwen3.5-0.8b-base`, branch
+`v4-full-epoch-2`, pinned to one revision; 1.27 GB, downloaded once into `{filesDir}/models` and checked against its SHA-256;
+epoch 2 is the checkpoint kept, its validation loss 0.3950 against epoch 3's 0.4706). A new model, or
 one published elsewhere, is a change of that file only: name, label, chat
 template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `formOnly`, `rewrites`, and `files` (`base`, and
 `refine` and `repair` for a model that has them: https URL, bytes, sha256). It ships in the HAP and is never fetched, because its hashes are what vouch for the
@@ -156,13 +157,13 @@ for a model with `formOnly` (which needs `requestsV2`; a model without it gets t
 system prompt of the answer's form alone (`LocalPrompt.ets`: `LOCAL_SECTION_SYSTEM`, the app's form, `LOCAL_WIDGET_SYSTEM`; the
 rules are learned from the cloud's answers, and a widget's card constructors go in its request);
 the signatures it may need, by past requests like this one (`LocalSignatures.ets`, `rawfile/local-requests.json`, the same
-index as vera-tuning's `data/v3/request-index.json`); programs to edit or repair collapsed, with `__PASSTHROUGH__` for the fields a handler keeps
+index as vera-tuning's `data/v4/request-index.json`); programs to edit or repair collapsed, with `__PASSTHROUGH__` for the fields a handler keeps
 (`LocalPassthrough.ets`, filled out before they are checked or kept). vera-tuning's examples are rendered by this same code,
-for the model trained on `data/v3`: they apply only to a model with `requestsV2` (`LocalRequest.ets`), which VERA v2 and v3
+for the model trained on `data/v4`: they apply only to a model with `requestsV2` (`LocalRequest.ets`), which VERA v2, v3 and v4
 have and the earlier epoch2, trained on the requests without them, did not; `local-model-check.js` holds its `requestIndex` to
 `local-requests.json`'s version. LoRA adapters are still read for a model whose `files` name them (`adapterFor`): `refine`
 answers a change, `repair` a quoted failure, the model alone the rest; `adapter=` in the `VERA-LOCAL` line says which.
-Changing the adapter drops the kept prompt. VERA v3 has none, so every request goes to the one model. The whole
+Changing the adapter drops the kept prompt. VERA v4 has none, so every request goes to the one model. The whole
 program written again after failed edits is offered only by a model with `rewrites` (none yet). Checks:
 `local-signatures-check.js`, `local-passthrough-check.js`,
 `tools/vera-harness/qwen-template-check.js` (with `VERA_TUNING_DIR=~/work/vera/vera-tuning` it renders the held-out

@@ -88,7 +88,7 @@ assert.equal(settings.useLocalModel(), true)
 assert.equal(settings.hasApiKey(), true, 'a change needs no cloud key')
 assert.equal(settings.hasCloudKey(), false, 'a new screen\'s plan does')
 assert.equal(settings.isDeepSeek(), false, 'no thinking fields for the model on the phone')
-assert.equal(settings.getModel(), 'vera-v3-qwen3.5-0.8b-base')
+assert.equal(settings.getModel(), 'vera-v4-e2-qwen3.5-2b-base')
 assert.equal(settings.getCloudModel(), 'deepseek-flash')
 assert.equal(settings.providerLabel(), 'On-device')
 local.initLocalModel('/data/files')
@@ -401,7 +401,7 @@ const run = async () => {
     assert.equal(sent.length, 1)
     // Each call is put down to whoever answered it, so the run is priced and named per call, not by the switch (PR #70 review).
     const calls = deepseek.getSideCalls().map(c => [c.purpose, c.model, c.onPhone, c.ok])
-    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v3-qwen3.5-0.8b-base', true, true]])
+    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v4-e2-qwen3.5-2b-base', true, true]])
     settings.apiKey = ''
     delete globalThis.__veraHttp
   }
@@ -541,7 +541,7 @@ const run = async () => {
   {
     const good = rawfile('local-model.json')
     const m = modelConfig.parseLocalModelConfig(good)
-    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v3-qwen3.5-0.8b-base', 'qwen3.5', 8192, false, 0])
+    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v4-e2-qwen3.5-2b-base', 'qwen3.5', 8192, false, 0])
     // A release that does name adapters is read whole: this one simply has none.
     const withAdapters = JSON.parse(good)
     withAdapters.files.refine = Object.assign({}, withAdapters.files.base)
@@ -580,7 +580,7 @@ const run = async () => {
     assert.match(said, /^No on-device model: local-model.json: /)
     assert.equal(modelConfig.useLocalModelConfig(good), '')
     assert.equal(modelConfig.localModelConfigError(), '')
-    assert.equal(settings.getModel(), 'vera-v3-qwen3.5-0.8b-base')
+    assert.equal(settings.getModel(), 'vera-v4-e2-qwen3.5-2b-base')
   }
   console.log('local-model: the model is the one local-model.json describes, and only one the code can use')
   console.log('local-model: all cases pass')
