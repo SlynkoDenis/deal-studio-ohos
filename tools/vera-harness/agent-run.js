@@ -85,7 +85,7 @@ const holeTemperature = Number(option('-t', '0'))
 // --local URL: every hole writer's call (everything but the plan and the change proposals) asked of the on-device model
 // served by llama-server at URL (its /completion), as the phone asks it with --ps localModel 1 (LocalModel.ets): the
 // language cut from the system prompt (LocalPrompt.ets), the request in Qwen3.5's chat template (QwenTemplate.ets),
-// temperature 0.2 and top_p 0.95 unless -t is given, a new seed each call, a context of 16384 tokens.
+// temperature 0.2 and top_p 0.95 unless -t is given, a new seed each call, the release's own context (LOCAL_MODEL.nCtx).
 // --local-requests v1|v2|form: the form of the requests the served model was trained on (LocalModelRelease.requestsV2: v2 has
 // signatures, filled call hints and collapsed programs; form is v2 with system prompts of the answer's form alone,
 // LocalModelRelease.formOnly); by default the form the phone's own release is asked in.
@@ -206,7 +206,6 @@ if (sharedPlanFile) loadVera('agent/AgentSurface').setSurfaceRouteEnabled(false)
 
 // One hole writer's call, recorded whole in log.asks in the order it was made, with the hole and fill events between them
 // (asks.jsonl): which reply was kept is read from those events afterwards (vera-tuning's export).
-const LOCAL_CONTEXT = 16384
 // The model's own description (rawfile/local-model.json), as the phone reads it.
 const localModelRelease = () => {
   const config = loadVera('LocalModelConfig')
@@ -216,6 +215,9 @@ const localModelRelease = () => {
 }
 const requestsV2 = localUrl ? (localForm ? localForm !== 'v1' : localModelRelease().requestsV2) : false
 const formOnly = localUrl ? (localForm ? localForm === 'form' : localModelRelease().formOnly) : false
+// The context the phone loads the model with (LocalModelRelease.nCtx), so a request this gives up on is one the phone
+// gives up on too: hardcoding it let a request the phone refuses pass here and count as a run.
+const LOCAL_CONTEXT = localUrl ? localModelRelease().nCtx : 0
 if (localUrl) {
   loadVera('LocalPrompt').noteLocalLanguage(language)
   if (requestsV2) loadVera('LocalSignatures').setRequestIndexText(fs.readFileSync(path.join(__dirname, '../../entry/src/main/resources/rawfile/local-requests.json'), 'utf8'))

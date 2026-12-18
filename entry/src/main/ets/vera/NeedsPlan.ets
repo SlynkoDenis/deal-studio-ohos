@@ -653,7 +653,7 @@ export function capForWidget(plan: NeedsPlan, room: number): string[] {
     let formula = text(n.raw, 'formula')
     return formula.length > 0 && cut.some((c: Need): boolean => {
       let id = c.type === NEED_FIGURE || c.type === NEED_LIVE ? text(c.raw, 'id') : ''
-      return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + id + '(?![A-Za-z0-9_])').test(formula)
+      return formulaNamesId(formula, id)
     })
   }
   let orphan = (n: Need): boolean => {

@@ -865,9 +865,14 @@ function formulaNames(sketch: Sketch, index: number): string[] {
   return out
 }
 
-/** Whether `formula` names `id` by itself, not as part of a longer name or after a dot. */
+/**
+ * Whether `formula` names `id` by itself, not as part of a longer name or after a dot. The id goes into a pattern, so it
+ * is escaped first: a one-screen plan's ids are the model's own words, never checked against a shape (readScreens, which
+ * does check, is only for two screens and more), and an unbalanced `(` in one would otherwise throw out of the build.
+ */
 export function formulaNamesId(formula: string, id: string): boolean {
-  return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + id + '(?![A-Za-z0-9_])').test(formula)
+  let quoted = id.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&')
+  return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + quoted + '(?![A-Za-z0-9_])').test(formula)
 }
 
 /**

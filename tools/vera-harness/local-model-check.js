@@ -114,7 +114,7 @@ const run = async () => {
     native.replies.push({text:'<cannot>not available</cannot>'})
     const result=await deepseek.codeRequestHandler()(req)
     assert.equal(result.text,'<cannot>not available</cannot>')
-    // A program edit would go to the refine adapter (TrainedProgramEditPipeline); VERA v3 has none, so to the model itself.
+    // A program edit would go to the refine adapter (TrainedProgramEditPipeline); VERA v4 has none, so to the model itself.
     assert.equal(native.params.at(-1).adapter,'')
     assert.ok(native.prompts.at(-1).includes('You change a VERA-L program as the person asks.'))
     assert.ok(!native.prompts.at(-1).includes('\nLANGUAGE'))
@@ -147,7 +147,7 @@ const run = async () => {
     assert.ok(!native.prompts.at(-1).includes('BASE LANGUAGE'))
     const opts=new InferenceOptions(25);opts.modelAdapter='repair'
     const prompt=inferencePrompt('ALREADY PREPARED','repair request')
-    // VERA v3 has no adapters, so asking for one is refused; the framing is still the same with a release that has them.
+    // VERA v4 has no adapters, so asking for one is refused; the framing is still the same with a release that has them.
     await assert.rejects(new LlamaChatInferenceServer().complete(prompt,opts),/not installed: repair/)
     const {LOCAL_MODEL:release}=loadVera('LocalModelConfig')
     const shipped=release.adapters
@@ -274,7 +274,7 @@ const run = async () => {
   {
     const lp = loadVera('LocalPrompt')
     const {SECTION_FORMAT} = loadVera('agent/SectionFormat')
-    const app = loadVera('agent/AgentAppContract')
+    const app = loadVera('agent/AppFormat')
     const {languageWith} = loadVera('agent/AgentSurface')
     const refine = loadVera('VeraWidgetRefine')
     const custom = require('./codeask-test-loader').loadVera('agent/AgentCustom')  // writeSection with a text ask
@@ -317,7 +317,7 @@ const run = async () => {
     // A release trained so is sent the form alone (formOnly); an earlier one the cloud's prompt with the language cut, its rules kept.
     const {LOCAL_MODEL} = loadVera('LocalModelConfig')
     const trained = LOCAL_MODEL.formOnly
-    assert.equal(trained, true, 'VERA v3 was trained on the form alone')
+    assert.equal(trained, true, 'VERA v4 was trained on the form alone')
     for (const formOnly of [false, true]) {
       LOCAL_MODEL.formOnly = formOnly
       native.replies.push({text: '<classes>\n</classes>'})
@@ -424,10 +424,10 @@ const run = async () => {
     const n = native.params.length
     native.replies.push({text: 'ok'})
     await local.localChatBody({messages: change})
-    // The release the phone uses (VERA v3) has no adapters at all: every request goes to the one model, and no adapter
+    // The release the phone uses (VERA v4) has no adapters at all: every request goes to the one model, and no adapter
     // path is loaded. A release that names them is still read and still routed -- the lines above are that rule.
-    assert.equal(native.params[n].adapter, '', 'VERA v3 answers everything with the model itself')
-    assert.deepEqual(LOCAL_MODEL.adapters, [], 'VERA v3 is one file')
+    assert.equal(native.params[n].adapter, '', 'VERA v4 answers everything with the model itself')
+    assert.deepEqual(LOCAL_MODEL.adapters, [], 'VERA v4 is one file')
     assert.equal(native.initConfig.n_ctx, LOCAL_MODEL.nCtx, 'loaded with the context local-model.json gives')
     assert.ok(native.initConfig.model_path.endsWith('/models/' + LOCAL_MODEL.name + '.gguf'))
     assert.equal(native.initConfig.refine_path, undefined, 'no adapter to load')

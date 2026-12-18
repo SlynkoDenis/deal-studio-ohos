@@ -15,7 +15,7 @@
  */
 
 import { SECTION_FORMAT, SECTION_NAMES_RULE, PASSTHROUGH_RULE } from './agent/SectionFormat'
-import { APP_FORMAT, APP_COMPONENTS, APP_COMPACT, APP_PAGES, APP_TABS, APP_NAMES_RULE, APP_PASSTHROUGH_RULE } from './agent/AgentAppContract'
+import { APP_FORMAT, APP_COMPONENTS, APP_COMPACT, APP_PAGES, APP_TABS, APP_NAMES_RULE, APP_PASSTHROUGH_RULE } from './agent/AppFormat'
 import { WIDGET_ONLY } from './VeraWidgetRefine'
 
 export const EDIT_SYSTEM: string = 'You change a VERA-L program as the person asks.'
