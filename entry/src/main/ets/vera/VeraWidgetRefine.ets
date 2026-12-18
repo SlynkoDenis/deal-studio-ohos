@@ -179,7 +179,8 @@ export function widgetRefinementPrompt(whole: boolean = true): string {
  * The answer when only the widget is written (AgentWidget): the program around it is kept as it is, so nothing of it is
  * written again -- most of what made the whole-program reply slow.
  */
-const WIDGET_ONLY: string = 'Answer with only what the widget adds, in one fenced block: function widget(state: the init ' +
+/** The form of Make widget's answer: shared by the cloud's prompt and the on-device model's (LocalPrompt.ets). */
+export const WIDGET_ONLY: string = 'Answer with only what the widget adds, in one fenced block: function widget(state: the init ' +
   'return type): ui.View, widgetRefresh when it is needed, new uniquely named helpers or number handlers, and an import line ' +
   'only when it is new. Do not write anything else of the program again: its classes, init, view and handlers stay exactly ' +
   'as they are and cannot be changed from here. '

@@ -75,12 +75,22 @@ export async function loadSdkEmbeddings(mgr: resourceManager.ResourceManager): P
   hilog.info(DOMAIN, 'VERA', 'VERA-SDK-EMBED ' + count.toString() + ' vectors, dim=' + dim.toString())
 }
 
+/** An SDK function and its cosine similarity to the query. */
+export class ScoredSdk {
+  entry: SdkEntry
+  score: number
+
+  constructor(entry: SdkEntry, score: number) {
+    this.entry = entry
+    this.score = score
+  }
+}
+
 /**
- * The top `limit` sdk candidates for `need` by cosine similarity, over the whole corpus, best first; `only` keeps the
- * candidates it accepts. Called once the search is ready (VeraCapabilities.searchReady).
+ * Every sdk candidate for `need` that `only` accepts, with its cosine similarity, over the whole corpus, best first.
+ * Called once the search is ready (VeraCapabilities.searchReady).
  */
-export async function findSdkFunctionByEmbedding(need: string, limit: number,
-    only: SdkTargetFilter | null = null): Promise<SdkEntry[]> {
+export async function scoreSdk(need: string, only: SdkTargetFilter | null = null): Promise<ScoredSdk[]> {
   let queryStartedAt = Date.now()
   let q = await embedOne(need)
   if (q === null) { throw new Error('the search model could not embed the query') }
@@ -90,15 +100,32 @@ export async function findSdkFunctionByEmbedding(need: string, limit: number,
   let entries = sdkIndexEntries()
   // One native pass of dot products over every cached vector (napi_llama.cpp's LlamaScanCorpus).
   let scores: Float32Array = nativeScanCorpus(q, vectors!, dimension, entries.length)
-  let idx: number[] = []
-  for (let i = 0; i < entries.length; i++) { idx.push(i) }
-  idx.sort((a: number, b: number) => scores[b] - scores[a])
-  let out: SdkEntry[] = []
-  for (let i = 0; i < idx.length && out.length < limit; i++) {
-    let e = entries[idx[i]]
-    if (only === null || only!(sdkKey(e))) { out.push(e) }
+  let out: ScoredSdk[] = []
+  for (let i = 0; i < entries.length; i++) {
+    let e = entries[i]
+    if (only === null || only!(sdkKey(e))) { out.push(new ScoredSdk(e, scores[i])) }
   }
+  out.sort((a: ScoredSdk, b: ScoredSdk) => b.score - a.score)
   hilog.info(DOMAIN, 'VERA', 'VERA-SDK-EMBED-TIMING queryEmbedMs=' + queryEmbedMs.toString() +
     ' scanMs=' + (Date.now() - scanStartedAt).toString())
+  return out
+}
+
+/**
+ * The top `limit` sdk candidates for `need` that `only` accepts and whose similarity is at least `minScore`, best
+ * first: none when no function is near the need.
+ */
+export async function findSdkFunctionByEmbedding(need: string, limit: number,
+    only: SdkTargetFilter | null = null, minScore: number = Number.NEGATIVE_INFINITY): Promise<SdkEntry[]> {
+  return nearestSdk(await scoreSdk(need, only), limit, minScore)
+}
+
+/** Of `scored`, best first, the first `limit` whose similarity is at least `minScore`. Pure. */
+export function nearestSdk(scored: ScoredSdk[], limit: number, minScore: number): SdkEntry[] {
+  let out: SdkEntry[] = []
+  for (let s of scored) {
+    if (out.length >= limit || s.score < minScore) { break }
+    out.push(s.entry)
+  }
   return out
 }

@@ -197,36 +197,63 @@ export async function loadIntentEmbeddings(filesDir: string, mgr: resourceManage
     ' in ' + (Date.now() - startedAt).toString() + 'ms')
 }
 
+/** An intent and its cosine similarity to the query. */
+export class ScoredIntent {
+  entry: IntentEntry
+  score: number
+
+  constructor(entry: IntentEntry, score: number) {
+    this.entry = entry
+    this.score = score
+  }
+}
+
 /**
- * The top `limit` intent candidates for `need` by cosine similarity, best first: the catalogue and the registry by the
- * vectors above, celia's entries this device has by their own corpus. Called once the search is ready
- * (VeraCapabilities.searchReady).
+ * Every intent candidate for `need` with its cosine similarity, best first: the catalogue and the registry by the
+ * vectors above, celia's entries this device has by their own corpus (the same model, so the same scale). Called once
+ * the search is ready (VeraCapabilities.searchReady).
  */
-export async function findIntentFunctionByEmbedding(need: string, limit: number): Promise<IntentEntry[]> {
+export async function scoreIntents(need: string): Promise<ScoredIntent[]> {
   let queryStartedAt = Date.now()
   let q = await embedOne(need)
   if (q === null) { throw new Error('the search model could not embed the query') }
   let queryEmbedMs = Date.now() - queryStartedAt
 
   let scanStartedAt = Date.now()
-  let scored: IntentEntry[] = []
-  let scores: Map<IntentEntry, number> = new Map<IntentEntry, number>()
+  let scored: ScoredIntent[] = []
   for (let e of allEntries()) {
     let v = vectors.get(entryKey(e))
     if (v === undefined) { continue }
     let dot = 0
     for (let d = 0; d < dimension; d++) { dot = dot + q[d] * v[d] }
-    scores.set(e, dot)
-    scored.push(e)
+    scored.push(new ScoredIntent(e, dot))
   }
   for (let cs of scoreCeliaCorpus(q)) {
     let e = celiaEntryIfInstalled(cs.entry)
     if (e === null) { continue }
-    scores.set(e, cs.score)
-    scored.push(e)
+    scored.push(new ScoredIntent(e, cs.score))
   }
-  scored.sort((a: IntentEntry, b: IntentEntry) => (scores.get(b) as number) - (scores.get(a) as number))
+  scored.sort((a: ScoredIntent, b: ScoredIntent) => b.score - a.score)
   hilog.info(DOMAIN, 'VERA', 'VERA-INTENT-EMBED-TIMING queryEmbedMs=' + queryEmbedMs.toString() +
     ' scanMs=' + (Date.now() - scanStartedAt).toString())
-  return scored.slice(0, limit)
+  return scored
+}
+
+/**
+ * The top `limit` intent candidates for `need` whose similarity is at least `minScore`, best first: none when nothing
+ * the phone can do is near the need.
+ */
+export async function findIntentFunctionByEmbedding(need: string, limit: number,
+    minScore: number = Number.NEGATIVE_INFINITY): Promise<IntentEntry[]> {
+  return nearestIntents(await scoreIntents(need), limit, minScore)
+}
+
+/** Of `scored`, best first, the first `limit` whose similarity is at least `minScore`. Pure. */
+export function nearestIntents(scored: ScoredIntent[], limit: number, minScore: number): IntentEntry[] {
+  let out: IntentEntry[] = []
+  for (let s of scored) {
+    if (out.length >= limit || s.score < minScore) { break }
+    out.push(s.entry)
+  }
+  return out
 }

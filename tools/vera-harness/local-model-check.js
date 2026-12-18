@@ -88,7 +88,7 @@ assert.equal(settings.useLocalModel(), true)
 assert.equal(settings.hasApiKey(), true, 'a change needs no cloud key')
 assert.equal(settings.hasCloudKey(), false, 'a new screen\'s plan does')
 assert.equal(settings.isDeepSeek(), false, 'no thinking fields for the model on the phone')
-assert.equal(settings.getModel(), 'vera-v2-qwen3.5-0.8b-base')
+assert.equal(settings.getModel(), 'vera-v4-e2-qwen3.5-2b-base')
 assert.equal(settings.getCloudModel(), 'deepseek-flash')
 assert.equal(settings.providerLabel(), 'On-device')
 local.initLocalModel('/data/files')
@@ -114,7 +114,8 @@ const run = async () => {
     native.replies.push({text:'<cannot>not available</cannot>'})
     const result=await deepseek.codeRequestHandler()(req)
     assert.equal(result.text,'<cannot>not available</cannot>')
-    assert.equal(native.params.at(-1).adapter,'refine')
+    // A program edit would go to the refine adapter (TrainedProgramEditPipeline); VERA v4 has none, so to the model itself.
+    assert.equal(native.params.at(-1).adapter,'')
     assert.ok(native.prompts.at(-1).includes('You change a VERA-L program as the person asks.'))
     assert.ok(!native.prompts.at(-1).includes('\nLANGUAGE'))
     assert.equal(result.metadata.provider,'local-code-v2')
@@ -146,8 +147,14 @@ const run = async () => {
     assert.ok(!native.prompts.at(-1).includes('BASE LANGUAGE'))
     const opts=new InferenceOptions(25);opts.modelAdapter='repair'
     const prompt=inferencePrompt('ALREADY PREPARED','repair request')
+    // VERA v4 has no adapters, so asking for one is refused; the framing is still the same with a release that has them.
+    await assert.rejects(new LlamaChatInferenceServer().complete(prompt,opts),/not installed: repair/)
+    const {LOCAL_MODEL:release}=loadVera('LocalModelConfig')
+    const shipped=release.adapters
+    release.adapters=[{name:'refine',file:'r.gguf'},{name:'repair',file:'p.gguf'}]
     native.replies.push({text:'candidate'})
     const nativeSuffix=await new LlamaChatInferenceServer().complete(prompt,opts)
+    release.adapters=shipped
     let hostBody
     const host=require('./trained-local-inference').trainedLocalInference({endpoint:'http://127.0.0.1:1/v1',contextTokens:16384,adapters:{refine:0,repair:1},
       post:async(url,body)=>{if(url.endsWith('/tokenize')){assert.equal(body.content,native.prompts.at(-1));return {tokens:[1,2]}}hostBody=body;return {content:'candidate',stop_type:'eos',tokens_evaluated:100,tokens_predicted:7,tokens_cached:40,timings:{prompt_ms:5,predicted_ms:6}}}})
@@ -262,21 +269,86 @@ const run = async () => {
   }
   console.log('local-model: a cancel stops the reply being written and drops the waiting ones')
 
-  // The language is cut out of a hole writer's system prompt, as the training data had it (LocalPrompt.ets).
+  // The on-device model is told only the form of its answer (LocalPrompt.ets): the language and the rules are cut out of a
+  // writer's system prompt, the request-specific parts kept.
   {
     const lp = loadVera('LocalPrompt')
+    const {SECTION_FORMAT} = loadVera('agent/SectionFormat')
+    const app = loadVera('agent/AppFormat')
+    const {languageWith} = loadVera('agent/AgentSurface')
+    const refine = loadVera('VeraWidgetRefine')
+    const custom = require('./codeask-test-loader').loadVera('agent/AgentCustom')  // writeSection with a text ask
     const L = 'LANG head\nUI constructors (all return ui.View):\n  ui.Column\nClock -- time.\nLANG tail'
-    assert.equal(lp.localSystem(L + '\n\nNow you do not write a whole program.', 'Request: x', [L]), 'Now you do not write a whole program.')
+    // Every system prompt the section writer builds (writeSection): plain, with phone functions, as one app (pages, tabs).
+    const systems = []
+    for (const setup of [r => {}, r => { r.phone = 'For "x":\nfind_sdk_function:\nsdk.call("Kit.m.f", [], "onAnswer") -- d' },
+      r => { r.needs = ['roll two dice in 3D'] },
+      r => { r.appPlan = {compact: false, presentation: 'pages', needs: [], base: {}, screens: [], startScreen: 'home'} },
+      r => { r.appPlan = {compact: true, presentation: 'tabs', needs: [], base: {}, screens: [], startScreen: 'home'} }]) {
+      const r = new custom.CustomRequest(); r.prompt = 'p'; r.needs = ['n']; r.whole = true; r.compose = () => 'x'; setup(r)
+      await custom.writeSection(r, L, async s => { systems.push(s); throw Error('stop') }).catch(() => {})
+    }
+    assert.equal(systems.length, 5)
+    for (const s of systems.slice(0, 3)) assert.equal(lp.localSystem(s, 'Request: x', [L]), lp.LOCAL_SECTION_SYSTEM, 'a section is told its form')
+    assert.ok(lp.LOCAL_SECTION_SYSTEM.startsWith(SECTION_FORMAT) && lp.LOCAL_SECTION_SYSTEM.length < 2000)
+    for (const rule of ['c_', '__PASSTHROUGH__', '<cannot need=', loadVera('VeraAsk').ASK_TARGET]) assert.ok(lp.LOCAL_SECTION_SYSTEM.includes(rule), rule)
+    const pages = lp.localSystem(systems[3], 'x', [L]), tabs = lp.localSystem(systems[4], 'x', [L])
+    for (const a of [pages, tabs]) assert.ok(a.startsWith(app.APP_FORMAT) && a.includes('__PASSTHROUGH__') && a.endsWith(app.APP_COMPONENTS) && a.length < systems[3].length / 2)
+    assert.ok(pages.includes(app.APP_PAGES) && !pages.includes(app.APP_TABS) && !pages.includes(app.APP_COMPACT), 'the presentation the plan chose')
+    assert.ok(tabs.includes(app.APP_TABS) && tabs.includes(app.APP_COMPACT) && !tabs.includes(app.APP_PAGES))
+    // A program edit or repair asked with the language alone, and the whole program written again.
     assert.equal(lp.localSystem(L, 'The program: ...\nAdd a button', [L]), lp.EDIT_SYSTEM)
     assert.equal(lp.localSystem(L, 'The program: ...\nWrite the whole program again with the change made', [L]), lp.REWRITE_SYSTEM)
     assert.equal(lp.localSystem(L, 'x is your previous attempt and it failed validation', [L]), lp.EDIT_SYSTEM)
-    assert.equal(lp.localSystem('LANG head\nUI constructors (all return ui.View):\n  card parts\nClock -- time.\nLANG tail', 'The program:', [L]),
-      'UI constructors (all return ui.View):\n  card parts', 'a widget writer keeps the card part')
+    // Make widget: its answer's form; another writer built around the language (a game) keeps what replaced the catalogue.
+    assert.equal(lp.localSystem(languageWith(L, refine.CARD_KINDS, refine.widgetRefinementPrompt(false)), 'The program:', [L]), lp.LOCAL_WIDGET_SYSTEM)
+    assert.ok(lp.LOCAL_WIDGET_SYSTEM.includes(refine.WIDGET_ONLY.trim()))
+    const game = languageWith(L, ['Surface'], 'SURFACE GUIDE')
+    assert.ok(lp.localSystem(game, 'x', [L]).endsWith('SURFACE GUIDE'), 'a game keeps its guide')
+    // The training data, cut already (vera-tuning's export.js), is given the same form by localForm.
+    for (const s of systems.concat(languageWith(L, refine.CARD_KINDS, refine.widgetRefinementPrompt(false)), game))
+      assert.equal(lp.localForm(lp.cutLanguage(s, 'x', [L])), lp.localSystem(s, 'x', [L]))
+    assert.equal(lp.localForm(systems[0].slice(L.length).trimStart()), lp.LOCAL_SECTION_SYSTEM)
+    assert.equal(lp.localForm(lp.EDIT_SYSTEM), lp.EDIT_SYSTEM)
+    // An unknown tail and a prompt without the language are sent as they are.
+    assert.equal(lp.localSystem(L + '\n\nSome new writer.', 'x', [L]), 'Some new writer.')
     assert.equal(lp.localSystem('You turn a request into a JSON plan', 'Tip calculator', [L]), 'You turn a request into a JSON plan')
     lp.noteLocalLanguage(L)
-    native.replies.push({text: '<classes>\n</classes>'})
-    await local.localChatBody({messages: [{role: 'system', content: L + '\n\nNow you do not write a whole program.'}, {role: 'user', content: 'Request: x'}]})
-    assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\nNow you do not write a whole program.<|im_end|>'), 'the model is sent the cut prompt')
+    // A release trained so is sent the form alone (formOnly); an earlier one the cloud's prompt with the language cut, its rules kept.
+    const {LOCAL_MODEL} = loadVera('LocalModelConfig')
+    const trained = LOCAL_MODEL.formOnly
+    assert.equal(trained, true, 'VERA v4 was trained on the form alone')
+    for (const formOnly of [false, true]) {
+      LOCAL_MODEL.formOnly = formOnly
+      native.replies.push({text: '<classes>\n</classes>'})
+      await local.localChatBody({messages: [{role: 'system', content: systems[0]}, {role: 'user', content: 'Request: x'}]})
+      const want = formOnly ? lp.LOCAL_SECTION_SYSTEM.trim() : systems[0].slice(L.length).trim()
+      assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\n' + want + '<|im_end|>'), 'the model is sent the cut prompt')
+    }
+    // The codewriter's trained pipelines (what the phone's own writer runs) send the same form, by the release's formOnly.
+    {
+      const {trainedModelPipelines} = loadVera('codewriter/routing/implementations/TrainedModelRouter')
+      const {SectionInitialRequest, SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+      for (const formOnly of [false, true]) {
+        let sent = null
+        const inference = {complete: async prefix => { sent = prefix.messages[0].content; return {text: 'x', finishReason: 'stop', toolCalls: []} }}
+        const req = Object.assign(new SectionInitialRequest(300), {section: Object.assign(new SectionWriterRequest(), {language: L, prompt: 'p', needs: ['n'], program: 'x'})})
+        await trainedModelPipelines(false, [], false, formOnly).sectionInitial.handle(req, inference)
+        // Without it, the cloud's system with the language cut out: the form and every rule after it.
+        assert.ok(formOnly ? sent === lp.LOCAL_SECTION_SYSTEM : sent.startsWith(SECTION_FORMAT) && sent.length > lp.LOCAL_SECTION_SYSTEM.length, 'formOnly ' + formOnly)
+      }
+    }
+    LOCAL_MODEL.formOnly = false
+    assert.equal(lp.localMessages([{role: 'system', content: systems[3]}, {role: 'user', content: 'x'}])[0].content, systems[3].slice(L.length).trimStart())
+    LOCAL_MODEL.formOnly = trained
+    // Make widget's request carries every constructor a card may use, before what the program was made for.
+    const {widgetSignatures, BLOCK_HEAD} = loadVera('LocalSignatures')
+    const asked = 'The program:\nfunction view(s) {}\n\nIt was made for: a counter\n\nThe home-screen widget should show: the count'
+    const withCards = widgetSignatures(asked)
+    assert.ok(withCards.indexOf(BLOCK_HEAD) > withCards.indexOf('function view') && withCards.indexOf(BLOCK_HEAD) < withCards.indexOf('It was made for'))
+    for (const k of refine.CARD_KINDS) assert.ok(withCards.includes('ui.' + k + '('), k)
+    assert.equal(widgetSignatures(withCards), withCards, 'never twice')
+    assert.equal(widgetSignatures('Request: x'), 'Request: x')
   }
   // Whether a request starts something, changes it or mends it, which is what its adapter is chosen by.
   {
@@ -289,7 +361,7 @@ const run = async () => {
     assert.deepEqual([holes.turn, holes.problem], ['repair', '[{"hole": "a"}]'])
     assert.equal(lp.describeRequest('You turn a request for a small phone app into a JSON plan', 'Tip calculator').turn, 'first')
   }
-  console.log('local-model: the language is cut out as in the training data')
+  console.log('local-model: the language and the rules are cut out, the form of the answer kept')
 
   // The plan is the cloud's even while the phone answers the rest: never trained on, it looped and did not parse there.
   {
@@ -329,7 +401,7 @@ const run = async () => {
     assert.equal(sent.length, 1)
     // Each call is put down to whoever answered it, so the run is priced and named per call, not by the switch (PR #70 review).
     const calls = deepseek.getSideCalls().map(c => [c.purpose, c.model, c.onPhone, c.ok])
-    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v2-qwen3.5-0.8b-base', true, true]])
+    assert.deepEqual(calls, [['Plan of needs', 'deepseek-flash', false, false], ['Plan of needs', 'deepseek-flash', false, true], ['Holes', 'vera-v4-e2-qwen3.5-2b-base', true, true]])
     settings.apiKey = ''
     delete globalThis.__veraHttp
   }
@@ -352,13 +424,15 @@ const run = async () => {
     const n = native.params.length
     native.replies.push({text: 'ok'})
     await local.localChatBody({messages: change})
-    assert.equal(native.params[n].adapter, 'refine', 'the release the phone uses (VERA v2) has both: a change goes to refine')
-    assert.deepEqual(LOCAL_MODEL.adapters.map(x => [x.name, x.file]), [['refine', LOCAL_MODEL.name + '-refine.gguf'], ['repair', LOCAL_MODEL.name + '-repair.gguf']])
+    // The release the phone uses (VERA v4) has no adapters at all: every request goes to the one model, and no adapter
+    // path is loaded. A release that names them is still read and still routed -- the lines above are that rule.
+    assert.equal(native.params[n].adapter, '', 'VERA v4 answers everything with the model itself')
+    assert.deepEqual(LOCAL_MODEL.adapters, [], 'VERA v4 is one file')
     assert.equal(native.initConfig.n_ctx, LOCAL_MODEL.nCtx, 'loaded with the context local-model.json gives')
     assert.ok(native.initConfig.model_path.endsWith('/models/' + LOCAL_MODEL.name + '.gguf'))
-    assert.ok(native.initConfig.refine_path.endsWith('/models/' + LOCAL_MODEL.name + '-refine.gguf'))
+    assert.equal(native.initConfig.refine_path, undefined, 'no adapter to load')
   }
-  console.log('local-model: a change and a repair are sent to their adapters')
+  console.log('local-model: a change and a repair are sent to their adapters, and this release has none')
   // A <think> block written anyway is neither shown nor part of the answer, with calls or without.
   {
     const shownOf = async text => {
@@ -428,7 +502,7 @@ const run = async () => {
     assert.equal(modelConfig.LOCAL_MODEL.requestIndex, JSON.parse(rawfile('local-requests.json')).version,
       'trained with the request index this build ships')
     const v1 = JSON.parse(rawfile('local-model.json'))
-    delete v1.requestsV2; delete v1.requestIndex
+    delete v1.requestsV2; delete v1.requestIndex; delete v1.formOnly
     assert.equal(modelConfig.parseLocalModelConfig(JSON.stringify(v1)).requestsV2, false, 'a model trained on data v1 says nothing')
     assert.equal(localRequest(messages, false)[1].content, messages[1].content)
     assert.ok(localRequest(messages, true)[1].content.includes('ui.Button('))
@@ -467,23 +541,30 @@ const run = async () => {
   {
     const good = rawfile('local-model.json')
     const m = modelConfig.parseLocalModelConfig(good)
-    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v2-qwen3.5-0.8b-base', 'qwen3.5', 16384, false, 2])
+    assert.deepEqual([m.name, m.template, m.nCtx, m.rewrites, m.adapters.length], ['vera-v4-e2-qwen3.5-2b-base', 'qwen3.5', 8192, false, 0])
+    // A release that does name adapters is read whole: this one simply has none.
+    const withAdapters = JSON.parse(good)
+    withAdapters.files.refine = Object.assign({}, withAdapters.files.base)
+    withAdapters.files.repair = Object.assign({}, withAdapters.files.base)
+    assert.deepEqual(modelConfig.parseLocalModelConfig(JSON.stringify(withAdapters)).adapters.map(a => a.name), ['refine', 'repair'])
     const bad = (change, why) => {
       const o = JSON.parse(good)
       change(o)
       assert.throws(() => modelConfig.parseLocalModelConfig(JSON.stringify(o)), why)
     }
     bad(o => { o.template = 'llama3' }, /template "llama3" is not one of qwen2.5, qwen3.5/)
-    bad(o => { o.files.style = o.files.refine }, /files has "style": the adapters are refine, repair/)
+    bad(o => { o.files.style = o.files.base }, /files has "style": the adapters are refine, repair/)
     bad(o => { delete o.files.base }, /files.base is missing/)
     bad(o => { o.files.base.url = 'http://example.com/m.gguf' }, /files.base.url must be https/)
-    bad(o => { o.files.refine.sha256 = 'AB' }, /files.refine.sha256 must be 64 lowercase hex digits/)
-    bad(o => { o.files.repair.bytes = 0 }, /files.repair.bytes must be a positive whole number/)
+    bad(o => { o.files.refine = Object.assign({}, o.files.base, {sha256: 'AB'}) }, /files.refine.sha256 must be 64 lowercase hex digits/)
+    bad(o => { o.files.repair = Object.assign({}, o.files.base, {bytes: 0}) }, /files.repair.bytes must be a positive whole number/)
     bad(o => { o.nctx = 8192 }, /unknown field "nctx"/)
     bad(o => { delete o.nCtx }, /nCtx must be a positive whole number/)
     bad(o => { o.name = '../model' }, /name may hold only/)
     bad(o => { delete o.requestIndex }, /requestIndex must be a non-empty string/)
     bad(o => { o.requestsV2 = false }, /requestIndex is for a model with requestsV2/)
+    bad(o => { o.formOnly = 1 }, /formOnly must be true or false/)
+    bad(o => { delete o.requestIndex; o.requestsV2 = false; o.formOnly = true }, /formOnly is for a model with requestsV2/)
     bad(o => { o.rewrites = 'yes' }, /rewrites must be true or false/)
     assert.throws(() => modelConfig.parseLocalModelConfig('{'), /not JSON/)
     const adapterless = JSON.parse(good)
@@ -499,7 +580,7 @@ const run = async () => {
     assert.match(said, /^No on-device model: local-model.json: /)
     assert.equal(modelConfig.useLocalModelConfig(good), '')
     assert.equal(modelConfig.localModelConfigError(), '')
-    assert.equal(settings.getModel(), 'vera-v2-qwen3.5-0.8b-base')
+    assert.equal(settings.getModel(), 'vera-v4-e2-qwen3.5-2b-base')
   }
   console.log('local-model: the model is the one local-model.json describes, and only one the code can use')
   console.log('local-model: all cases pass')

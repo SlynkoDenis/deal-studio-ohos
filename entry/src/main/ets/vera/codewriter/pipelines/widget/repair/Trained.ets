@@ -11,10 +11,12 @@ export class TrainedWidgetRepairPipeline implements WidgetRepairPipeline {
   private requestsV2: boolean
   private adapters: string[]
   private unwrapSource: boolean
-  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false) {
+  private formOnly: boolean
+  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false, formOnly: boolean = false) {
     this.requestsV2 = requestsV2
     this.adapters = adapters
     this.unwrapSource = unwrapSource
+    this.formOnly = formOnly
   }
   async handle(request: WidgetRepairRequest, inference: InferenceServer,
       cancellation?: OperationCancellation): Promise<WidgetRepairResponse> {
@@ -27,7 +29,7 @@ export class TrainedWidgetRepairPipeline implements WidgetRepairPipeline {
     let options = new InferenceOptions(request.maxOutputTokens, request.thinking)
     options.observation.label = request.thinking ? 'A section of its own, thinking' : 'A section of its own'
     let language = request.language
-    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [])
+    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [], this.formOnly)
     if (this.requestsV2) { prefix.messages = withSignatures(prefix.messages) }
     options.thinking = false
     options.modelAdapter = this.adapters.indexOf('repair') >= 0 ? 'repair' : ''

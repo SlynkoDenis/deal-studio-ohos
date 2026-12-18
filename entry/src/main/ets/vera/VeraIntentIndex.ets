@@ -156,7 +156,7 @@ function catalogEntry(spec: IntentSpec): IntentEntry {
 
 /**
  * The line a model copies for a celia or registry intent: its required parameters written in as `"name", "<kind>"`
- * pairs, the shape find_sdk_function's lines have (DeepSeekEngine.sdkCallExample), so a call that needs one never starts
+ * pairs, the shape find_sdk_function's lines have (SdkCallShape.sdkCallExample), so a call that needs one never starts
  * from an empty list; `[]` when none is required.
  */
 export function intentCallHint(target: string, required: CallParam[], mode: string): string {
@@ -346,4 +346,38 @@ export function allEntries(): IntentEntry[] {
   }
   cachedEntries = entries
   return entries
+}
+
+/**
+ * The targets a call on this phone can still reach, or null while the pool is not built: asking allEntries() for it before
+ * the registry, the summaries and celia's index are read would build it without them, for good.
+ *
+ * Being in the pool is not itself evidence. The celia and raw tiers are built from the registry, so every target of theirs
+ * is one the phone has; the catalogue's rows are hand-probed constants and stay in the pool whether this phone has the app
+ * or not. One of those whose intent the registry does not name is left out here, so an edit elsewhere in a program cannot
+ * keep a call to an app that has since been removed (Huawei Music's ViewSearchPageLocal). Only when the registry was read
+ * at all: with none of it (a build that is not system-signed), nothing can be told and every target is kept, as before.
+ * A `launch` row names no intent and so has nothing in the registry to find: it is kept too.
+ */
+export function poolTargetsIfBuilt(): Set<string> | null {
+  if (cachedEntries === null) { return null }
+  let call = new RegExp('sdk\\.call\\(\\s*"([^"]+)"')
+  let targetOf = (hint: string): string => {
+    let m = call.exec(hint)
+    return m !== null ? m[1] : ''
+  }
+  let gone: Set<string> = new Set<string>()
+  if (registryEntries().length > 0) {
+    for (let spec of INTENT_CATALOG) {
+      if (spec.via === 'launch' || registryIndex().has(spec.bundle + '/' + spec.intentName)) { continue }
+      let target = targetOf(catalogEntry(spec).callHint)
+      if (target.length > 0) { gone.add(target) }
+    }
+  }
+  let out: Set<string> = new Set<string>()
+  for (let e of cachedEntries!) {
+    let target = targetOf(e.callHint)
+    if (target.length > 0 && !gone.has(target)) { out.add(target) }
+  }
+  return out
 }

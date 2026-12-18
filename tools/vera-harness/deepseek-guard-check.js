@@ -557,24 +557,41 @@ async function discoveryUnavailable() {
   })
 }
 
-// find_intent_function gives the cloud model 16 intents and the on-device model 8: its context is small.
+// Both searches give the cloud model 16 and the on-device model 8 (its context is small), with the same least similarity.
 async function intentLimitPerModel() {
-  const limits = []
+  const asked = []
   const local = settings.useLocalModel
   await patched([
     [capabilities, 'searchReady', async () => {}],
-    [intentEmbedding, 'findIntentFunctionByEmbedding', async (_need, limit) => { limits.push(limit); return [] }]
+    [intentEmbedding, 'findIntentFunctionByEmbedding', async (_need, limit, minScore) => { asked.push(['intent', limit, minScore]); return [] }],
+    [sdkEmbedding, 'findSdkFunctionByEmbedding', async (_need, limit, _only, minScore) => { asked.push(['sdk', limit, minScore]); return [] }]
   ], async () => {
     try {
-      settings.useLocalModel = () => false
-      await discoveryToolResult('find_intent_function', 'need')
-      settings.useLocalModel = () => true
-      await discoveryToolResult('find_intent_function', 'need')
+      for (const onPhone of [false, true]) {
+        settings.useLocalModel = () => onPhone
+        await discoveryToolResult('find_intent_function', 'need')
+        await discoveryToolResult('find_sdk_function', 'need')
+      }
     } finally {
       settings.useLocalModel = local
     }
   })
-  assert.deepEqual(limits, [16, 8])
+  const min = engineModule.exports.SEARCH_MIN_SCORE
+  assert(min > 0 && min < 1, 'a least similarity is set')
+  assert.deepEqual(asked, [['intent', 16, min], ['sdk', 16, min], ['intent', 8, min], ['sdk', 8, min]])
+}
+
+// Below the least similarity nothing is returned, above it at most the limit, best first.
+async function searchKeepsOnlyNearCandidates() {
+  const intents = [0.9, 0.7, 0.65, 0.5].map(score => new intentEmbedding.ScoredIntent({kind: 'raw', name: 's' + score}, score))
+  const names = list => list.map(e => e.name)
+  assert.deepEqual(names(intentEmbedding.nearestIntents(intents, 16, 0.64)), ['s0.9', 's0.7', 's0.65'])
+  assert.deepEqual(names(intentEmbedding.nearestIntents(intents, 2, 0.64)), ['s0.9', 's0.7'])
+  assert.deepEqual(intentEmbedding.nearestIntents(intents, 16, 0.95), [])
+  assert.equal(intentEmbedding.nearestIntents(intents, 16, Number.NEGATIVE_INFINITY).length, 4)
+  const sdk = [0.8, 0.66, 0.6].map(score => new sdkEmbedding.ScoredSdk({kit: 'K', module: 'm', name: 'f' + score}, score))
+  assert.deepEqual(names(sdkEmbedding.nearestSdk(sdk, 16, 0.64)), ['f0.8', 'f0.66'])
+  assert.deepEqual(sdkEmbedding.nearestSdk(sdk, 16, 0.9), [])
 }
 
 async function cancelledDiscoveryCannotResumeGeneration() {
@@ -685,7 +702,7 @@ async function inferenceServerContract() {
 ;(async () => {
   const tests = [inferenceServerContract,typedWriterTurns,cancellationContract, searchBudget, overlappingGenerations, sideCallsOverlap,
     cancellationDestroysTransport, oldCancellationCannotStopNew, scopedStop, cancellationBeforeStart,
-    cancellationInsideCallbacks, staleSideCalls, discoveryBoundaries, discoveryUnavailable, intentLimitPerModel,
+    cancellationInsideCallbacks, staleSideCalls, discoveryBoundaries, discoveryUnavailable, intentLimitPerModel, searchKeepsOnlyNearCandidates,
     cancelledDiscoveryCannotResumeGeneration]
   let failures = 0
   await patched([[settings, 'getApiKey', () => 'sk-test'], [settings, 'hasApiKey', () => true], [settings, 'hasExaKey', () => true]], async () => {

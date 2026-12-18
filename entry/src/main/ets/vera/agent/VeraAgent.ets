@@ -24,7 +24,7 @@ import { FragmentSpec } from '../VeraTemplates'
 import { buildSlotRequest, readSlotValues, specsOf } from '../VeraSectionCompose'
 import { buttonsOnScreen, claimsDone, claimsUndone, putBack } from './AgentClaims'
 import { composeNeeds } from '../NeedsChoose'
-import { NEED_ACTION, NEED_LIVE } from '../NeedsPlan'
+import { NEED_ACTION, NEED_LIVE, workedNeedIds } from '../NeedsPlan'
 import { AlignResult, alignCandidates, alignIsEnabled, alignLeftovers } from './AgentAlign'
 import { Composition as ScreenRecord, compositionFromPlan, rebuilds } from '../VeraComposition'
 import { holeBodiesBySlot } from '../VeraHoles'
@@ -350,7 +350,13 @@ async function prepareApp(saved: PreparedAgent, host: AgentHost): Promise<void> 
   plan.prompt = request.prompt
   plan.globals.set('__HEADER_STYLE__', 'none')
   plan.globals.set('__TITLE__', typeof app.base['title'] === 'string' ? app.base['title'] as string : 'App')
-  for (let n of app.needs) { plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE) }
+  // A figure the plan works out whole by its own formula is not looked up; one over a live figure, or over a name the app
+  // does not have, is looked up as any other need (workedNeedIds, PlanSlot.worked).
+  let worked = workedNeedIds(app)
+  for (let n of app.needs) {
+    let id = typeof n.raw['id'] === 'string' ? n.raw['id'] as string : ''
+    plan.addToWrite(n.id, n.words, n.type === NEED_ACTION || n.type === NEED_LIVE).worked = id.length > 0 && worked.has(id)
+  }
   result.screen = plan
   result.plan = JSON.stringify(app)
   try {

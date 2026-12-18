@@ -202,11 +202,14 @@ export async function prepareHole(plan: ScreenPlan, prompt: string, hints: strin
   asked.verify = host.askJev
   // What the phone could do for each need: its functions found for every need, not only those the plan marked as the phone's.
   // Whether "show it on a map" or "turn the torch on" is the phone's job is not for a keyword or the plan to decide; the lookup
-  // answers nothing for a need that is not, and the writer may call only what was found.
+  // answers nothing for a need that is not, and the writer may call only what was found. A figure the plan works out by its
+  // own formula is not looked up: that is the plan's rule for a formula, not a keyword's guess -- it reads only the screen's
+  // own numbers, so whatever comes near it (an uptime, a 24-hour-clock setting) is noise.
   checkAgent(host)
   let texts = await Promise.all(slots.map(async (s: PlanSlot): Promise<string> => {
     checkAgent(host)
-    let text = host.looked.get(s.need) ?? await host.lookup(s.need)
+    if (s.worked) { return '' }
+    let text = host.looked.get(s.need) ?? await host.lookup(s.need, s.phone)
     checkAgent(host)
     host.looked.set(s.need, text)
     return text

@@ -190,7 +190,8 @@ export async function rewriteProgram(source: string, change: string, prompt: str
     out.failed = 'no model to write the program again with'
     return out
   }
-  let found = await host.lookup(change)
+  // The one lookup the whole program written again gets: asked again just under the cutoff when nothing is near.
+  let found = await host.lookup(change, true)
   checkAgent(host)
   for (let attempt = 0; attempt < 2 && out.source.length === 0; attempt++) {
     checkAgent(host)

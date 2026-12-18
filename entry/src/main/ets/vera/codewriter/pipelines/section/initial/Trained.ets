@@ -1,4 +1,4 @@
-import { SECTION_CONTRACT, phoneRule, foundTargets } from '../SectionRules'
+import { SECTION_CONTRACT, phoneRule, foundTargets, KEPT_HEADER, GONE_HEADER } from '../SectionRules'
 import { ASK_RULE } from '../../../../VeraAsk'
 import { isScene } from '../../../../VeraCompose'
 import { SCENE_GUIDE } from '../../../../agent/AgentScene'
@@ -14,19 +14,22 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
   private requestsV2: boolean
   private adapters: string[]
   private unwrapSource: boolean
-  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false) {
+  private formOnly: boolean
+  constructor(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false, formOnly: boolean = false) {
     this.requestsV2 = requestsV2
     this.adapters = adapters
     this.unwrapSource = unwrapSource
+    this.formOnly = formOnly
   }
   async handle(request: SectionInitialRequest, inference: InferenceServer,
       cancellation?: OperationCancellation): Promise<SectionInitialResponse> {
     throwIfCancelled(cancellation)
     let section = request.section
     let phone = foundTargets(section.phone).length > 0 ? section.phone : ''
+    let kept = section.kept
     let scene = section.needs.some((need: string): boolean => isScene(need))
     let system = section.language + (section.appPlan === null ? SECTION_CONTRACT : APP_CONTRACT + appPresentation(section.appPlan!)) +
-      phoneRule(phone) + ASK_RULE + (scene ? SCENE_GUIDE : '')
+      phoneRule(phone, kept.length > 0) + ASK_RULE + (scene ? SCENE_GUIDE : '')
     let user = 'Request: ' + section.prompt + '\n\nThe section must do:\n- ' + section.needs.join('\n- ') +
       (section.inputs.length > 0 ? '\n\nThe person sets these on the screen and nothing else uses them yet; the section uses them:\n- ' +
         section.inputs.join('\n- ') : '') +
@@ -35,7 +38,12 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
         'works from is still empty, it shows one plain line saying what will appear and when, never a ui.EmptyState: the list above ' +
         'already has one (two empty states one under the other read as a broken screen).' : '') +
       (section.facts.length > 0 ? '\n\nFixed numbers the app uses:\n- ' + section.facts.join('\n- ') : '') +
-      (phone.length > 0 ? '\n\nPhone functions found (the only targets the section may call):\n' + phone : '') +
+      (phone.length > 0 ? '\n\nPhone functions found (' + (kept.length > 0 ? 'with those below, ' : '') +
+        'the only targets the section may call):\n' + phone : '') +
+      (kept.length > 0 ? '\n\n' + KEPT_HEADER + ' (it may go on calling them, with the parameters it passes now):\n- ' +
+        kept.join('\n- ') : '') +
+      (section.gone.length > 0 ? '\n\n' + GONE_HEADER + ' (take these calls out, and what only they did):\n- ' +
+        section.gone.join('\n- ') : '') +
       (section.appPlan !== null ? appContext(section.appPlan!) :
         (section.whole ? '\n\nThe program has nothing yet but its header: your section is the whole screen, everything the request ' +
           'asks for. It may push several ui.Section(...) in its view.' : '')) +
@@ -47,7 +55,7 @@ export class TrainedSectionInitialPipeline implements SectionInitialPipeline {
     let options = new InferenceOptions(request.maxOutputTokens, request.thinking)
     options.observation.label = request.thinking ? 'A section of its own, thinking' : 'A section of its own'
     let language = request.section.language
-    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [])
+    prefix.messages = localMessages(prefix.messages, language.length > 0 ? [language] : [], this.formOnly)
     if (this.requestsV2) { prefix.messages = withSignatures(prefix.messages) }
     options.thinking = false
     let adapter = request.section.previous.length > 0 ? 'refine' : 'first'

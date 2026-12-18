@@ -86,7 +86,9 @@ export async function prepareSectionEdit(c: Composition, change: string, prompt:
   out.change = change
   out.prompt = prompt
   if (writtenSectionAt(c) >= 0 && host.handleCodeRequest !== null && host.language.length > 0) {
-    out.phone = await host.lookup(change)
+    // Asked again just under the cutoff when nothing is near: a change is looked up once and the writer never asks
+    // again, so an empty answer here is the whole answer (SEARCH_MIN_SCORE_AGAIN, DeepSeekEngine.ets).
+    out.phone = await host.lookup(change, true)
     checkAgent(host)
   }
   return out
@@ -119,6 +121,7 @@ export async function resumeSectionEdit(prepared: PreparedSectionEdit, host: Age
   asked.needs = [change]
   asked.prompt = prompt
   asked.previous = sectionText(c.blocks[at].literal!)
+  asked.callable = host.callable
   asked.whole = c.blocks.length === 1
   asked.compose = (section: FragmentSpec | null): string => composeFrom(withSection(section))
   asked.verify = host.askJev

@@ -58,6 +58,10 @@ export class SectionWriterRequest {
   parts: string[] = []
   facts: string[] = []
   phone: string = ''
+  /** What `previous` calls and may go on calling (SectionRules.calledTargets, the ones the phone still has). */
+  kept: string[] = []
+  /** What `previous` calls that the phone no longer has: the section takes those calls out. */
+  gone: string[] = []
   whole: boolean = false
   ownsClock: boolean = false
   ownsList: boolean = false

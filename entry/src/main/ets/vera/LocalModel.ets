@@ -176,7 +176,7 @@ function executeLocalChat(payload: Record<string, Object>, onShown: (piece: stri
     throwIfCancelled(cancellation)
     // As this release was trained to be asked (LocalRequest.ets).
     let inputMessages = payload['messages'] as Record<string, Object>[]
-    let messages = preparedAdapter === null ? localRequest(inputMessages, LOCAL_MODEL.requestsV2) : inputMessages
+    let messages = preparedAdapter === null ? localRequest(inputMessages, LOCAL_MODEL.requestsV2, LOCAL_MODEL.formOnly) : inputMessages
     let tools = Array.isArray(payload['tools']) ? payload['tools'] as Object[] : null
     let toolsCallable = tools !== null && payload['tool_choice'] !== 'none'
     let params: Record<string, Object> = {}

@@ -865,6 +865,63 @@ function formulaNames(sketch: Sketch, index: number): string[] {
   return out
 }
 
+/**
+ * Whether `formula` names `id` by itself, not as part of a longer name or after a dot. The id goes into a pattern, so it
+ * is escaped first: a one-screen plan's ids are the model's own words, never checked against a shape (readScreens, which
+ * does check, is only for two screens and more), and an unbalanced `(` in one would otherwise throw out of the build.
+ */
+export function formulaNamesId(formula: string, id: string): boolean {
+  let quoted = id.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&')
+  return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + quoted + '(?![A-Za-z0-9_])').test(formula)
+}
+
+/**
+ * The names `formula` reads that `known` does not have: every identifier in it, and every function it calls that is not one
+ * of a formula's own (floor, min, `math.`-prefixed or not). Not a parse -- a shape parseFormula refuses, a condition written
+ * `temp >= limit ? 1 : 0`, still works out over the screen's own numbers and the writer writes it. What this answers is
+ * only whether every name comes from the screen: `freeBytes / 1000000000` with no freeBytes names what nothing can give.
+ */
+export function unknownFormulaNames(formula: string, known: string[]): string[] {
+  let out: string[] = []
+  let found = formula.match(/[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?\s*\(?/g)
+  if (found === null) { return out }
+  for (let hit of found) {
+    let called = hit.endsWith('(')
+    let name = (called ? hit.substring(0, hit.length - 1) : hit).trim()
+    if (called && EXPR_FUNCTIONS.has(name.replace(/^(math|Math)\./, ''))) { continue }
+    if (known.indexOf(name) < 0 && out.indexOf(name) < 0) { out.push(name) }
+  }
+  return out
+}
+
+/**
+ * Whether the plan works value `v` out by its own formula over the screen's own numbers (PlanSlot.worked), so the phone's
+ * functions are not looked up for it: it has a formula that reads the screen's own names only, and reads no live figure,
+ * directly or through a value before it. One that reads a live figure (a basket's price at today's rate) is looked up as
+ * before: in the whole screen's plan the live figure has no slot of its own, and a figure that failed for want of it
+ * (nothing fetches it) is written with whatever the lookup finds.
+ *
+ * The names are the very ones the binding will offer it (formulaNames): a formula naming something the screen does not have
+ * -- free storage as `freeBytes / 1000000000` with no freeBytes anywhere -- is not worked out by the plan at all. It cannot
+ * bind, and what would make it work is the phone's own function, so it is looked up like any other need. A value no longer
+ * in the sketch (one leaving it, checked as it goes) is read against every name.
+ */
+export function workedByPlan(sketch: Sketch, v: SketchValue): boolean {
+  if (v.formula.trim().length === 0) { return false }
+  let index = sketch.values.length
+  for (let i = 0; i < sketch.values.length; i++) {
+    if (sketch.values[i].id === v.id) { index = i; break }
+  }
+  if (unknownFormulaNames(v.formula, formulaNames(sketch, index)).length > 0) { return false }
+  let live: string[] = sketch.live.map((l: SketchLive): string => l.id)
+  let readsLive = (w: SketchValue): boolean => live.some((id: string): boolean => formulaNamesId(w.formula, id))
+  for (let w of sketch.values) {
+    if (w.id === v.id) { break }
+    if (readsLive(w)) { live.push(w.id) }
+  }
+  return !readsLive(v)
+}
+
 // ---- The vocabulary Jev chooses from ----
 
 class Formula {
@@ -1969,6 +2026,11 @@ export class Composition {
   /** The needs of `custom` that are something the phone or another app does: the section is shown the phone's functions for them. */
   phoneNeeds: string[] = []
   /**
+   * The needs of `custom` that are figures the plan works out by its own formula (PlanSlot.worked): a figure that could not be
+   * bound, and one over the entries left beside a record_log (replaceList), when its formula reads no live figure (workedByPlan).
+   */
+  workedNeeds: string[] = []
+  /**
    * For such a need, the effect Jev named for it before something it needs (a place, a title) could not be given: a section of
    * the catalogue that does that effect does the need too (dropProvided).
    */
@@ -2383,6 +2445,7 @@ export function replaceList(comp: Composition, kind: string): void {
   let numbers = kind === 'record_log' ? '' : planNumbers(comp.sketch)
   let leaving = valuesOverEntries(comp)
   let gone: SketchValue[] = comp.sketch.values.filter((v: SketchValue): boolean => leaving.indexOf(v.id) >= 0)
+  let worked: SketchValue[] = gone.filter((v: SketchValue): boolean => workedByPlan(comp.sketch, v))
   comp.sketch = withList(comp.sketch, null)
   comp.sketch.values = comp.sketch.values.filter((v: SketchValue): boolean => leaving.indexOf(v.id) < 0)
   for (let v of gone) {
@@ -2391,7 +2454,10 @@ export function replaceList(comp: Composition, kind: string): void {
     // A section that shows its own figures over the entries (today's total toward the goal, doses taken) is said to show this one,
     // and the finished screen is read for it; one it does not show goes back to be written. Beside record_log the readers show it.
     if (kind !== 'record_log') { comp.claimed.push(shown) }
-    else if (customEnabled) { comp.custom.push(shown) } else { comp.unbound.push(shown) }
+    else if (customEnabled) {
+      comp.custom.push(shown)
+      if (worked.indexOf(v) >= 0) { comp.workedNeeds.push(shown) }
+    } else { comp.unbound.push(shown) }
     comp.dropped.push('value "' + v.label + '": left to what the section that keeps the entries publishes')
   }
   comp.blocks.push(kind)
@@ -2942,6 +3008,7 @@ function dropValues(comp: Composition, answers: Record<string, Object>, failed: 
         return
       }
       comp.custom.push('the figure "' + v.label + '": ' + v.means + figureForm(v))
+      if (workedByPlan(sketch, v)) { comp.workedNeeds.push(comp.custom[comp.custom.length - 1]) }
       for (let input of sketch.inputs) { if (new RegExp('\\b' + input.id + '\\b').test(v.formula)) { comp.customReads.push(input.id) } }
       leaving.push(id)
       written.push(id)
@@ -4534,6 +4601,7 @@ export function screenPlan(comp: Composition, blockValues: Map<string, string>[]
     let slot = new PlanSlot('custom.' + i.toString(), comp.custom[i])
     slot.reads = comp.customReads.slice()
     slot.phone = comp.phoneNeeds.indexOf(comp.custom[i]) >= 0
+    slot.worked = comp.workedNeeds.indexOf(comp.custom[i]) >= 0
     if (custom !== null) { add(slot, FILL_HOLE, plan.components.length - 1) } else { add(slot, FILL_OPEN, -1, TO_WRITE) }
   }
   for (let i = 0; i < comp.unbound.length; i++) { add(new PlanSlot('unbound.' + i.toString(), comp.unbound[i]), FILL_OPEN, -1, 'nothing does it') }
@@ -4558,12 +4626,12 @@ export function wholeScreenPlan(sketch: Sketch, widget: boolean): ScreenPlan {
   // A clock says what a timed screen is about; a list icon says nothing about the subject, so a screen with only a list gets none.
   plan.globals.set('__HEADER_ICON__', hasClock(sketch) ? 'clock' : '')
   let n = 0
-  let add = (need: string, phone: boolean = false): void => { plan.addToWrite('screen.' + (n++).toString(), need, phone) }
+  let add = (need: string, phone: boolean = false): PlanSlot => plan.addToWrite('screen.' + (n++).toString(), need, phone)
   for (let input of sketch.inputs) {
     add('the person sets ' + input.label + (input.options.length > 0 ? ' (one of: ' +
       input.options.map((o: SketchOption): string => o.label).join(', ') + ')' : (input.unit.length > 0 ? ' (' + input.unit + ')' : '')))
   }
-  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')) }
+  for (let v of sketch.values) { add('shows ' + v.label + (v.means.length > 0 ? ': ' + v.means : '')).worked = workedByPlan(sketch, v) }
   if (sketch.hasCountdown) { add('counts ' + sketch.countdown + ' down to zero, with start, stop and reset') }
   if (sketch.hasStopwatch) { add('counts ' + sketch.stopwatch + ' up from zero, with start, stop and reset') }
   if (sketch.list !== null) {

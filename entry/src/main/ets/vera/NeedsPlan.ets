@@ -8,7 +8,7 @@
  * which a part and a section of the catalogue both give.
  */
 
-import { Sketch, parseSketch, SCENE_MARK } from './VeraCompose'
+import { Sketch, parseSketch, unknownFormulaNames, formulaNamesId, SCENE_MARK } from './VeraCompose'
 
 export const NEED_FIGURE: string = 'figure'
 export const NEED_COUNTDOWN: string = 'countdown'
@@ -365,6 +365,48 @@ export function navigationPlanProblem(plan: NeedsPlan): string {
     'Use presentation pages for list/detail/editor flows or tabs for peer views. Do not flatten the navigation into a single inline section.'
 }
 
+/** The ids of `list`'s records ('inputs', 'constants'), in order; a row without one is skipped. */
+function idsOf(plan: NeedsPlan, list: string): string[] {
+  let out: string[] = []
+  let raw = plan.base[list]
+  if (!Array.isArray(raw)) { return out }
+  for (let item of raw as Object[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) { continue }
+    let id = text(item as Record<string, Object>, 'id')
+    if (id.length > 0 && out.indexOf(id) < 0) { out.push(id) }
+  }
+  return out
+}
+
+/**
+ * The ids of the figures the app's plan works out by itself (PlanSlot.worked), so nothing of the phone's is looked up for
+ * them. The rule is the composer's (workedByPlan, VeraCompose.ets), over the plan's own names: a figure whose formula reads
+ * only what the app has -- its inputs, its constants, the figures and live figures before it, and the clock's and entries'
+ * quantities -- and reads no live figure, directly or through a figure before it.
+ *
+ * A formula naming something the app does not have is not one the plan works out: it cannot bind, and what the figure
+ * really needs is likely the phone's own (free storage as `freeBytes / 1000000000`), so it is looked up like any other need.
+ */
+export function workedNeedIds(plan: NeedsPlan): Set<string> {
+  let out: Set<string> = new Set<string>()
+  let known: string[] = idsOf(plan, 'inputs').concat(idsOf(plan, 'constants'))
+  // Both spellings of the clock's and entries' quantities: the plan writes the left-hand names, the composer the right.
+  for (let q of QUANTITIES) { known.push(q[0]); known.push(q[1]) }
+  let live: string[] = []
+  for (let n of plan.needs) {
+    let id = text(n.raw, 'id')
+    let formula = text(n.raw, 'formula')
+    if (n.type === NEED_FIGURE && formula.length > 0) {
+      let readsLive = live.some((l: string): boolean => formulaNamesId(formula, l))
+      if (!readsLive && unknownFormulaNames(formula, known).length === 0 && id.length > 0) { out.add(id) }
+      if (readsLive && id.length > 0) { live.push(id) }
+    }
+    if (n.type === NEED_LIVE && id.length > 0) { live.push(id) }
+    if ((n.type === NEED_FIGURE || n.type === NEED_LIVE) && id.length > 0 && known.indexOf(id) < 0) { known.push(id) }
+  }
+  return out
+}
+
 /** Only metadata and questions, not the lossy one-list/one-clock projection, for the app-plan handoff. */
 export function planningSketch(plan: NeedsPlan): Sketch | null {
   return plan.screens.length > 1 ? parseSketch(JSON.stringify(plan.base)) : sketchFrom(plan)
@@ -611,7 +653,7 @@ export function capForWidget(plan: NeedsPlan, room: number): string[] {
     let formula = text(n.raw, 'formula')
     return formula.length > 0 && cut.some((c: Need): boolean => {
       let id = c.type === NEED_FIGURE || c.type === NEED_LIVE ? text(c.raw, 'id') : ''
-      return id.length > 0 && new RegExp('(^|[^A-Za-z0-9_.])' + id + '(?![A-Za-z0-9_])').test(formula)
+      return formulaNamesId(formula, id)
     })
   }
   let orphan = (n: Need): boolean => {

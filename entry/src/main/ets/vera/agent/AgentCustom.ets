@@ -12,7 +12,7 @@
 
 import { SectionWriterRequest, CodeRequestHandler, SectionInitialRequest, SectionEditRequest,
   SectionRewriteRequest } from '../codewriter/routing/CodeRequestRouter'
-import { foundTargets, CANNOT_FORM } from '../codewriter/pipelines/section/SectionRules'
+import { foundTargets, calledTargets, CANNOT_FORM } from '../codewriter/pipelines/section/SectionRules'
 import { OperationCancellation, throwIfCancelled } from '../OperationCancellation'
 import { ASK_TARGET } from '../VeraAsk'
 import { FragmentSpec, StateFieldSpec } from '../VeraTemplates'
@@ -28,7 +28,7 @@ import { deserializeVbc2 } from '../VeraInterpreter'
 import { applyRepair, SEARCH_MARK } from '../VeraRepair'
 
 export { SectionWriterRequest } from '../codewriter/routing/CodeRequestRouter'
-export { foundTargets } from '../codewriter/pipelines/section/SectionRules'
+export { foundTargets, calledTargets } from '../codewriter/pipelines/section/SectionRules'
 
 /**
  * Asks the model for code: (system prompt, request, most tokens to write, whether it thinks first) -> its reply, or null
@@ -111,6 +111,11 @@ export class CustomRequest {
    * `needs` are then the change; the section keeps everything else it does.
    */
   previous: string = ''
+  /**
+   * Whether a target the section as it is now calls is still on this phone (an SDK function with an adapter, an intent the
+   * phone still has): only those it may go on calling. The host's (AgentHost.callable).
+   */
+  callable: (target: string) => boolean = (_target: string): boolean => true
 }
 
 /** Jev reads the section against each need: a section that only says it cannot, or does something else, does not count. */
@@ -335,6 +340,12 @@ export function sectionWriterRequest(request: CustomRequest, language: string): 
   out.parts = request.parts.slice()
   out.facts = request.facts.slice()
   out.phone = request.phone
+  // A section being changed may go on calling what it calls and the phone still has: its change alone was looked up. A call
+  // to a target gone since (its app removed, its adapter dropped) would answer an error on every tap: it is taken out.
+  let looked = foundTargets(request.phone)
+  let called = calledTargets(request.previous)
+  out.kept = called.filter((t: string): boolean => looked.indexOf(t) >= 0 || request.callable(t))
+  out.gone = called.filter((t: string): boolean => out.kept.indexOf(t) < 0)
   out.whole = request.whole
   out.ownsClock = request.ownsClock
   out.ownsList = request.ownsList
@@ -348,9 +359,10 @@ export async function writeSection(request: CustomRequest, language: string, han
   throwIfCancelled(cancellation)
   let result = new CustomResult()
   let started = Date.now()
-  let found = foundTargets(request.phone)
-  let scene = request.needs.some((n: string): boolean => isScene(n))
+  let looked = foundTargets(request.phone)
   let task = sectionWriterRequest(request, language)
+  let found = looked.concat(task.kept.filter((t: string): boolean => looked.indexOf(t) < 0))
+  let scene = request.needs.some((n: string): boolean => isScene(n))
   let attemptMode = 'initial'
   let attemptPrevious = ''
   let attemptProblem = ''
