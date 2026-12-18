@@ -18,13 +18,13 @@ const FIRST_APP_UID = 10000
 
 // The launch parameters meant for development, given as
 // `hdc shell aa start -a EntryAbility -b com.vera.probe.dyn --ps <name> <value>`:
-// keys, the server address, probes, benchmarks and behaviour flags. Only the names
+// keys, probes, benchmarks and behaviour flags. Only the names
 // are listed here, to report an ignored attempt; which parameters are acted on is
 // decided by EntryAbility.extractDevParameters, which runs none of them for an app
 // caller. The navigation parameters (projectId, launchMode, veraRun) are not listed:
 // the launcher, the widget and shortcuts send those.
 export const DEV_PARAMETER_NAMES: string[] = [
-  'deepseekKey', 'cloudKey', 'apiBase', 'apiModel', 'typesafeKey', 'exaKey', 'reasoningEffort', 'veraServer', 'localJev',
+  'deepseekKey', 'cloudKey', 'apiBase', 'apiModel', 'typesafeKey', 'exaKey', 'reasoningEffort', 'localJev',
   'jevProxy', 'proofSource', 'veraSurface', 'veraRefineEdit',
   'probeTarget', 'probeParams', 'probeMode', 'probeSdkTarget', 'probeSdkParams',
   'probeSdkSearch', 'veraBenchmark', 'veraVmSafetyBenchmark', 'veraSdkEval',

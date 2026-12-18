@@ -15,7 +15,7 @@ const {OperationController} = loadVera('OperationCancellation')
   const root = path.resolve(__dirname, '../../entry/src/main/ets/vera/codewriter')
   assert.equal(fs.existsSync(path.join(root, 'contracts')), false)
   assert.deepEqual(fs.readdirSync(path.join(root, 'inference')).sort(), ['InferenceServer.ets', 'implementations'])
-  assert.deepEqual(fs.readdirSync(path.join(root, 'inference/implementations')).sort(), ['ChatCompletionsProtocol.ets', 'HttpInferenceServer.ets', 'LlamaChatInferenceServer.ets', 'LlamaPrefixInferenceServer.ets', 'QwenChatTemplate.ets'])
+  assert.deepEqual(fs.readdirSync(path.join(root, 'inference/implementations')).sort(), ['ChatCompletionsProtocol.ets', 'HttpInferenceServer.ets', 'LlamaChatInferenceServer.ets'])
   for (const name of ['routing/CodeRequestRouter.ets', 'inference/InferenceServer.ets']) {
     const source = fs.readFileSync(path.join(root, name), 'utf8')
     assert.doesNotMatch(source, /PreparedData|ProductionRequest|LlamaEngine|NativeInferenceOptions|uiSelected|repairByEdit/)
@@ -26,7 +26,7 @@ const {OperationController} = loadVera('OperationCancellation')
   assert.doesNotMatch(inferenceContract, /class InferencePrefix|kind: string|text: string =/)
   for (const file of fs.readdirSync(path.join(root, 'pipelines'), {recursive: true}).filter(f => f.endsWith('.ets'))) {
     const source = fs.readFileSync(path.join(root, 'pipelines', file), 'utf8')
-    assert.doesNotMatch(source, /<\|im_start\|>|<\|im_end\|>|prefix\.kind|qwenProgramPrefix|HttpInferenceServer|LlamaPrefixInferenceServer|LlamaChatInferenceServer/)
+    assert.doesNotMatch(source, /<\|im_start\|>|<\|im_end\|>|prefix\.kind|qwenProgramPrefix|HttpInferenceServer|LlamaChatInferenceServer/)
   }
   const routerSource = fs.readFileSync(path.join(root, 'routing/CodeRequestRouter.ets'), 'utf8')
   assert.match(routerSource, /export interface Pipeline<Q extends CodeRequest<R>, R extends CodeResponse>/)

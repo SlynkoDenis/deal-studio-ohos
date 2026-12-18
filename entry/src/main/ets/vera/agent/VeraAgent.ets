@@ -188,7 +188,6 @@ export class PreparedBlockRequest {
   kinds: string[]
   prompt: string
   work: string
-  mode: string
   realData: boolean
   offset: number
   live: SketchLive[]
@@ -199,7 +198,6 @@ export class PreparedBlockRequest {
     this.kinds = request.kinds
     this.prompt = request.prompt
     this.work = request.work
-    this.mode = request.mode
     this.realData = request.realData
     this.offset = request.offset
     this.live = request.live
@@ -212,7 +210,6 @@ export class PreparedBlockRequest {
     request.kinds = snapshot.kinds
     request.prompt = snapshot.prompt
     request.work = snapshot.work
-    request.mode = snapshot.mode
     request.realData = snapshot.realData
     request.offset = snapshot.offset
     request.live = snapshot.live

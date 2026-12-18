@@ -688,9 +688,9 @@ probe.destinationHidden=hidden;probe.onDestinationHidden();assert.equal(probe.pa
      const method=declaration(source,'  private destinationShown(').replace('  private ','')
      const compiled=ts.transpileModule('class Probe { '+method+' }',{compilerOptions:{target:ts.ScriptTarget.ES2020},reportDiagnostics:true})
      assert.equal((compiled.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,page+' destinationShown syntax')
-     const events=[], settings={getMode(){return 'cloud'},getModel(){events.push('model');return 'fixture'},hasApiKey(){events.push('configured');return true}}
-     const Probe=new Function('settings','MODE_DEEPSEEK',compiled.outputText+';return Probe')(settings,'cloud'), probe=new Probe()
-     Object.assign(probe,{disposed:true,destinationHidden:true,mode:'cloud',generating:false,status:'',selectedModel:'',checkDeepSeek(){events.push('check')}})
+     const events=[], settings={getModel(){events.push('model');return 'fixture'},hasApiKey(){events.push('configured');return true}}
+     const Probe=new Function('settings',compiled.outputText+';return Probe')(settings), probe=new Probe()
+     Object.assign(probe,{disposed:true,destinationHidden:true,generating:false,status:'',selectedModel:'',checkDeepSeek(){events.push('check')}})
      probe.destinationShown();assert.equal(probe.destinationHidden,true);assert.deepEqual(events,[])
      probe.disposed=false;probe.destinationShown();assert.equal(probe.destinationHidden,false);assert(events.length>0)
      if(page==='Chat')assert.equal(probe.selectedModel,'fixture');else assert.deepEqual(events,['check'])
@@ -923,9 +923,9 @@ now=end
         const methods=['doRefine','setFullscreen','previewSnapshot','startNew','restoreBase'].map(name=>declaration(source,'  private '+(['doRefine','setFullscreen'].includes(name)?'async ':'')+name+'(').replace('  private ','')).join('\n')
         const code=ts.transpileModule('class Probe { '+methods+' }',{compilerOptions:{target:ts.ScriptTarget.ES2020},reportDiagnostics:true})
         assert.equal((code.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Generate field host syntax')
-        const events=[], mocks={WIDGET_ASK:'widget: ',MODE_DEEPSEEK:'cloud',TAB_PREVIEW:'preview',templateSelectEnabled:()=>true,settings:{hasSelector:()=>true,useLocalSelector:()=>false},VeraPreviewController:controller.constructor,VersionMetrics:loadVera('ProjectStore').VersionMetrics}
+        const events=[], mocks={WIDGET_ASK:'widget: ',TAB_PREVIEW:'preview',templateSelectEnabled:()=>true,settings:{hasSelector:()=>true,useLocalSelector:()=>false},VeraPreviewController:controller.constructor,VersionMetrics:loadVera('ProjectStore').VersionMetrics}
         const Probe=new Function(...Object.keys(mocks),code.outputText+';return Probe')(...Object.values(mocks)), host=new Probe()
-        Object.assign(host,{previewController:controller,disposed:false,refinePrompt:'  keep the draft  ',compiledSource:'fixture',generating:false,baseError:'',makeWidget:false,compositionJson:structural?'record':'',mode:'cloud',liveState:'stale snapshot',carriedState:'previous carry',cornerHidden:true,tab:'source',composerHidden:true,fullscreen:false,snapshotting:false,snapshotRequestId:0,runId:1,projectId:'fixture',baseVersionId:'version',compiledVbc2:'fixture',
+        Object.assign(host,{previewController:controller,disposed:false,refinePrompt:'  keep the draft  ',compiledSource:'fixture',generating:false,baseError:'',makeWidget:false,compositionJson:structural?'record':'',liveState:'stale snapshot',carriedState:'previous carry',cornerHidden:true,tab:'source',composerHidden:true,fullscreen:false,snapshotting:false,snapshotRequestId:0,runId:1,projectId:'fixture',baseVersionId:'version',compiledVbc2:'fixture',
          refineWithModel(ask){events.push(['model',ask,this.carriedState])},tryStructuralEdit(ask){events.push(['structural',ask,this.carriedState])}})
          host.versionCount=()=>3
          return {host,events,onStateSnapshot:host.previewSnapshot(controller)}
@@ -2331,7 +2331,7 @@ const f=await fieldProbe(), {probe,first}=f
    const cpp=fs.readFileSync(path.join(root,'entry/src/main/cpp/napi_llama.cpp'),'utf8')
    const typings=fs.readFileSync(path.join(nativeDir,'index.d.ts'),'utf8')
    const nativeNames=[...cpp.matchAll(/\{"(llama\w+)", nullptr,/g)].map(m=>m[1]).sort()
-   assert.equal(nativeNames.length,13)
+   assert.equal(nativeNames.length,9)
    assert.deepEqual([...typings.matchAll(/export const (llama\w+):/g)].map(m=>m[1]).sort(),nativeNames)
    const pkg=JSON.parse(fs.readFileSync(path.join(nativeDir,'oh-package.json5'),'utf8'))
    assert.equal(pkg.name,'libllama.so');assert.equal(pkg.types,'./index.d.ts')

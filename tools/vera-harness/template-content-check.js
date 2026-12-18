@@ -47,7 +47,7 @@ const reply = JSON.stringify({
 deepseek.extractTemplateContent = async () => reply
 ;(async () => {
   const kinds = ['timeline', 'checklist']
-  const filled = await fillSectionsContent(kinds, 'trip day', 'deepseek')
+  const filled = await fillSectionsContent(kinds, 'trip day')
   assert.match(filled.note, /s1_steps=5/); assert.match(filled.note, /s2_items=3/)
   const globals = new Map([['__THEME__', 'clean'], ['__HEADER_STYLE__', 'default'], ['__BANNER_SECTION__', 'hide'], ['__TITLE__', 'Trip day']])
   const source = composeProgram(kinds, globals, withSlots(kinds, filled.instanceValues))
@@ -55,7 +55,7 @@ deepseek.extractTemplateContent = async () => reply
   compileVeraSource(source)
   // a model that answers nothing still yields a program that compiles
   deepseek.extractTemplateContent = async () => null
-  const empty = await fillSectionsContent(['search_list', 'data_table', 'timeline', 'checklist'], 'x', 'deepseek')
+  const empty = await fillSectionsContent(['search_list', 'data_table', 'timeline', 'checklist'], 'x')
   assert.match(empty.note, /no response/)
   compileVeraSource(composeProgram(['search_list', 'data_table', 'timeline', 'checklist'], globals, withSlots(['search_list', 'data_table', 'timeline', 'checklist'], empty.instanceValues)))
   // record_log's labels are people when the request has people settle costs, and categories when it asks for a breakdown: the

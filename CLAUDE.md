@@ -136,7 +136,7 @@ they are answered by the configured cloud model instead of TypeSafe, reusing the
 same `apiBase` / `apiModel` / `cloudKey`.
 
 `--ps localModel 1` answers every one of those requests on the phone instead (`--ps localModel 0` goes back; also
-the gear > **On-device model**): the model `rawfile/local-model.json` describes, run by llama.cpp on the CPU, now
+the gear > Writer > the option marked **On the phone**): the model `rawfile/local-model.json` describes, run by llama.cpp on the CPU, now
 VERA v2, Qwen3.5-0.8B fine-tuned on vera-tuning's data/v2 with its `refine` and `repair` LoRA adapters (Hugging Face
 `egavrin/vera-v2-qwen3.5-0.8b-base`, pinned to one revision; 529 + 2 x 20 MB, downloaded once into `{filesDir}/models` and
 checked against their SHA-256). A new model, or one published elsewhere, is a change of that file only: name, label, chat
@@ -164,10 +164,6 @@ program written again after failed edits is offered only by a model with `rewrit
 splits through transformers too and needs the same bytes), `local-model-check.js`, and the native side on the host
 against a real GGUF: `cmake -S tools/llama-chat-test -B /tmp/llama-chat-test-build && cmake --build
 /tmp/llama-chat-test-build -j && /tmp/llama-chat-test-build/llama_chat_test MODEL.gguf` (with `REFINE=A.gguf REPAIR=B.gguf`, adapters of that model too).
-
-The same goes for `vera-server`, if the Server generation mode is wanted:
-`--ps veraServer http://host:port`. None of these has a default, and none
-belongs in the source.
 
 Development launch parameters are ignored when another app starts the ability; only native callers such as `hdc shell aa start` are honoured (see `LaunchTrust.ets`).
 

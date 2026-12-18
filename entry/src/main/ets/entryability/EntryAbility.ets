@@ -244,7 +244,6 @@ export default class EntryAbility extends UIAbility {
     this.extractLocalModel(want)
     this.extractExaKey(want)
     this.extractReasoningEffort(want)
-    this.extractServerUrl(want)
     this.extractProbe(want)
     this.extractSdkProbe(want)
     this.extractSdkSearchProbe(want)
@@ -479,21 +478,6 @@ export default class EntryAbility extends UIAbility {
     settings.init(this.context.filesDir)
     if (!settings.useLocalModel() || localModelPresent()) { return }
     downloadLocalModel(this.context, (status: string): void => { hilog.info(DOMAIN, 'VERA', status) })
-  }
-
-  /**
-   * Where vera-server lives, given the same way as the key:
-   *     --ps veraServer http://host:port
-   */
-  private extractServerUrl(want: Want): void {
-    let params = want.parameters as Record<string, Object>
-    let url = params['veraServer']
-    if (url === null || url === undefined || typeof url !== 'string') { return }
-    let text = (url as string).trim()
-    if (text.length === 0) { return }
-    settings.init(this.context.filesDir)
-    settings.setServerUrl(text)
-    hilog.info(DOMAIN, 'VERA', 'vera-server address updated from launch parameter')
   }
 
   /**

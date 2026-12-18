@@ -1,11 +1,7 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
 const root=path.resolve(__dirname,'../../entry/src/main/ets')
-const allowed=new Map([
-  ['vera/codewriter/inference/implementations/LlamaPrefixInferenceServer.ets',1],
-  // This is display content (no source/bytecode), not a coding operation.
-  ['vera/VeraTemplateContent.ets',1]
-])
+const allowed=new Map()
 let calls=0
 function scan(dir){for(const row of fs.readdirSync(dir,{withFileTypes:true})){
   const file=path.join(dir,row.name)
@@ -21,5 +17,5 @@ function scan(dir){for(const row of fs.readdirSync(dir,{withFileTypes:true})){
   }
 }}
 scan(root)
-assert.equal(calls,2,'Audit allowlist changed; classify every new inference caller')
-console.log('PASS production code-writing bypass audit; tools remain in workflow; native inference only in inference server')
+assert.equal(calls,0,'Audit allowlist changed; classify every new inference caller')
+console.log('PASS production code-writing bypass audit; tools remain in workflow')

@@ -84,11 +84,6 @@ export function writeText(path: string, content: string): void {
   }
 }
 
-/** How a new app is generated: a cloud model, vera-server, or the model on the phone. */
-export const MODE_DEEPSEEK: string = 'deepseek'
-export const MODE_SERVER: string = 'server'
-export const MODE_LOCAL: string = 'local'
-
 export const SELECTOR_TYPESAFE: string = 'typesafe'
 export const SELECTOR_LLM: string = 'llm'
 export const SELECTOR_LOCAL: string = 'local'
@@ -98,16 +93,6 @@ export class SettingsStore {
   private apiKey: string = ''
   private model: string = DEFAULT_DEEPSEEK_MODEL
   private baseUrl: string = DEFAULT_DEEPSEEK_BASE_URL
-  /**
-   * Where vera-server lives, for the Server generation mode.
-   *
-   * There is no default. It used to be one person's machine written into the
-   * source -- a bare address that meant nothing to anyone else and had no
-   * business in a shared repository. Supply it the way the key is supplied and
-   * it is remembered; leave it out and Server mode simply says it is not
-   * configured.
-   */
-  private serverUrl: string = ''
   /**
    * The TypeSafe key, for the step that picks which intents a request needs.
    *
@@ -146,8 +131,6 @@ export class SettingsStore {
    * `--ps localModel 1` / `--ps localModel 0`, or the switch in Settings. The cloud key is not needed while it is on.
    */
   private localModel: string = ''
-  /** MODE_DEEPSEEK, MODE_SERVER or MODE_LOCAL; chosen on the Settings page and kept. */
-  private mode: string = MODE_DEEPSEEK
   private loaded: boolean = false
 
   init(filesDir: string): void {
@@ -171,7 +154,6 @@ export class SettingsStore {
         this.apiKey = (obj['apiKey'] as string) || ''
         this.model = (obj['model'] as string) || DEFAULT_DEEPSEEK_MODEL
         this.baseUrl = (obj['baseUrl'] as string) || DEFAULT_DEEPSEEK_BASE_URL
-        this.serverUrl = (obj['serverUrl'] as string) || ''
         this.selectorKey = (obj['selectorKey'] as string) || ''
         this.exaKey = (obj['exaKey'] as string) || ''
         this.reasoningEffort = (obj['reasoningEffort'] as string) || ''
@@ -180,8 +162,6 @@ export class SettingsStore {
         this.selectorMode = selector === SELECTOR_LOCAL || selector === SELECTOR_LLM || selector === SELECTOR_TYPESAFE ?
           selector : (this.jevProxy.length > 0 ? SELECTOR_LLM : SELECTOR_TYPESAFE)
         this.localModel = (obj['localModel'] as string) || ''
-        let mode = (obj['mode'] as string) || ''
-        this.mode = mode === MODE_SERVER || mode === MODE_LOCAL ? mode : MODE_DEEPSEEK
       } catch (_e) {}
     }
     this.loaded = true
@@ -193,14 +173,12 @@ export class SettingsStore {
     obj['apiKey'] = this.apiKey
     obj['model'] = this.model
     obj['baseUrl'] = this.baseUrl
-    obj['serverUrl'] = this.serverUrl
     obj['selectorKey'] = this.selectorKey
     obj['exaKey'] = this.exaKey
     obj['reasoningEffort'] = this.reasoningEffort
     obj['jevProxy'] = this.jevProxy
     obj['selectorMode'] = this.selectorMode
     obj['localModel'] = this.localModel
-    obj['mode'] = this.mode
     try { writeText(this.path(), JSON.stringify(obj)) } catch (_e) {}
   }
 
@@ -227,30 +205,6 @@ export class SettingsStore {
     this.save()
   }
 
-  getMode(): string {
-    if (!this.loaded) { this.load() }
-    return this.mode
-  }
-
-  setMode(mode: string): void {
-    if (!this.loaded) { this.load() }
-    if (mode !== MODE_DEEPSEEK && mode !== MODE_SERVER && mode !== MODE_LOCAL) { return }
-    this.mode = mode
-    this.save()
-  }
-
-  getServerUrl(): string {
-    if (!this.loaded) { this.load() }
-    return this.serverUrl
-  }
-
-  hasServerUrl(): boolean { return this.getServerUrl().length > 0 }
-
-  setServerUrl(url: string): void {
-    if (!this.loaded) { this.load() }
-    this.serverUrl = url
-    this.save()
-  }
 
   getSelectorKey(): string {
     if (!this.loaded) { this.load() }
@@ -367,12 +321,12 @@ export class SettingsStore {
   }
 
   /**
-   * Whether the configured endpoint is dashscope, where the candidate models
-   * live. The picker is shown only when this is true, so the candidates are
-   * always offered against the endpoint that actually fronts them.
+   * Whether the configured cloud endpoint is dashscope, where the candidate
+   * models live. The picker is shown only when this is true, so the candidates
+   * are always offered against the endpoint that actually fronts them. The
+   * model on the phone does not change it: the plan is still the cloud's.
    */
   isDashscopeProvider(): boolean {
-    if (this.useLocalModel()) { return false }
     return this.getBaseUrl().indexOf('aliyuncs.com') >= 0
   }
 
@@ -421,7 +375,7 @@ export class SettingsStore {
 
   /**
    * A short, human-friendly name for the configured cloud provider, derived from
-   * the base URL host so the Generate UI's mode chip shows what is actually
+   * the base URL host so the Generate UI's provider chip shows what is actually
    * configured (e.g. "DashScope", "OpenAI") rather than the hardcoded
    * "DeepSeek" the cloud path used to say. Falls back to the bare host when no
    * known host matches, so a self-hosted or uncommon endpoint still reads as
@@ -429,6 +383,11 @@ export class SettingsStore {
    */
   providerLabel(): string {
     if (this.useLocalModel()) { return 'On-device' }
+    return this.cloudProviderLabel()
+  }
+
+  /** providerLabel() for the cloud model, whether or not the model on the phone stands in for it (a new screen's plan is the cloud's). */
+  cloudProviderLabel(): string {
     let url = this.getBaseUrl()
     if (url.indexOf('deepseek.com') >= 0) { return 'DeepSeek' }
     if (url.indexOf('dashscope.aliyuncs.com') >= 0 || url.indexOf('aliyuncs.com') >= 0) { return 'DashScope' }
@@ -447,12 +406,20 @@ export class SettingsStore {
   }
 
   /** 'sk-...abcd' — enough to tell whether the key arrived, useless if leaked. */
-  maskedKey(): string {
-    let key = this.getApiKey()
-    if (key.length === 0) { return '(no key)' }
-    if (key.length <= 7) { return 'sk-...' }
-    return key.substring(0, 3) + '...' + key.substring(key.length - 4)
-  }
+  maskedKey(): string { return maskKey(this.getApiKey()) }
+
+  /** maskedKey() for the TypeSafe key. */
+  maskedSelectorKey(): string { return maskKey(this.getSelectorKey()) }
+
+  /** maskedKey() for the Exa key. */
+  maskedExaKey(): string { return maskKey(this.getExaKey()) }
+}
+
+/** The first three and last four characters of a key: the only form of one ever shown or logged. */
+function maskKey(key: string): string {
+  if (key.length === 0) { return '(no key)' }
+  if (key.length <= 7) { return 'sk-...' }
+  return key.substring(0, 3) + '...' + key.substring(key.length - 4)
 }
 
 export const settings: SettingsStore = new SettingsStore()

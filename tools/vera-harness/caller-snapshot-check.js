@@ -46,7 +46,7 @@ function deferred() {
 class Data {}
 const Generate = load('GeneratePage', ['doRefine', 'refineWithModel', 'setFullscreen', 'openWhole', 'showAgent', 'send',
   'hasResult', 'stopGeneration', 'aboutToDisappear'], {
-  WIDGET_ASK: 'Widget: ', MODE_DEEPSEEK: 'cloud', MODE_SERVER: 'server', MAX_RETRIES: 3, TAB_PREVIEW: 'preview',
+  WIDGET_ASK: 'Widget: ', MAX_RETRIES: 3, TAB_PREVIEW: 'preview',
   templateSelectEnabled: () => false, surfaceRouteEnabled: () => false, refineEditEnabled: () => false, drawsSurface: () => false,
   settings: {useLocalSelector: () => false}, SourceDelta: Data, READY_NOTE_MS: 3000, trace() {}, setTimeout: () => 1, clearTimeout() {}
 })
@@ -58,7 +58,7 @@ function generate() {
     projectId: 'project', baseVersionId: 'v1', compiledSource: 'source', compiledVbc2: 'program',
     previewController: {flushAndSnapshot() { calls.capture++; return gate.promise }},
     baseError: '', refinePrompt: 'change', carriedState: 'old', liveState: 'callback-state',
-    compositionJson: '', makeWidget: false, mode: 'cloud', draft: 'change', chipLabel: '', rewriting: false,
+    compositionJson: '', makeWidget: false, draft: 'change', chipLabel: '', rewriting: false,
     runOnOpen: false, fullscreen: false, readyNote: false, readyNoteTimer: -1, status: 'Ready',
     activeOperation: {cancel() {}, isCancelled: () => false}, pageLife: {cancel() {}}, keyboardWindow: null,
     prepareRequest() {}, beginOperation() { return this.activeOperation }, resetRunMetrics() {}, startRun() {},

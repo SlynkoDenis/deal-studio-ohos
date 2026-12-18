@@ -4,21 +4,12 @@
  * which sections are chosen, and a failure here never falls through to normal generation -- each field just
  * keeps its literal default.
  *
- * Mode-aware, matching GeneratePage.ets's three generation modes:
- *  - 'deepseek': a real HTTP call via DeepSeekEngine.extractTemplateContent
- *    (thinking off, small maxTokens, defensive JSON extraction, never throws).
- *  - 'local': a real one-shot call into the already-loaded on-device model
- *    via LlamaEngine's synchronous generate(), no network.
- *  - 'server': skipped outright -- Server mode's only primitive is the
- *    whole-program /compile endpoint, deliberately independent of any
- *    DeepSeek key, so there is nothing narrower to call into.
- * ChatPage.ets has no mode switch (always DeepSeek-cloud) and always passes
- * 'deepseek'.
+ * The call is DeepSeekEngine.extractTemplateContent (thinking off, small maxTokens, defensive JSON extraction,
+ * never throws), unless the caller passes a content model of its own.
  */
 
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { ContentFieldSpec, ListFieldSpec, FragmentSpec, fragments } from './VeraTemplates'
-import { GenerateRequest, engine } from './LlamaEngine'
 import { deepseek } from './DeepSeekEngine'
 
 export class ContentFillResult {
@@ -317,16 +308,6 @@ export function parseContentResponse(raw: string | null, fields: ContentFieldSpe
   return new ContentFillResult(values, 'content: ' + notes.join(' '))
 }
 
-function fillContentLocal(systemPrompt: string, userPrompt: string, maxTokens: number): string | null {
-  let request = new GenerateRequest()
-  request.systemPrompt = systemPrompt
-  request.userPrompt = userPrompt
-  request.maxTokens = maxTokens
-  request.temperature = 0.2
-  let result = engine.generate(request, (_t: string): void => {})
-  return result.text.length > 0 ? result.text : null
-}
-
 /**
  * One content field flattened for a single-call, multi-slot composed request: `token` is still
  * the field's generic form (containing "IDX" for a per-slot field, or the literal "__TITLE__" for
@@ -400,7 +381,7 @@ export function blockDefaults(kind: string): Map<string, string> {
 }
 
 /** `ask`, when given, is the content model to ask instead of the app's DeepSeek engine (the host harness passes its own). */
-export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, mode: string, searchText: string = '',
+export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, searchText: string = '',
     ask: ContentAsk | null = null, cancellation?: OperationCancellation): Promise<SectionContentFillResult> {
   throwIfCancelled(cancellation)
   let flat: FlatContentField[] = []
@@ -426,23 +407,13 @@ export async function fillSectionsContent(chosenKinds: string[], userPrompt: str
   let instanceValues: Map<string, string>[] = []
   for (let i = 0; i < chosenKinds.length; i++) { instanceValues.push(new Map<string, string>()) }
 
-  if (mode === 'server') {
-    for (let f of flat) {
-      if (f.slotIndex === -1) { globalValues.set(f.token, f.fallback) } else { instanceValues[f.slotIndex].set(f.token, f.fallback) }
-    }
-    for (let list of lists) { instanceValues[list.slotIndex].set(list.spec.token, expandListRows(undefined, list.spec).text) }
-    return new SectionContentFillResult(globalValues, instanceValues, 'content=default(server mode)')
-  }
-
   let asSpecs: ContentFieldSpec[] = []
   for (let f of flat) { asSpecs.push(new ContentFieldSpec(f.token, f.jsonKey, f.fallback, f.hint, f.maxLength, f.numeric)) }
   let prompt = buildContentPrompt(asSpecs, searchText, lists)
   let budget = 220 + 160 * lists.length
   throwIfCancelled(cancellation)
-  let raw: string | null = mode === 'local'
-    ? fillContentLocal(prompt, userPrompt, budget)
-    : (ask !== null ? await ask(prompt, userPrompt, budget) :
-      await deepseek.extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation))
+  let raw: string | null = ask !== null ? await ask(prompt, userPrompt, budget) :
+    await deepseek.extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation)
   throwIfCancelled(cancellation)
 
   let parsed: Record<string, Object> = {}

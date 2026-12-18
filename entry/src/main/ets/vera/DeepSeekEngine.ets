@@ -12,9 +12,8 @@ import { toolSchemas } from './codewriter/tools/AppToolDeclarations'
  * key. Responses stream as Server-Sent Events, one 'data: {...}' line per
  * chunk, terminated by 'data: [DONE]'.
  *
- * Unlike llama.cpp there is no GBNF grammar to constrain decoding, so vera.gbnf
- * is unused here and the output goes through extractVeraSource() in case the
- * model wraps the program in a markdown fence anyway.
+ * Nothing constrains decoding, so the output goes through extractVeraSource()
+ * in case the model wraps the program in a markdown fence.
  *
  * Two tools: find_sdk_function, an embedding
  * search over interface_sdk-js (VeraSdkEmbeddingCache.ets); and

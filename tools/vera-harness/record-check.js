@@ -113,12 +113,12 @@ const runs = source => smokeRun(compileVeraSource(source)) === ''
   // End to end: the structural edit of a served screen, with no model, rebuilds and runs; the one it cannot do goes back to the model.
   {
     const select = async () => Object.assign(new rec.CompositionEdit(), {op: rec.OP_ADD, kind: 'note', note: 'edit=add_block kind=note'})
-    const done = await rec.editComposition('add a note', tipping.record, 'server', select)
+    const done = await rec.editComposition('add a note', tipping.record, select)
     assert.equal(done.applied, true, done.note)
     assert.ok(done.source.includes('function view('))
     assert.ok(done.vbc2.length > 0)
     assert.deepEqual(done.composition.kinds().slice(-1), ['note'])
-    const none = await rec.editComposition('make it bigger', tipping.record, 'server', async () => new rec.CompositionEdit())
+    const none = await rec.editComposition('make it bigger', tipping.record, async () => new rec.CompositionEdit())
     assert.equal(none.applied, false)
   }
 
