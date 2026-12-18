@@ -103,7 +103,8 @@ const LOCAL_SEARCH_LIMIT = 8
  */
 export const SEARCH_MIN_SCORE: number = 0.64
 /**
- * The floor for a second look, when the first found nothing for a need the plan says the phone does (AgentAppHost.ets).
+ * The floor for a second look, when the first found nothing for a need the plan says the phone does, or for a change to a
+ * section or a program (AgentAppHost.ets, AgentSectionEdit.ets, AgentSurfaceEdit.ets).
  * The same measurement is what sets it: at 0.60 the two working capabilities the cutoff dropped come back (a notification
  * at 0.632, a tone player at 0.630) and 80 of the 86 calls are found, at the price of ~20 candidates for a need with
  * nothing to call -- a price only a need with nothing found pays here, and the writer calls nothing it was not shown.

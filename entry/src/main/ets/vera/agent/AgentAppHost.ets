@@ -70,7 +70,7 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
     let pool = poolTargetsIfBuilt()
     return pool === null || pool.has(target)
   }
-  host.lookup = async (need: string, phone: boolean = false): Promise<string> => {
+  host.lookup = async (need: string, again: boolean = false): Promise<string> => {
     checkAgent(host)
     let asked = need.substring(0, 300)
     // What the search waits for (its model's download on the first start), then, once it is ready (''), the route's own
@@ -87,10 +87,12 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
       let intent = await discoveryToolResult('find_intent_function', asked, 0, operation, waiting)
       traceLookup('find_intent_function', asked, intent)
       let text = lookupText(sdk, intent)
-      // Nothing near a need the plan says the phone does: ask again just under the cutoff (SEARCH_MIN_SCORE_AGAIN), which
-      // is where the measurement found working capabilities sitting. The writer is asked once per need and never looks
-      // again, so an empty answer here is the end of it; for every other need the cutoff stands, noise and all.
-      if (text.length === 0 && phone) {
+      // Nothing near a need the plan says the phone does, or near a change (AgentSectionEdit.ets, AgentSurfaceEdit.ets):
+      // ask again just under the cutoff (SEARCH_MIN_SCORE_AGAIN), which is where the measurement found working
+      // capabilities sitting. The writer is asked once and never looks again, so an empty answer here is the end of it;
+      // for every other need the cutoff stands, noise and all. The on-device model's shorter lists hold on both asks
+      // (LOCAL_SEARCH_LIMIT: 8 of each, not 16).
+      if (text.length === 0 && again) {
         sdk = await discoveryToolResult('find_sdk_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN)
         traceLookup('find_sdk_function', asked, sdk)
         checkAgent(host)

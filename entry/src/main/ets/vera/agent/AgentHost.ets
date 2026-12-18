@@ -73,9 +73,10 @@ export class AgentHost {
   /**
    * The phone's functions for something the phone or another app is to do: what find_intent_function and find_sdk_function
    * answer for the need, as text with each result's call; '' when nothing can be looked up (then nothing is called).
-   * `phone` is a need the plan says the phone does: one of those, with nothing found, is asked again just under the cutoff.
+   * `again` asks a second time just under the cutoff when the first look found nothing: for a need the plan says the phone
+   * does, and for a change, which is looked up once and never again.
    */
-  lookup: (need: string, phone: boolean) => Promise<string> = async (_need: string, _phone: boolean): Promise<string> => ''
+  lookup: (need: string, again: boolean) => Promise<string> = async (_need: string, _again: boolean): Promise<string> => ''
   /**
    * Whether a target a section already calls is still on this phone: an SDK function with an adapter, an intent the phone
    * still has. A section being changed keeps only those calls (AgentCustom.ets). Every target, for a host that cannot tell.

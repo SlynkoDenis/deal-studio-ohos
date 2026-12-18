@@ -510,6 +510,25 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.doesNotMatch(r.source, new RegExp(alarm))
     assert.match(r.source, /ui\.InsetBanner\("warning", "Part of this app could not be built"/)
   }
+  // A change is looked up once and the writer never asks again, so an empty first look is asked again just under the
+  // cutoff, as a need the plan says the phone does is (AgentAppHost.ets): the program written again, and a section edited.
+  {
+    const {rewriteProgram} = loadVera('agent/AgentSurfaceEdit')
+    const {prepareSectionEdit, writtenSectionAt} = loadVera('agent/AgentSectionEdit')
+    const asked = []
+    const {host} = replayHost('tip')
+    host.language = 'VERA-L'
+    host.lookup = async (need, again) => { asked.push([need, again]); return '' }
+    host.handleCodeRequest = async () => { throw Error('stop after the lookup') }
+    await rewriteProgram('program 0.1\nstate {}\n', 'buzz when the timer ends', 'a timer', host).catch(() => {})
+    // One written section is all prepareSectionEdit reads before it looks the change up (writtenSectionAt).
+    const written = {blocks: [{kind: 'custom', literal: {}}]}
+    assert.equal(writtenSectionAt(written), 0)
+    await prepareSectionEdit(written, 'buzz when the timer ends', 'a timer', host).catch(() => {})
+    assert.equal(asked.length, 2, require('util').inspect(asked))
+    assert.ok(asked.every(([, again]) => again === true),
+      'a change asks again when nothing is near: ' + require('util').inspect(asked))
+  }
   // A figure the plan works out by its own formula reads only the screen's numbers: no phone functions are looked up for
   // it, and the request carries none; every other need is looked up as before.
   {
