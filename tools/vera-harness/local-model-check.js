@@ -114,7 +114,8 @@ const run = async () => {
     native.replies.push({text:'<cannot>not available</cannot>'})
     const result=await deepseek.codeRequestHandler()(req)
     assert.equal(result.text,'<cannot>not available</cannot>')
-    assert.equal(native.params.at(-1).adapter,'refine')
+    // A program edit would go to the refine adapter (TrainedProgramEditPipeline); VERA v3 has none, so to the model itself.
+    assert.equal(native.params.at(-1).adapter,'')
     assert.ok(native.prompts.at(-1).includes('You change a VERA-L program as the person asks.'))
     assert.ok(!native.prompts.at(-1).includes('\nLANGUAGE'))
     assert.equal(result.metadata.provider,'local-code-v2')
@@ -146,8 +147,14 @@ const run = async () => {
     assert.ok(!native.prompts.at(-1).includes('BASE LANGUAGE'))
     const opts=new InferenceOptions(25);opts.modelAdapter='repair'
     const prompt=inferencePrompt('ALREADY PREPARED','repair request')
+    // VERA v3 has no adapters, so asking for one is refused; the framing is still the same with a release that has them.
+    await assert.rejects(new LlamaChatInferenceServer().complete(prompt,opts),/not installed: repair/)
+    const {LOCAL_MODEL:release}=loadVera('LocalModelConfig')
+    const shipped=release.adapters
+    release.adapters=[{name:'refine',file:'r.gguf'},{name:'repair',file:'p.gguf'}]
     native.replies.push({text:'candidate'})
     const nativeSuffix=await new LlamaChatInferenceServer().complete(prompt,opts)
+    release.adapters=shipped
     let hostBody
     const host=require('./trained-local-inference').trainedLocalInference({endpoint:'http://127.0.0.1:1/v1',contextTokens:16384,adapters:{refine:0,repair:1},
       post:async(url,body)=>{if(url.endsWith('/tokenize')){assert.equal(body.content,native.prompts.at(-1));return {tokens:[1,2]}}hostBody=body;return {content:'candidate',stop_type:'eos',tokens_evaluated:100,tokens_predicted:7,tokens_cached:40,timings:{prompt_ms:5,predicted_ms:6}}}})
@@ -270,7 +277,7 @@ const run = async () => {
     const app = loadVera('agent/AgentAppContract')
     const {languageWith} = loadVera('agent/AgentSurface')
     const refine = loadVera('VeraWidgetRefine')
-    const custom = loadVera('agent/AgentCustom')
+    const custom = require('./codeask-test-loader').loadVera('agent/AgentCustom')  // writeSection with a text ask
     const L = 'LANG head\nUI constructors (all return ui.View):\n  ui.Column\nClock -- time.\nLANG tail'
     // Every system prompt the section writer builds (writeSection): plain, with phone functions, as one app (pages, tabs).
     const systems = []
@@ -317,6 +324,19 @@ const run = async () => {
       await local.localChatBody({messages: [{role: 'system', content: systems[0]}, {role: 'user', content: 'Request: x'}]})
       const want = formOnly ? lp.LOCAL_SECTION_SYSTEM.trim() : systems[0].slice(L.length).trim()
       assert.ok(native.prompts.at(-1).startsWith('<|im_start|>system\n' + want + '<|im_end|>'), 'the model is sent the cut prompt')
+    }
+    // The codewriter's trained pipelines (what the phone's own writer runs) send the same form, by the release's formOnly.
+    {
+      const {trainedModelPipelines} = loadVera('codewriter/routing/implementations/TrainedModelRouter')
+      const {SectionInitialRequest, SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
+      for (const formOnly of [false, true]) {
+        let sent = null
+        const inference = {complete: async prefix => { sent = prefix.messages[0].content; return {text: 'x', finishReason: 'stop', toolCalls: []} }}
+        const req = Object.assign(new SectionInitialRequest(300), {section: Object.assign(new SectionWriterRequest(), {language: L, prompt: 'p', needs: ['n'], program: 'x'})})
+        await trainedModelPipelines(false, [], false, formOnly).sectionInitial.handle(req, inference)
+        // Without it, the cloud's system with the language cut out: the form and every rule after it.
+        assert.ok(formOnly ? sent === lp.LOCAL_SECTION_SYSTEM : sent.startsWith(SECTION_FORMAT) && sent.length > lp.LOCAL_SECTION_SYSTEM.length, 'formOnly ' + formOnly)
+      }
     }
     LOCAL_MODEL.formOnly = false
     assert.equal(lp.localMessages([{role: 'system', content: systems[3]}, {role: 'user', content: 'x'}])[0].content, systems[3].slice(L.length).trimStart())
