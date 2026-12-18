@@ -1,8 +1,6 @@
 import { copyText } from '../components/Clipboard'
 import { common } from '@kit.AbilityKit'
 import { KeyboardAvoidMode, window } from '@kit.ArkUI'
-import { fileIo as fs } from '@kit.CoreFileKit'
-import { request } from '@kit.BasicServicesKit'
 import { Version, VersionMetrics, store } from '../vera/ProjectStore'
 import { AppRouteParams, returnToLibrary } from '../vera/AppNavigation'
 import { formBindings, refreshFormBindings } from '../vera/FormBindings'

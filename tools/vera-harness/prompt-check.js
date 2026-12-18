@@ -257,10 +257,10 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     c.previewController.attach(async()=>'');
     const host={filesDir:'/fixture',resourceManager:{}};
     c.getUIContext=()=>({getHostContext:()=>host,animateTo:(options,update)=>update(),getPromptAction:()=>({showToast:toast=>toasts.push(toast)})});
-    Object.assign(c,{resourcesLoaded:true,runOnOpen:false,projectId:'',baseVersionId:'',baseVersionNumber:0,nextVersionNumber:1,savedVbc2:'',naming:false,saveName:'',iconsOpen:false,leaveAfterSave:false,closing:false,pendingBase:null,acceptedBase:null,versions,projects,toasts,scrollEdges,scroller:{scrollEdge:edge=>scrollEdges.push(edge)},pathStack:{pop(){}},activeOperation:new OperationController(),pageLife:new OperationController(),skillText:'',promptTemplate:skill,surfaceGuide:'',liveState:'',stages:[],sideCalls:[],disposed:false,keyboardWindow:null,lastRequest:'',questionText:'',questionOptions:[],questionFallback:0,answerQuestion:null,attempt:1,systemPrompt:skill,uiSelected:[],grammar:'',previousSource:'',failedSource:'',
+    Object.assign(c,{resourcesLoaded:true,runOnOpen:false,projectId:'',baseVersionId:'',baseVersionNumber:0,nextVersionNumber:1,savedVbc2:'',naming:false,saveName:'',iconsOpen:false,leaveAfterSave:false,closing:false,pendingBase:null,acceptedBase:null,versions,projects,toasts,scrollEdges,scroller:{scrollEdge:edge=>scrollEdges.push(edge)},pathStack:{pop(){}},activeOperation:new OperationController(),pageLife:new OperationController(),skillText:'',promptTemplate:skill,surfaceGuide:'',liveState:'',stages:[],sideCalls:[],disposed:false,keyboardWindow:null,lastRequest:'',questionText:'',questionOptions:[],questionFallback:0,answerQuestion:null,attempt:1,systemPrompt:skill,uiSelected:[],previousSource:'',failedSource:'',
       attempts:[],compiledVbc2:'',cancelRequested:false,completionBase:'',completionBaseVbc2:'',completionComposition:'',compositionJson:'',templateKinds:[],modelWrote:false,runId:0,prompt:'',refinePrompt:'',repairByEdit:true,genStartTime:Date.now(),generatedSource:'',generating:true,
       snapshotRequestId:0,snapshotting:false,
-      runMetrics:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},runModelCalls:0,metricTotals:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},metricRunId:-1,metricMode:'',metricModel:'',metricPriced:false,metricRates:[0,0,0],metricSeenSideCalls:new Set(),metricPendingRuns:new Set(),metricStaleRuns:new Set(),
+      runMetrics:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},runModelCalls:0,metricTotals:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},metricRunId:-1,metricModel:'',metricPriced:false,metricRates:[0,0,0],metricSeenSideCalls:new Set(),metricPendingRuns:new Set(),metricStaleRuns:new Set(),
       requestHistory:'',pendingHistory:'',pendingRequest:'',acceptedRequest:'',acceptedComposition:'',acceptedOrigin:'',acceptedMetrics:null,compiledSource:'',totalMs:0,baseError:''});
     c.addToProgram=()=>{};c.currentRun=()=>null;c.startRun=()=>{};
     const runAttempt=c.runAttempt,callModel=c.callModel;
@@ -300,7 +300,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     c.metricRunId=17;c.metricSeenSideCalls.add(c.sideCalls[0]);c.metricPendingRuns.add(17);c.metricStaleRuns.add(16);
     c.program={runs:2,attempts:4,ms:3456,llmMs:3000,compileMs:456,inputTokens:101,cacheHitTokens:61,outputTokens:23};c.runs=[{request:'Accepted run'}];
     const totals=c.metricTotals,accepted=structuredClone(acceptedState(c)),program=structuredClone(c.program),runs=structuredClone(c.runs);
-    const tracked={metricRunId:c.metricRunId,metricMode:c.metricMode,metricModel:c.metricModel,metricPriced:c.metricPriced,metricRates:[...c.metricRates],
+    const tracked={metricRunId:c.metricRunId,metricModel:c.metricModel,metricPriced:c.metricPriced,metricRates:[...c.metricRates],
       metricSeenSideCalls:[...c.metricSeenSideCalls],metricPendingRuns:[...c.metricPendingRuns],metricStaleRuns:[...c.metricStaleRuns]};
     const before=structuredClone(totals),owner=c.activeOperation,run=c.runId;
     for(let i=0;i<2;i++){

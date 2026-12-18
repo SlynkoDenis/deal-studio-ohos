@@ -321,12 +321,12 @@ export class SettingsStore {
   }
 
   /**
-   * Whether the configured endpoint is dashscope, where the candidate models
-   * live. The picker is shown only when this is true, so the candidates are
-   * always offered against the endpoint that actually fronts them.
+   * Whether the configured cloud endpoint is dashscope, where the candidate
+   * models live. The picker is shown only when this is true, so the candidates
+   * are always offered against the endpoint that actually fronts them. The
+   * model on the phone does not change it: the plan is still the cloud's.
    */
   isDashscopeProvider(): boolean {
-    if (this.useLocalModel()) { return false }
     return this.getBaseUrl().indexOf('aliyuncs.com') >= 0
   }
 

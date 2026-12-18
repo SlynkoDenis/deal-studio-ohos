@@ -99,7 +99,7 @@ the box empty -- "What should the widget show?" -- and the **Widget** tab open. 
   declarations alone (`widgetRefinementPrompt(false)`); a failing answer goes back with its reason, three answers at most,
   the last with thinking on. Host, deepseek-flash, the same five requests on three generated apps (150-211 lines), two
   runs each: whole-program refine 10/10, median 6.3 s, about 2,200 output tokens; widget alone 10/10, median 2.0 s, about
-  370. Server and local modes still refine the whole program.
+  370.
 - **The app cannot change:** `spliceWidget` (VeraCompiler) builds the program from the saved one as it is plus the reply's
   `widget`, new helpers and new imports; the reply's rewrite of an existing declaration is not taken. A widget that needs
   state the app does not keep fails to compile, and `widgetRepairNote` tells the next attempt that the state cannot grow.

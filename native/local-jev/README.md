@@ -116,7 +116,7 @@ Run `hdc shell /data/local/tmp/vera-local-jev-abi-check --laya` for Laya Q4.
 The developer-only bridge is implemented in `entry/src/main/cpp/napi_local_jev.cpp`,
 with `liblocaljev.so` types, async readiness and experimental decision calls.
 `VeraSelector.ets` routes both generation and structural edits through it when
-Settings > Jev selector is Local experimental (or a trusted native launch supplies
+Settings > 2 Blocks is the Local Jev model (or a trusted native launch supplies
 `--ps localJev 1`). The demo choice persists across restarts. Cloud defaults and guarded regular
 prediction remain unchanged. See [integration and verification](../../docs/local-selector-integration.md)
 for the actual build, host usage, cancellation limits and remaining device checks.

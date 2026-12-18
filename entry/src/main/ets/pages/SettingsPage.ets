@@ -49,7 +49,7 @@ export struct SettingsPage {
   aboutToDisappear(): void { this.stopPoll() }
 
   private reload(): void {
-    this.model = settings.getModel()
+    this.model = settings.getCloudModel()
     this.selector = settings.getSelectorMode()
     this.localSelectorNote = settings.useLocalSelector() ? localJev.statusNote() : ''
     this.usbNetStatus = readUsbNetStatus(this.filesDir)
@@ -78,7 +78,7 @@ export struct SettingsPage {
     settings.applyModelCandidate(index)
     // Whether the proxy can use logprobs is per model, so a switch drops any cached rejection.
     resetLogprobsProbe()
-    this.model = settings.getModel()
+    this.model = settings.getCloudModel()
   }
 
   private pickSelector(mode: string): void {
@@ -254,10 +254,11 @@ export struct SettingsPage {
 
   private stepTitle(n: number): string { return n === 1 ? 'Plan' : (n === 2 ? 'Blocks' : 'Writer') }
 
-  /** Step n cannot run: a key it needs is missing. */
+  /** Step n cannot run: a key it needs is missing, or the phone's model it is given to is (local-model.json refused). */
   private stepBlocked(n: number): boolean {
     if (n === 1) { return !settings.hasCloudKey() }
-    return n === 2 ? this.selectorBlocked(this.selector) : !this.localOn && !settings.hasCloudKey()
+    if (n === 2) { return this.selectorBlocked(this.selector) }
+    return this.localOn ? LOCAL_MODEL.name.length === 0 : !settings.hasCloudKey()
   }
 
   /** A fixed dot: its colour never changes while it is shown. */
@@ -349,7 +350,7 @@ export struct SettingsPage {
     }
     .width('100%')
     // The dashscope models share one key and base URL, so the choice is the model name alone.
-    if (settings.isDashscopeProvider() && settings.hasApiKey()) {
+    if (settings.isDashscopeProvider() && settings.hasCloudKey()) {
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(this.modelLabels(), (label: string, index: number) => {
           Button(label)
@@ -446,7 +447,7 @@ export struct SettingsPage {
   }
 
   private choiceTitle(id: string): string {
-    if (id === WRITER_CLOUD || id === PLAN_CLOUD) { return settings.getCloudModel() }
+    if (id === WRITER_CLOUD || id === PLAN_CLOUD) { return this.model }
     if (id === WRITER_LOCAL) { return LOCAL_MODEL.name.length > 0 ? LOCAL_MODEL.label : 'Local model' }
     return this.selectorTitle(id)
   }
@@ -459,13 +460,15 @@ export struct SettingsPage {
 
   private choiceBlocked(id: string): boolean {
     if (id === WRITER_CLOUD || id === PLAN_CLOUD) { return !settings.hasCloudKey() }
-    if (id === WRITER_LOCAL) { return false }
+    if (id === WRITER_LOCAL) { return LOCAL_MODEL.name.length === 0 }
     return this.selectorBlocked(id)
   }
 
   private choose(id: string): void {
     if (id === PLAN_CLOUD) { return }
     if (id === WRITER_CLOUD || id === WRITER_LOCAL) {
+      // With no model to run (local-model.json refused), the phone cannot be made the writer; it can still be left.
+      if (id === WRITER_LOCAL && LOCAL_MODEL.name.length === 0) { return }
       if ((id === WRITER_LOCAL) !== this.localOn) { this.toggleLocalModel() }
       return
     }
