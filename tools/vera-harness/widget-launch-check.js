@@ -273,6 +273,28 @@ function assertCommit(f, stage, paths, isolated, normalFullScreen = false) {
   assert.equal(f.ability.pendingRoute, null);
   assert.deepEqual(f.errors, []);
 }
+function captureCardLaunch(card, handler, state, expectedParams, scope = {}) {
+  // Transpile just the launch handler; TypeScript does not understand ArkUI's build syntax.
+  const source = fs.readFileSync(path.join(sourceRoot, 'widget/pages', card + '.ets'), 'utf8');
+  const match = source.match(handler);
+  assert(match, card + ' launch handler must exist');
+  const compiled = ts.transpileModule('function launch() ' + match[1], {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }, reportDiagnostics: true
+  });
+  assert.deepEqual(syntaxErrors(compiled), []);
+  const actions = [];
+  function postCardAction(owner, action) {
+    assert.equal(owner, state);
+    actions.push(action);
+  }
+  new Function('postCardAction', ...Object.keys(scope), compiled.outputText + '\nreturn launch;')
+    (postCardAction, ...Object.values(scope)).call(state);
+  assert.deepEqual(actions, [{ action: 'router', abilityName: 'EntryAbility', params: expectedParams }], card);
+  return actions[0].params;
+}
+const liveCardOpen = /^  (?:private )?openApp\(\)[^{]*(\{[\s\S]*?^  \})/m;
+const widgetRowClick = /^ {10}\.onClick\(\(\) => (\{[\s\S]*?^ {10}\})\)/m;
+
 let passed = 0;
 async function test(name, run) {
   if (process.env.VERA_CHECK_FILTER && !new RegExp(process.env.VERA_CHECK_FILTER).test(name)) { return; }
@@ -488,9 +510,27 @@ async function test(name, run) {
     assert.equal(f.stage.stack.paths[0], root);
     assert.equal(f.stage.stack.paths[1], existing, 'existing destinations and their params must survive');
   });
-  await test('An unbound live card opens the page that binds it, over the library', async () => {
+  for (const [card, capture] of [
+    ['LiveCard', () => captureCardLaunch('LiveCard', liveCardOpen, { projectId: project.id, formId: 'form-7' },
+      { projectId: project.id, launchMode: 'runLatest', veraFormId: '' })],
+    ['WidgetCard', () => captureCardLaunch('WidgetCard', widgetRowClick, {},
+      { projectId: project.id, launchMode: 'runLatest' }, { project })]
+  ]) {
+    await test(card + ' opens its latest runnable version in immersive shortcut mode', async () => {
+      const parameters = capture();
+      const f = await ready();
+      f.stage.stack.paths.push(projectPath(), runnerPath());
+      const request = await f.launch({ parameters });
+      assert.equal(request.kind, 'shortcut');
+      assertCommit(f, f.stage,
+        [isolatedPath({ projectId: project.id, versionId: runnable.id, vbc2: runnable.vbc2 })], true);
+    });
+  }
+  await test('An unbound LiveCard opens the page that binds it, over the library', async () => {
+    const parameters = captureCardLaunch('LiveCard', liveCardOpen, { projectId: '', formId: 'form-7' },
+      { projectId: '', launchMode: 'runLatest', veraFormId: 'form-7' });
     const f = await ready();
-    const request = await f.launch({ parameters: { veraFormId: 'form-7' } });
+    const request = await f.launch({ parameters });
     assert.equal(request.kind, 'form');
     assertCommit(f, f.stage, [library(), { name: 'widgetBind', param: params({ formId: 'form-7' }) }], false);
   });

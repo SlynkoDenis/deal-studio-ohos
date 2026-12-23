@@ -698,6 +698,45 @@ test('in-flight field flush and older actions are admitted before result', async
   assert.equal(p.posts[0].admission.inputSeq, 4)
 })
 
+test('cancelling while a field flush is pending drops the SDK result', async () => {
+  let valid = true
+  const gate = deferred()
+  const p = harness({ captureValidity: () => () => valid })
+  await p.acquire()
+  p.flushHook = () => gate.promise
+  await p.post()
+  await microtasks()
+  assert.equal(p.flushes.length, 1)
+  valid = false
+  gate.resolve()
+  await pump()
+  assert.equal(p.posts.length, 0)
+  assert.deepEqual((await p.snapshot()).answers, [])
+  assert.deepEqual(p.failures, [])
+})
+
+test('replacing the binding during a field flush drops only the old SDK result', async () => {
+  const gate = deferred()
+  const p = harness()
+  await p.acquire()
+  platform = () => Promise.resolve('old result')
+  p.flushHook = () => gate.promise
+  await p.post()
+  await microtasks()
+  assert.equal(p.flushes.length, 1)
+  await p.replace()
+  p.flushHook = null
+  gate.resolve()
+  await pump()
+  assert.equal(p.posts.length, 0)
+  platform = () => Promise.resolve('new result')
+  await p.post()
+  await pump()
+  assert.equal(p.posts.length, 1)
+  assert.equal(p.posts[0].handle, p.handle)
+  assert.deepEqual((await p.snapshot()).answers, ['new result'])
+})
+
 test('composition deferred promise flush keeps completion queued until composition is committed', async () => {
   const composition = deferred()
   const p = harness()

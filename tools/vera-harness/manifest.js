@@ -64,6 +64,7 @@ const families = [
   ['project-text-', 'ui'],
   ['ask-notify-', 'ui'],
   ['metrics-', 'ui'],
+  ['calendar-sdk-', 'ui'],
   ['handler-signature-', 'compiler'],
   ['validation-', 'compiler'],
   ['smoke-', 'compiler'],

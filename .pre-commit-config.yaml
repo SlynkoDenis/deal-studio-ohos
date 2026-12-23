@@ -19,7 +19,7 @@ repos:
         exclude: ^entry/src/main/resources/rawfile/models/LICENSE\.txt$
       - id: check-added-large-files
         args: [--maxkb=100]
-        exclude: |
+        exclude: &large-file-exclusions |
           (?x)^(
             docs/visual-evidence/proofs\.tar\.gz|
             docs/visual-evidence/sheet-baseline-dark-320\.png|
@@ -75,12 +75,37 @@ repos:
             tools/vera-playground/models/mmbert-shared-state-q8/tokenizer\.json|
             tools/vera-playground/models/vera-qwen-shared-q8-macos-arm64\.zip
           )$
+      # CI passes only paths added by the PR, not files staged in the index.
+      - id: check-added-large-files
+        alias: ci-added-large-files
+        name: Check size of files added by the pull request
+        stages: [manual]
+        args: [--maxkb=100, --enforce-all]
+        exclude: *large-file-exclusions
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
       - id: gitleaks
+      # HEAD is GitHub's PR merge commit: first parent is base, second is PR head.
+      - id: gitleaks
+        alias: ci-gitleaks
+        name: Scan pull request commits for secrets
+        stages: [manual]
+        entry: gitleaks git --redact "--log-opts=--diff-merges=first-parent HEAD^1..HEAD^2"
+        always_run: true
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1
     hooks:
       - id: shellcheck
         args: [-x, -P, SCRIPTDIR]
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+        files: ^\.github/workflows/.*\.ya?ml$
+  - repo: https://github.com/woodruffw/zizmor-pre-commit
+    rev: v1.13.0
+    hooks:
+      - id: zizmor
+        args: ["--persona=pedantic"]
+        files: ^\.github/(workflows/.*\.ya?ml|actions/.*/action\.ya?ml)$
