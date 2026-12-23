@@ -2,9 +2,9 @@
 
 The harness runs the current VERA-L compiler, VM, UI host, and decoder under Node.
 It requires no device, native build, or installation.
-`source-loader.js` transpiles `entry/src/main/ets` directly in each process.
-It uses the existing `src/VeraSdkIndex.ts` stub to avoid native SDK dependencies.
-The harness does not read the historical `out` JavaScript copies.
+`source-loader.js` transpiles `entry/src/main/ets` in memory in each process;
+there are no copied sources to refresh or build outputs to regenerate.
+`src/VeraSdkIndex.ts` is a handwritten stub for the native SDK index.
 
 Use an available TypeScript installation with Node module resolution.
 Alternatively, set `VERA_TYPESCRIPT_PATH` to the TypeScript module entry file before these commands.

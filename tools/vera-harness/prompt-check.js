@@ -852,9 +852,9 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
         const goal='Preserve the requested behavior.';
         const src='function init(): number {\n  return 0;\n}';
         const prompt=repairMod.repairPrompt(goal,diagnostic,byEdit,src);
-        assert(prompt.startsWith(goal+'\n\nThe program above is your previous attempt and it failed validation:\n'));
-        assert(prompt.includes(repairMod.quoteDiagnostics(src,diagnostic)+'\n\n'));
-        assert(prompt.includes(diagnostic));assert(prompt.includes('    2 |   return 0;'));
+        const expectedQuote=diagnostic+'\n    1 | function init(): number {\n    2 |   return 0;\n'+
+          (stage==='play'?'        ^':'          ^');
+        assert(prompt.startsWith(goal+'\n\nThe program above is your previous attempt and it failed validation:\n'+expectedQuote+'\n\n'));
         assert(prompt.includes('Repair the failed source against these diagnostics. Preserve requested behavior and compatible state field names and types.'));
         if(byEdit){
           assert(prompt.includes('Answer with edits only, not the whole program.'));
@@ -871,10 +871,13 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   }
   run('Repair diagnostics quote the line they point at, with a caret under the column',()=>{
     const src='let a = 1\nlet b = "x"\nlet c = a + b';
-    const q=repairMod.quoteDiagnostics(src,'3:13 E2028 arithmetic operands must have identical types\nnot a located diagnostic');
-    assert.equal(q,'3:13 E2028 arithmetic operands must have identical types\n    2 | let b = "x"\n    3 | let c = a + b\n'+' '.repeat(8+12)+'^\nnot a located diagnostic');
-    assert(repairMod.repairPrompt('Goal.','1:1 E1001 x',true,'bad line').includes('    1 | bad line'));
-    assert.equal(repairMod.quoteDiagnostics('','1:1 E1 x'),'1:1 E1 x');
+    const diagnostic='3:13 E2028 arithmetic operands must have identical types\nnot a located diagnostic';
+    const expectedQuote='3:13 E2028 arithmetic operands must have identical types\n    2 | let b = "x"\n    3 | let c = a + b\n'+
+      ' '.repeat(20)+'^\nnot a located diagnostic';
+    const head='Goal.\n\nThe program above is your previous attempt and it failed validation:\n';
+    assert(repairMod.repairPrompt('Goal.',diagnostic,true,src).startsWith(head+expectedQuote+'\n\n'));
+    assert(repairMod.repairPrompt('Goal.','1:1 E1001 x',true,'bad line').startsWith(head+'1:1 E1001 x\n    1 | bad line\n        ^\n\n'));
+    assert(repairMod.repairPrompt('Goal.','1:1 E1 x',true,'').startsWith(head+'1:1 E1 x\n\n'));
     return {quoted:true};
   });
   run('applyRepair: indentation-tolerant, unique matches only, fences and whole programs',()=>{

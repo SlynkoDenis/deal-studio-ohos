@@ -334,6 +334,25 @@ async function agentYes() {
   assert.match(screen, /\$50,000\.00/)
   // The composition record rebuilds with the host's call in it.
   assert.ok(r.record !== null, 'a composition record is kept')
+  // The live section cannot be taken away while a formula reads it.
+  const cm = loadVera('VeraComposition')
+  const selector = loadVera('VeraSelector')
+  let selectorReply = ''
+  selector.askSelector = async () => selectorReply
+  const editAnswer = (op, target) => JSON.stringify({answers: {
+    'edit.op': {choice: op, confidence: 0.9}, 'edit.target': {choice: target, confidence: 0.9}}})
+  const select = reply => { selectorReply = reply; return (request, record, cancellation) => cm.selectEdit(request, record, '', cancellation) }
+  const refused = await cm.editComposition('Remove the live section', r.record, select(editAnswer(cm.OP_REMOVE, LIVE_KIND)))
+  assert.equal(refused.applied, false)
+  assert.match(refused.note, /cannot be applied/, 'the live section is selected but removing it would break the holdings formula')
+  // The same live section can be removed beside a literal part that does not read it.
+  const noReader = r.record.copy()
+  const inputs = noReader.blocks.find(block => block.kind === 'inputs')
+  assert.ok(inputs?.literal, 'the independent inputs part is literal')
+  noReader.blocks = [inputs, noReader.blocks.find(block => block.kind === LIVE_KIND)]
+  const removed = await cm.editComposition('Remove the live section', noReader, select(editAnswer(cm.OP_REMOVE, LIVE_KIND)))
+  assert.equal(removed.applied, true, removed.note)
+  assert.deepEqual(removed.composition.kinds(), ['inputs'])
 }
 
 async function agentNo() {
@@ -404,22 +423,10 @@ function reviewFixes() {
     assert.equal(c.copiesLive(comp, bind({formula: 'multiply', a: 'coins', b: 'btcPrice'})), '')
     assert.equal(c.copiesLive(comp, bind({formula: 'written', expr: 'coins * btcPrice'})), '')
   }
-  // The live section is not taken away while a part reads its figures; it is when nothing does.
-  {
-    const cm = loadVera('VeraComposition')
-    const reader = new cm.Block('figures', new Map(), new Map())
-    reader.literal = {initStatements: '', initEntries: '', functions: '  let btcPrice: number = liveNumber(state.liveFigure1);', viewBlock: ''}
-    const comp = new cm.Composition()
-    comp.blocks = [reader, new cm.Block(LIVE_KIND, new Map(), new Map())]
-    const edit = Object.assign(new cm.CompositionEdit(), {op: cm.OP_REMOVE, target: LIVE_KIND})
-    assert.equal(cm.applyEdit(comp, edit), null)
-    reader.literal.functions = '  let x: number = 1;'
-    assert.notEqual(cm.applyEdit(comp, edit), null)
-  }
 }
 
 ;(async () => {
-  reviewFixes()
+  await reviewFixes()
   await blockAlone()
   await blockScreen()
   await searchFallback()

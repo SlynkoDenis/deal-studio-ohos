@@ -156,9 +156,8 @@ export const experimentalDecisions: (request: string) => Promise<string>
 Both entry points feed the application's common selector boundary:
 
 - Generation and component selection use `host.askJev` in
-  [AgentAppHost.ets](../../entry/src/main/ets/vera/agent/AgentAppHost.ets)
-  and `askJev` in
-  [VeraCompose.ets](../../entry/src/main/ets/vera/VeraCompose.ets).
+  [AgentAppHost.ets](../../entry/src/main/ets/vera/agent/AgentAppHost.ets), which
+  calls `VeraSelector.askSelector` directly.
 - Structural edits send the body built by `buildEditRequest` in
   [VeraComposition.ets](../../entry/src/main/ets/vera/VeraComposition.ets).
   It now uses the same `VeraSelector.askSelector` transport as generation.

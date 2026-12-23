@@ -2,8 +2,8 @@
  * An on-device Jev proxy: answers the composer's selector questions with the
  * configured cloud chat-completions model instead of TypeSafe System One.
  *
- * The composer's Jev call sites (`askJev` in VeraCompose.ets, `selectEdit` in
- * VeraComposition.ets) POST a body of the shape
+ * The composer's selector call sites (`host.askJev` from AgentAppHost.ets,
+ * `selectEdit` in VeraComposition.ets) POST a body of the shape
  *
  *   {"model": "jev-latest", "state": "<context>", "questions": {
  *     "<key>": {"type": "choice", "instructions": "...",
@@ -26,8 +26,9 @@
  * the proxy asks the same provider the Generate and Chat screens do.
  *
  * `askJevViaCloud` takes the Jev request body and returns the Jev response body
- * (a string, '' when nothing could be answered), the same contract `askJev`
- * already has, so the call sites swap to it with no downstream change.
+ * (a string, '' when nothing could be answered), the same contract
+ * `VeraSelector.askSelector` already has, so call sites swap to it with no
+ * downstream change.
  *
  * Calibration caveat: Jev is a calibrated decision model and the composer's
  * thresholds (PICK_ABOVE 0.25, FORMULA_ABOVE 0.4, ...) were tuned against that.

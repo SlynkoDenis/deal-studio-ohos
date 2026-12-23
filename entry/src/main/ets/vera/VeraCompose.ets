@@ -28,7 +28,6 @@ import { NeedsPlan } from './NeedsPlan'
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { FragmentSpec, StateFieldSpec, PortSpec, VetoSpec, fragments, vetoes, LIVE_KIND, liveFigureNumber } from './VeraTemplates'
 import { blockDefaults } from './VeraTemplateContent'
-import { askSelector } from './VeraSelector'
 import { ScreenPlan, PlanSlot, PlanComponent, StateItem, assemblePlan, FILL_PART, FILL_BLOCK, FILL_EFFECT, FILL_HOLE, FILL_OPEN,
   PLAN_FROM_SKETCH, TO_WRITE } from './ScreenPlan'
 
@@ -4813,11 +4812,6 @@ export class ComposeResult {
    * otherwise `source` is already its program. Null when the composition is not served.
    */
   composition: Composition | null = null
-}
-
-/** Compatibility entry point; all application selectors share VeraSelector. */
-export async function askJev(body: string, apiKey: string, cancellation?: OperationCancellation): Promise<string> {
-  return askSelector(body, apiKey, cancellation)
 }
 
 /** Asks for the sketch: (system prompt, request, reply so far) -> the whole reply, or null when there was none. */

@@ -40,7 +40,7 @@ function isDigits(text: string): boolean {
  * sent the model counting: shanghai-3 spent 66 s and 15k reasoning tokens
  * finding lines 475-507 of an 800-line program before writing four small edits.
  */
-export function quoteDiagnostics(source: string, diagnostics: string): string {
+function quoteDiagnostics(source: string, diagnostics: string): string {
   if (source.length === 0) { return diagnostics }
   let lines = source.split('\n')
   let out: string[] = []

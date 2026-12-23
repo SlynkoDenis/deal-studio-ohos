@@ -1,6 +1,4 @@
-import { CodeRequestPipelines, CodeRequestRouter } from '../CodeRequestRouter'
-import { InferenceServer } from '../../inference/InferenceServer'
-import { OperationCancellation } from '../../../OperationCancellation'
+import { CodeRequestPipelines } from '../CodeRequestRouter'
 import { promptCodeRequestPipelines } from './DefaultCodeRequestRouter'
 import { CompactSectionInitialPipeline } from '../../pipelines/section/initial/Compact'
 import { CompactSectionEditPipeline } from '../../pipelines/section/edit/Compact'
@@ -14,9 +12,4 @@ export function compactSectionPipelines(): CodeRequestPipelines {
   pipelines.sectionEdit = new CompactSectionEditPipeline()
   pipelines.sectionRewrite = new CompactSectionRewritePipeline()
   return pipelines
-}
-
-export function createCompactSectionRouter(inference: InferenceServer,
-    cancellation?: OperationCancellation): CodeRequestRouter {
-  return new CodeRequestRouter(inference, compactSectionPipelines(), cancellation)
 }

@@ -14,9 +14,7 @@ for(const task of tasks){
     !/^[-a-zA-Z0-9_]+$/.test(task.id)||ids.has(task.id))throw Error('Expected unique {id, input} cases')
   ids.add(task.id)
   const input=task.input
-  if(typeof input?.entry!=='string'||(input.entry==='legacy-program'
-    ? typeof input.generation?.userPrompt!=='string'||'prompt' in input
-    : typeof input.prompt!=='string'))throw Error('Invalid operation prompt for '+task.id)
+  if(typeof input?.entry!=='string'||typeof input.prompt!=='string')throw Error('Invalid operation prompt for '+task.id)
 }
 const manifest={schema:BENCHMARK_SUITE_SCHEMA,id:'codewriter-benchmarks',captureComplete:false,workflowLockSha256:sha(workflowLock),source:{path:path.basename(input),sha256:sha(fs.readFileSync(input))},cases:[]}
 function run(jobFile,logFile) {return new Promise(resolve=>{const fd=fs.openSync(logFile,'wx',0o600);const child=spawn(process.execPath,[path.join(__dirname,'worker.js'),'--job',jobFile],{stdio:['ignore',fd,fd]});fs.closeSync(fd);const timer=setTimeout(()=>{child.kill('SIGTERM');setTimeout(()=>child.kill('SIGKILL'),3000).unref()},300000);child.on('exit',(code,signal)=>{clearTimeout(timer);resolve({code,signal})})})}

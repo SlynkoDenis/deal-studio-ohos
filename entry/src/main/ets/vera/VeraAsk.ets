@@ -17,8 +17,8 @@ import { localChatBodyWithin } from './LocalModel'
 
 /** The program's address for this function; the compiler lets the `Vera.` prefix through without the SDK index. */
 export const ASK_TARGET: string = 'Vera.Ask.text'
-export const ASK_REUSE_MS: number = 3000
-export const ASK_PER_MINUTE: number = 6
+const ASK_REUSE_MS: number = 3000
+const ASK_PER_MINUTE: number = 6
 const PROMPT_CHARS: number = 2000
 const MAX_WORDS: number = 300
 
@@ -54,7 +54,7 @@ export function resetAsk(): void {
 }
 
 /** Whether another call may go out now, counting it when it may. */
-export function askAllowed(now: number): boolean {
+function askAllowed(now: number): boolean {
   recent = recent.filter((t: number): boolean => now - t < 60000)
   if (recent.length >= ASK_PER_MINUTE) { return false }
   recent.push(now)

@@ -8,8 +8,8 @@ const {OperationInput}=loadVera('agent/PreparedOperation')
 const {OperationController}=loadVera('OperationCancellation')
 async function capture(input){
   const env=new CodewriterBenchmarkEnvironment();env.language='fixture language'
-  env.dependency=async role=>{if(role==='lookup')return '';throw Error('Unexpected preparation dependency '+role)}
-  const cp=await prepareWriterCheckpoint('fixture',input,env)
+  env.dependency=async role=>{if(input.entry==='editSection'&&role==='lookup')return '';throw Error('Unexpected preparation dependency '+role)}
+  const cp=await prepareWriterCheckpoint('fixture',Object.assign(new OperationInput(),input),env)
   env.dependency=async role=>{throw Error('Live preparation: '+role)}
   await restoreWriterPreparation(JSON.parse(JSON.stringify(cp)),env,new OperationController())
   assert(!('frontier' in cp));assert(!('state' in cp))
@@ -39,8 +39,8 @@ async function checkFallback(checkpoint){
 
 async function main(){
   globalThis.fetch=()=>{throw Error('Network forbidden')}
-  const {programTask,screenTask,screenDependency,counterSection}=require('./fixture')
-  const cp=await capture(programTask().input)
+  const {editTask,screenTask,screenDependency,counterSection}=require('./fixture')
+  const cp=await capture(editTask().input)
   assert.equal(cp.schema,BENCHMARK_CHECKPOINT_SCHEMA)
   assert.deepEqual(cp.responses,[])
   const env=new CodewriterBenchmarkEnvironment()
@@ -59,11 +59,6 @@ async function main(){
     route.setWholeScreenEnabled(!whole)
     await assert.rejects(resumeWriterCheckpoint(frozen,env),/Workflow controls differ/)
   } finally {route.setWholeScreenEnabled(whole)}
-  const generation=new (loadVera('LlamaEngine').GenerateRequest)()
-  generation.userPrompt='Build a counter'
-  const legacy=Object.assign(new OperationInput(),{entry:'legacy-program',generation})
-  await capture(legacy)
-  await assert.rejects(capture({...legacy,prompt:'draw'}),/generation.userPrompt only/)
   for(const entry of ['editProgram','writeWidget','settleProgram','editSection']){
     const op=Object.assign(new OperationInput(),{entry,prompt:'counter',source:'source',change:'add reset',saved:'data'})
     if(entry==='editSection')op.composition={blocks:[]}

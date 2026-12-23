@@ -9,11 +9,10 @@ const fixture = path.join(root, '__response_contract_check.ts')
 const pageSource = fs.readFileSync(path.resolve(root, '../../pages/GeneratePage.ets'), 'utf8')
 const callModel = pageSource.match(/^  private async callModel\([\s\S]*?^  \}/m)[0]
 const source = `
-import { CodeResponse, CodeRequestHandler, CodeRequestRouter, CodeRequestPipelines, FunctionBodiesRequest, FunctionBodiesResponse, FunctionBodiesRepairRequest, FunctionBodiesRepairResponse, SectionInitialRequest, SectionInitialResponse, WidgetInitialRequest, WidgetInitialResponse, ConversationTurnRequest, ConversationTurnResponse, ProgramInitialRequest, ProgramInitialResponse, ProgramEditRequest, ProgramEditResponse, ProgramRepairRequest, ProgramRepairResponse } from './routing/CodeRequestRouter'
+import { CodeResponse, CodeRequestHandler, CodeRequestRouter, CodeRequestPipelines, FunctionBodiesRequest, FunctionBodiesResponse, FunctionBodiesRepairRequest, FunctionBodiesRepairResponse, SectionInitialRequest, SectionInitialResponse, WidgetInitialRequest, WidgetInitialResponse, ConversationTurnRequest, ConversationTurnResponse, ProgramEditRequest, ProgramEditResponse, ProgramRepairRequest, ProgramRepairResponse } from './routing/CodeRequestRouter'
 import { createDefaultRouter } from './routing/implementations/DefaultCodeRequestRouter'
 import { createApplicationCodeRequestHandler } from './CodeRequestHandlers'
 import { InferenceServer } from './inference/InferenceServer'
-import { createReplacementProgramRouter } from './routing/implementations/ReplacementProgramRouter'
 import { GenerateRequest, GenerateResult } from '../LlamaEngine'
 import type { GenerateProgress } from '../DeepSeekEngine'
 import { OperationController, throwIfCancelled } from '../OperationCancellation'
@@ -32,13 +31,11 @@ async function check(router: CodeRequestRouter, handler: CodeRequestHandler) {
   const conversation: ConversationTurnResponse = await handler(new ConversationTurnRequest(100))
   const widget: WidgetInitialResponse = await handler(new WidgetInitialRequest(100))
   const section: SectionInitialResponse = await handler(new SectionInitialRequest(100))
-  const programRouter = createReplacementProgramRouter(inference)
-  const initial: ProgramInitialResponse = await programRouter.handleCodeRequest(new ProgramInitialRequest(2048))
-  const edit: ProgramEditResponse = await programRouter.handleCodeRequest(new ProgramEditRequest(2048))
-  const repair: ProgramRepairResponse = await programRouter.handleCodeRequest(new ProgramRepairRequest(2048))
+  const edit: ProgramEditResponse = await handler(new ProgramEditRequest(2048))
+  const repair: ProgramRepairResponse = await handler(new ProgramRepairRequest(2048))
   edit.format; repair.format
-  // @ts-expect-error Initial generation and repair are different operation results.
-  const wrongProgramResponse: ProgramRepairResponse = initial
+  // @ts-expect-error Edit and repair are different operation results.
+  const wrongProgramResponse: ProgramRepairResponse = edit
   bodies.holeBodies; repaired.holeBodies; conversation.reasoning; conversation.toolCalls
   section.metadata.inputTokens
   // @ts-expect-error Widgets do not expose function bodies.
@@ -58,8 +55,8 @@ async function check(router: CodeRequestRouter, handler: CodeRequestHandler) {
   slots.functionBodies = {handle: async () => new WidgetInitialResponse()}
   // @ts-expect-error A text slot cannot return another text operation's response.
   slots.sectionInitial = {handle: async () => new WidgetInitialResponse()}
-  // @ts-expect-error Program-initial slots cannot return program-edit responses.
-  slots.programInitial = {handle: async () => new ProgramEditResponse()}
+  // @ts-expect-error Program-repair slots cannot return program-edit responses.
+  slots.programRepair = {handle: async () => new ProgramEditResponse()}
   const configured: CodeRequestRouter = new CodeRequestRouter(inference, slots)
   const defaults: CodeRequestRouter = createDefaultRouter(inference)
   const typedDefault: FunctionBodiesResponse = await defaults.handleCodeRequest(new FunctionBodiesRequest(100))

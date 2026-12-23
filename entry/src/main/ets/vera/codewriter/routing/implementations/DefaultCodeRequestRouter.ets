@@ -13,7 +13,6 @@ import { PromptProgramRewritePipeline } from '../../pipelines/program/rewrite/De
 import { PromptWidgetInitialPipeline } from '../../pipelines/widget/initial/Default'
 import { PromptWidgetRepairPipeline } from '../../pipelines/widget/repair/Default'
 import { PromptConversationTurnPipeline } from '../../pipelines/conversation/turn/Default'
-import { PromptProgramInitialPipeline } from '../../pipelines/program/initial/Default'
 
 /** Existing prompt implementations. This is wiring, not a second routing strategy. */
 export function promptCodeRequestPipelines(unwrapSource: boolean = false): CodeRequestPipelines {
@@ -30,7 +29,6 @@ export function promptCodeRequestPipelines(unwrapSource: boolean = false): CodeR
   pipelines.widgetInitial = new PromptWidgetInitialPipeline(unwrapSource)
   pipelines.widgetRepair = new PromptWidgetRepairPipeline(unwrapSource)
   pipelines.conversationTurn = new PromptConversationTurnPipeline()
-  pipelines.programInitial = new PromptProgramInitialPipeline(unwrapSource)
   return pipelines
 }
 

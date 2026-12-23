@@ -31,10 +31,7 @@ assert.deepEqual(earlierSearchResults([turn('user'), turn('assistant', [weather]
 assert.deepEqual(earlierSearchResults([turn('user')]), [])
 const after = context({request: 'weather card', verifiedSearchResults: earlierSearchResults([turn('assistant', [weather]), turn('user')])})
 assert.equal(chat.chatAgentRequest(after), null)
-// The chat searches for a current figure rather than refusing it.
-assert.match(chat.chatSystemPrompt(true), /search before you answer: do not say you cannot get it/)
-assert.doesNotMatch(chat.chatSystemPrompt(false), /web_search/)
-// Recognized multi-view failures are terminal in direct Chat builds as well as the route.
+// Reporting a recognized multi-view composition failure keeps its diagnostics without publishing bytecode.
 {
   const {AgentResult} = loadVera('agent/VeraAgent')
   const failed = new AgentResult(); failed.composed.appPlanFailed = true; failed.errors = 'navigation metadata missing'

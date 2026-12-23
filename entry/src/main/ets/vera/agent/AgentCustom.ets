@@ -27,9 +27,6 @@ import { unboundAppAction } from './AgentAppContract'
 import { deserializeVbc2 } from '../VeraInterpreter'
 import { applyRepair, SEARCH_MARK } from '../VeraRepair'
 
-export { SectionWriterRequest } from '../codewriter/routing/CodeRequestRouter'
-export { foundTargets, calledTargets } from '../codewriter/pipelines/section/SectionRules'
-
 /**
  * Asks the model for code: (system prompt, request, most tokens to write, whether it thinks first) -> its reply, or null
  * when there was none.
