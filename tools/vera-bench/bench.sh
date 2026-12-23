@@ -107,7 +107,8 @@ start_generation() {
   hdc shell aa force-stop $BUNDLE >/dev/null
   hdc shell "rm -f $TRACE" >/dev/null
   hdc shell power-shell wakeup >/dev/null
-  hdc shell "aa start -a EntryAbility -b $BUNDLE $LAUNCH_ARGS" >/dev/null
+  local launch_args=${LAUNCH_ARGS//$'\n'/ }
+  hdc shell "aa start -a EntryAbility -b $BUNDLE $launch_args" >/dev/null
   wait_for 'New Project' 30 || { echo "  project list did not appear" >&2; return 1; }
   tap "$PROJECT_ROW" 1
   wait_for '"Pin"' || { echo "  project page did not appear" >&2; return 1; }
