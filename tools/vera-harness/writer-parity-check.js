@@ -17,7 +17,6 @@ function wrap(ask){return async(...args)=>{const parent=calls.getStore();if(pare
 globalThis.__veraTextAskWrap=wrap;
 loader.loadVera=function(name){const mod=original(name);if(seen.has(name))return mod;seen.add(name);
 if(name==='agent/AgentCustom'){const fn=mod.writeSection;mod.writeSection=(...args)=>{args[2]=wrap(args[2]);return fn(...args)}}
-if(name==='agent/AgentRepair'){const fn=mod.repairProgram;mod.repairProgram=(...args)=>{args[4]=wrap(args[4]);return fn(...args)}}
 
 if(name==='agent/AgentHost'&&process.env.VERA_PARITY_PROVIDER==='legacy'){Object.defineProperty(mod.AgentHost.prototype,'askCode',{get(){return this.__ask},set(fn){this.__ask=fn?wrap(fn):fn},configurable:true})}
 return mod};

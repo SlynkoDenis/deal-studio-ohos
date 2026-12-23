@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const {performance} = require('node:perf_hooks')
 const {loadVera} = require('./codeask-test-loader')
 const {needsOf} = require('./needs-lib')
 const {AgentHost, defaultBlockFill} = loadVera('agent/AgentHost')
@@ -13,7 +14,7 @@ const nc = loadVera('NeedsChoose')
 const np = loadVera('NeedsPlan')
 const align = loadVera('agent/AgentAlign')
 const {OperationController} = loadVera('OperationCancellation')
-const route = loadVera('agent/VeraBuildRoute')
+const route = loadVera('workflows/InitialProgramWorkflow')
 const {settings} = loadVera('SettingsStore')
 const {serviceNotes} = loadVera('ServiceHealth')
 const {toolCalls} = loadVera('ToolLog')
@@ -122,7 +123,7 @@ async function patched(changes, run) {
 async function networkCancellationChecks() {
   const search = networkSource('VeraWebSearch')
   const proxy = networkSource('JevProxy', {'./VeraWebSearch': search})
-  const compose = networkSource('VeraCompose', {'./VeraWebSearch': search, './JevProxy': proxy})
+  const {askSelector} = networkSource('VeraSelector', {'./VeraWebSearch': search, './JevProxy': proxy})
   const body = count => JSON.stringify({state: 'packing checklist', questions: Object.fromEntries(
     Array.from({length: count}, (_, i) => ['ready.' + i, {type: 'choice', criteria: {checklist: 'packing', note: 'prose'}}]))})
   const exaResponse = {responseCode: 200, result: JSON.stringify({results: [{title: 'Packing', url: 'https://example.test/packing', text: 'Bring water'}]})}
@@ -143,7 +144,7 @@ async function networkCancellationChecks() {
     for (const mode of ['exa', 'http', 'proxy']) {
       const invoke = cancellation => mode === 'exa'
         ? search.webSearch('packing checklist', 400, cancellation)
-        : compose.askJev(body(mode === 'proxy' ? 6 : 1), 'test-selector-key', cancellation)
+        : askSelector(body(mode === 'proxy' ? 6 : 1), 'test-selector-key', cancellation)
       const response = mode === 'exa' ? exaResponse : mode === 'http' ? jevResponse : cloudResponse
       await patched([[settings, 'useJevProxy', () => mode === 'proxy']], async () => {
         await test(mode + ' successful control', async () => {
@@ -218,42 +219,97 @@ async function networkCancellationChecks() {
         }
       })
     }
-    for (const backoff of [500, 1000, 2000]) {
+    const backoffs = [500, 1000]
+    for (const backoff of backoffs) {
       await test('proxy cancellation during ' + backoff + 'ms backoff', async () => {
         const cancellation = new OperationController()
         const timers = []
-        let requests = 0, destroyed = 0
+        let requests = 0, destroyed = 0, now = 1000
         const notes = serviceNotes()
         await patched([
           [settings, 'useJevProxy', () => true],
+          [performance, 'now', () => now],
           [globalThis, '__veraHttp', () => ({
-            request() { requests++; return Promise.resolve({responseCode: 429, result: 'rate limited'}) },
+            request() {
+              requests++
+              return Promise.resolve({responseCode: 429, result: 'rate limited',
+                header: requests === 1 ? undefined : {'Retry-After': 'invalid'}})
+            },
             destroy() { destroyed++ }
           })],
           [globalThis, 'setTimeout', (callback, ms) => { const timer = {callback, ms, cleared: false}; timers.push(timer); return timer }],
           [globalThis, 'clearTimeout', timer => { timer.cleared = true }]
         ], async () => {
-          const pending = observe(compose.askJev(body(1), 'test-selector-key', cancellation))
-          for (const ms of [500, 1000, 2000]) {
+          const pending = observe(askSelector(body(1), 'test-selector-key', cancellation))
+          let activeBackoff
+          for (const ms of backoffs) {
             await drain()
-            const timer = timers[timers.length - 1]
-            assert.equal(timer.ms, ms)
+            activeBackoff = timers.find(timer => timer.ms >= ms && timer.ms <= ms + 250)
+            assert.ok(activeBackoff, `missing ${ms}–${ms + 250}ms retry delay`)
             if (ms === backoff) break
-            timer.callback()
+            now += activeBackoff.ms
+            activeBackoff.callback()
           }
-          const timer = timers[timers.length - 1]
           const before = requests
-          assert.equal(before, [500, 1000, 2000].indexOf(backoff) + 1)
+          assert.equal(before, backoffs.indexOf(backoff) + 1)
           cancellation.cancel()
           await drain()
           const result = await Promise.race([pending, Promise.resolve({error: Error('backoff cancellation remained pending')})])
           assert.equal(result.error?.name, 'OperationCancelledError')
-          assert.equal(timer.cleared, true, 'backoff timer is cleared')
+          assert.equal(activeBackoff.cleared, true, 'backoff timer is cleared')
+          assert.ok(timers.filter(timer => timer.ms > 1250).every(timer => timer.cleared), 'deadline timers are cleared')
           for (const timer of timers) timer.callback()
           await drain()
           assert.equal(requests, before, 'even an already queued timer cannot retry after cancellation')
           assert.equal(destroyed, requests)
           assert.deepEqual(serviceNotes(), notes)
+        })
+      })
+    }
+    for (const ending of ['timeout', 'late HTTP 200']) {
+      await test('proxy deadline after logprobs downgrade: ' + ending, async () => {
+        let now = 1000, destroyed = 0
+        const timers = [], payloads = []
+        const probe = deferred(), downgrade = deferred()
+        proxy.resetLogprobsProbe()
+        await patched([
+          [settings, 'useJevProxy', () => true],
+          [performance, 'now', () => now],
+          [globalThis, '__veraHttp', () => ({
+            request(_url, options) {
+              payloads.push(JSON.parse(options.extraData).logprobs)
+              return payloads.length === 1 ? probe.promise : downgrade.promise
+            },
+            destroy() { destroyed++ }
+          })],
+          [globalThis, 'setTimeout', (callback, ms) => { const timer = {callback, due: now + ms, cleared: false}; timers.push(timer); return timer }],
+          [globalThis, 'clearTimeout', timer => { timer.cleared = true }]
+        ], async () => {
+          const deadline = now + 25000
+          const owner = new OperationController()
+          const pending = observe(askSelector(body(1), 'test-selector-key', owner))
+          await drain()
+          now += 20000
+          probe.resolve({responseCode: 400, result: 'logprobs unsupported'})
+          await drain()
+          assert.deepEqual(payloads, [true, undefined])
+          assert.equal(destroyed, 1)
+          const timer = timers.find(timer => !timer.cleared && timer.due === deadline)
+          assert.ok(timer, 'downgrading must not renew the 25s budget')
+          now = deadline + 1
+          if (ending === 'timeout') timer.callback()
+          else downgrade.resolve(cloudResponse) // Promise settles before the overdue timer runs.
+          await drain()
+          const result = await Promise.race([pending, Promise.resolve({error: Error('deadline left the request pending')})])
+          assert.ifError(result.error)
+          assert.deepEqual(JSON.parse(result.value).answers, {})
+          assert.equal(owner.isCancelled(), false, 'deadline does not cancel the caller operation')
+          assert.equal(timer.cleared, true)
+          assert.equal(destroyed, 2)
+          if (ending === 'timeout') downgrade.resolve(cloudResponse)
+          await drain()
+          assert.equal(destroyed, 2, 'late completion does not repeat cleanup')
+          assert.equal(payloads.length, 2)
         })
       })
     }
@@ -286,7 +342,7 @@ async function agentCancellationChecks() {
       host.preview = () => { seen.previews++ }
       host.status = text => { seen.status.push(text) }
       const request = Object.assign(new AgentRequest(), {prompt: 'beach packing checklist'})
-      const pending = observe(routed ? route.buildScreen(Object.assign(new route.RouteRequest(), {agent: request}), host) : runAgent(request, host))
+      const pending = observe(routed ? route.initialProgramWorkflow.run(Object.assign(new route.RouteRequest(), {agent: request}), host) : runAgent(request, host))
       await drain()
       assert.equal(seen.plans, 1)
       const before = structuredClone(seen)
@@ -313,26 +369,17 @@ async function agentCancellationChecks() {
 }
 
 async function appHostOwnershipChecks() {
-  const {deepseek} = networkSource('DeepSeekEngine', {'@kit.ArkTS': {util: {TextDecoder: {
-    create(encoding) {
-      const decoder = new TextDecoder(encoding)
-      return {decodeToString: (bytes, options) => decoder.decode(bytes, options)}
-    }
-  }}}})
-  const {appBlockCalls} = networkSource('SectionFillApp', {'./DeepSeekEngine': {deepseek}})
-  const {appAgentHost} = networkSource('agent/AgentAppHost', {
-    '../DeepSeekEngine': {deepseek}, '../SectionFillApp': {appBlockCalls}
-  })
+  const {AppModelCalls} = loadVera('harness/AppModelCalls')
+  const {appBlockCalls} = loadVera('SectionFillApp')
+  const {appAgentHost} = loadVera('agent/AgentAppHost')
   const {BlockRequest} = loadVera('SectionFill')
-  let requests = 0, destroyed = 0, beforeReply = () => {}
+  let requests = 0, destroyed = 0, streamStatus = 200, beforeReply = () => {}
   await patched([
-    [settings, 'hasApiKey', () => true],
     [settings, 'getApiKey', () => 'test-cloud-key'],
     [settings, 'hasExaKey', () => false],
     [settings, 'getBaseUrl', () => 'https://cloud.example.test/v1'],
-    [settings, 'getModel', () => 'test-model'],
     [settings, 'getCloudModel', () => 'test-model'],
-    [settings, 'isDeepSeek', () => false],
+    [settings, 'useLocalModel', () => false],
     [globalThis, '__veraHttp', () => {
       let listener
       return {
@@ -344,6 +391,7 @@ async function appHostOwnershipChecks() {
           assert.equal(url, 'https://cloud.example.test/v1/chat/completions')
           assert.equal(JSON.parse(options.extraData).model, 'test-model')
           beforeReply()
+          if (streamStatus !== 200) return streamStatus
           const bytes = Buffer.from('data: ' + JSON.stringify({
             choices: [{delta: {content: '{"title":"Ownership"}'}, finish_reason: 'stop'}],
             usage: {prompt_tokens: 17, completion_tokens: 3, prompt_cache_hit_tokens: 5}
@@ -354,13 +402,14 @@ async function appHostOwnershipChecks() {
       }
     }]
   ], async () => {
-    const originalController = new OperationController(), otherOwner = new OperationController()
-    const host = appAgentHost(() => {}, () => {}, () => false, '', '', originalController)
-    const otherHost = appAgentHost(() => {}, () => {}, () => false, '', '', otherOwner)
-    const calls = appBlockCalls(false, () => {}, () => false, originalController)
+    const cancellation = new OperationController(), blockCancellation = new OperationController()
+    const models = new AppModelCalls(), otherModels = new AppModelCalls()
+    const host = appAgentHost(() => {}, () => {}, () => false, '', '', cancellation, undefined, models)
+    const otherHost = appAgentHost(() => {}, () => {}, () => false, '', '', cancellation, undefined, otherModels)
+    const calls = appBlockCalls(false, () => {}, () => false, blockCancellation, undefined, models)
     const streamed = []
-    assert.strictEqual(calls.cancellation, originalController)
-    deepseek.clearSideCalls()
+    assert.strictEqual(calls.cancellation, blockCancellation)
+    assert.deepEqual(models.measurements(), [])
     assert.equal(await host.askPlan('system', 'plan', text => streamed.push(text), false), '{"title":"Ownership"}')
     assert.deepEqual(streamed, ['{"title":"Ownership"}'])
     const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
@@ -377,18 +426,16 @@ async function appHostOwnershipChecks() {
     const holeRequest = Object.assign(new FunctionBodiesRequest(500), {functionHoles: task})
     assert.equal((await calls.handleCodeRequest(holeRequest)).holeBodies.size, 0, 'cloud JSON without holes yields an empty body map')
     await otherHost.handleCodeRequest(codeRequest)
-    const owned = deepseek.getSideCalls(originalController)
+    const owned = models.measurements()
     assert.deepEqual(owned.map(call => call.purpose), [
       'Plan of needs', 'A section of its own', 'Text for the blocks', 'Text for the blocks', 'Function bodies for the blocks'
     ])
     assert.ok(owned.every(call => call.ok))
     assert.deepEqual(owned.reduce((sum, call) => [sum[0] + call.inputTokens, sum[1] + call.cachedTokens,
       sum[2] + call.outputTokens], [0, 0, 0]), [85, 25, 15])
-    assert.equal(deepseek.getSideCalls().length, 6)
-    const independent = deepseek.getSideCalls(otherOwner)
-    assert.equal(independent.length, 1)
-    assert.ok(!owned.includes(independent[0]), 'metrics exclude another operation owner')
-    assert.deepEqual(deepseek.getSideCalls(new OperationController()), [])
+    const independent = otherModels.measurements()
+    assert.equal(independent.length, 1, 'sharing a cancellation controller does not share measurements')
+    assert.deepEqual(new AppModelCalls().measurements(), [])
 
     for (const withController of [false, true]) {
       for (const late of [false, true]) {
@@ -416,9 +463,14 @@ async function appHostOwnershipChecks() {
         }
       }
     }
+    beforeReply = () => {}
+    streamStatus = 429
+    const before = requests
+    await assert.rejects(host.askPlan('system', 'throttled plan', () => assert.fail('unexpected token'), false), /429/)
+    assert.equal(requests, before + 1, 'streamed model calls do not retry 429')
   })
   assert.equal(destroyed, requests)
-  return 17
+  return 18
 }
 
 ;(async () => {

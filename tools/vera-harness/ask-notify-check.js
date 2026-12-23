@@ -20,17 +20,10 @@ function view(state: AppState): ui.View { return ui.Column("default", [ui.Button
 compileVeraSource(program(ask.ASK_TARGET))
 assert.ok(isSdkTargetImplemented(ask.ASK_TARGET))
 
-// No key, no call; an empty prompt is refused before anything else.
+// No key, no call; an empty prompt is refused before anything else. The rate limit uses the model fixture in live-check.js.
 ;(async () => {
-  ask.resetAsk()
-  assert.match(await ask.askText(new Map([['prompt', '']])), /^error: nothing was asked/)
-  assert.match(await ask.askText(new Map([['prompt', 'two dinners']])), /^error/)
-  // At most ASK_PER_MINUTE calls a minute go out.
-  ask.resetAsk()
-  const t = 1000000
-  for (let i = 0; i < ask.ASK_PER_MINUTE; i++) assert.ok(ask.askAllowed(t + i))
-  assert.ok(!ask.askAllowed(t + 100))
-  assert.ok(ask.askAllowed(t + 61000))
+  assert.equal(await ask.askText(new Map([['prompt', '']])), 'error: nothing was asked')
+  assert.equal(await ask.askText(new Map([['prompt', 'two dinners']])), 'error: no model key on this phone')
 
   // The notification functions have contracts find_sdk_function shows, with a complete call to copy.
   for (const target of ['NotificationKit.notificationManager.publish',

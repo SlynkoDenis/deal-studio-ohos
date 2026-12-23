@@ -3,12 +3,9 @@
  * (github.com/egavrin/vera-tuning), run by llama.cpp on the phone's CPU. Which one, where its files are and what it was
  * trained in is rawfile/local-model.json's to say (LocalModelConfig.ets, LOCAL_MODEL), not this file's.
  *
- * It answers the very chat-completions requests the cloud would have got, so nothing above the transport changes:
- * DeepSeekEngine, VeraChat, VeraAsk and VeraLive build their payload as before and, when `--ps localModel 1` is set
- * (SettingsStore.useLocalModel), hand it here instead of POSTing it. The payload's messages and tools are rendered in
- * the model's own chat template (QwenTemplate.ets, checked against the training renderer), the reply is written by
- * llamaChatRun (napi_llama.cpp, llama_chat.h) and comes back in the shape the caller already reads: SSE lines for a
- * streaming caller, the response body for the others. Tool calls are read out of the reply's <tool_call> blocks.
+ * Local callers hand over messages and tool declarations instead of making a cloud request. This renders the model's
+ * chat template (QwenTemplate.ets), runs llamaChatRun, and reads tool calls out of the reply's <tool_call> blocks.
+ * Callers receive streamed visible text and a final inference suffix.
  *
  * One model, one context: requests queue and run one at a time, and a request that begins like the one before (the
  * same system prompt, the same program) decodes only what follows the shared part (for Qwen3.5, whose layers are mostly
@@ -34,7 +31,8 @@ import { localRequest } from './LocalRequest'
 import { renderQwenPrompt, parseQwenReply, renderQwen35Prompt, parseQwen35Reply, qwen35Answer, answerStart, shownSoFar, QwenReply } from './QwenTemplate'
 import { LOCAL_MODEL, LocalModelAdapter, localModelConfigError } from './LocalModelConfig'
 import { settings } from './SettingsStore'
-import { OperationCancellation, OperationController, isCancelled, cancellationError, throwIfCancelled } from './OperationCancellation'
+import { OperationCancellation, isCancelled, cancellationError, throwIfCancelled } from './OperationCancellation'
+import { InferenceSuffix, InferenceToolCall } from './codewriter/inference/InferenceServer'
 
 /** The model's download size in MB, the base and its adapters together, from the sizes local-model.json gives. */
 export function localModelSize(): string {
@@ -64,7 +62,7 @@ let lastStatus: string = ''
 /** Called once from EntryAbility, before any request. */
 export function initLocalModel(filesDir: string): void { filesDirectory = filesDir }
 
-export function localModelPath(): string { return filesDirectory + '/models/' + LOCAL_MODEL.file }
+function localModelPath(): string { return filesDirectory + '/models/' + LOCAL_MODEL.file }
 
 function adapterPath(a: LocalModelAdapter): string { return filesDirectory + '/models/' + a.file }
 
@@ -102,19 +100,6 @@ export function adapterFor(messages: Record<string, Object>[], known: LocalModel
 /** A line for the status bar: what the on-device model is doing, '' before it was asked for anything. */
 export function localModelStatus(): string { return lastStatus }
 
-/** What one request came back with, besides the text. */
-export class LocalCompletion {
-  content: string = ''
-  reply: QwenReply = new QwenReply()
-  /** 'stop', 'length' or 'tool_calls', as chat-completions says it. */
-  finishReason: string = ''
-  inputTokens: number = 0
-  cachedTokens: number = 0
-  outputTokens: number = 0
-  prefillMs: number = 0
-  decodeMs: number = 0
-}
-
 function ensureLoaded(): Promise<boolean> {
   if (loading !== null) { return loading }
   if (LOCAL_MODEL.name.length === 0) { return Promise.reject(new Error('No on-device model: ' + localModelConfigError())) }
@@ -151,25 +136,26 @@ function enqueue<T>(job: () => Promise<T>): Promise<T> {
   return result
 }
 
+// TODO(dslynko): remove these two functions
 /**
  * One chat-completions request, answered on the phone. `onShown` gets the reply's text as it is written, never a tool
  * call; the result holds all of it. Throws when the model is missing or fails, and cancellationError() when cancelled.
  */
 export function localChat(payload: Record<string, Object>, onShown: (piece: string) => void,
-    cancellation?: OperationCancellation): Promise<LocalCompletion> {
+    cancellation?: OperationCancellation): Promise<InferenceSuffix> {
   return executeLocalChat(payload, onShown, cancellation, null)
 }
 
 /** Codewriter pipelines supply the final logical messages and explicit adapter selection. */
 export function localChatPrepared(payload: Record<string, Object>, adapter: string, onShown: (piece: string) => void,
-    cancellation?: OperationCancellation): Promise<LocalCompletion> {
+    cancellation?: OperationCancellation): Promise<InferenceSuffix> {
   return executeLocalChat(payload, onShown, cancellation, adapter)
 }
 
 function executeLocalChat(payload: Record<string, Object>, onShown: (piece: string) => void,
-    cancellation: OperationCancellation | undefined, preparedAdapter: string | null): Promise<LocalCompletion> {
+    cancellation: OperationCancellation | undefined, preparedAdapter: string | null): Promise<InferenceSuffix> {
   let id = ++nextId
-  return enqueue<LocalCompletion>(async (): Promise<LocalCompletion> => {
+  return enqueue<InferenceSuffix>(async (): Promise<InferenceSuffix> => {
     throwIfCancelled(cancellation)
     let ok = await ensureLoaded()
     if (!ok) { throw new Error('The on-device model did not load') }
@@ -221,133 +207,38 @@ function executeLocalChat(payload: Record<string, Object>, onShown: (piece: stri
       lastStatus = 'On-device model: ' + native.error
       throw new Error('On-device model: ' + native.error)
     }
-    let out = new LocalCompletion()
-    out.reply = parseReply(native.text, tools)
-    // The text outside the calls and past a leading <think> block; without either, the reply as written.
-    out.content = out.reply.content
-    if (!toolsCallable && out.reply.toolCalls.length > 0) {
-      // Tools were shown but not offered this round: a call the model wrote anyway is not made, and its text stays the answer.
-      out.reply.toolCalls = []
-      out.content = LOCAL_MODEL.template === 'qwen3.5' ? qwen35Answer(native.text) : native.text
-      out.reply.content = out.content
+    let reply = parseReply(native.text, tools)
+    let text = reply.content
+    let out = new InferenceSuffix()
+    if (toolsCallable) {
+      for (let item of reply.toolCalls) {
+        let call = new InferenceToolCall()
+        call.id = 'call_local_' + out.toolCalls.length.toString()
+        call.name = item.name
+        call.arguments = item.arguments
+        out.toolCalls.push(call)
+      }
+    } else if (reply.toolCalls.length > 0) {
+      // A call written when tools were disabled stays in the answer, but is not executed.
+      text = LOCAL_MODEL.template === 'qwen3.5' ? qwen35Answer(native.text) : native.text
     }
     // The text not yet shown: the tail, or nothing when what was shown is not how the text begins.
     let before = start < 0 ? '' : written.substring(start, shown)
-    if (out.content.length > before.length && out.content.startsWith(before)) { onShown(out.content.substring(before.length)) }
+    if (text.length > before.length && text.startsWith(before)) { onShown(text.substring(before.length)) }
+    out.text = text
     // An unfinished call is no call (QwenTemplate's readCall35), so a reply the limit cut inside one stays 'length'.
-    out.finishReason = out.reply.toolCalls.length > 0 ? 'tool_calls' : (native.finish === 'length' ? 'length' : 'stop')
+    out.finishReason = out.toolCalls.length > 0 ? 'tool_calls' : (native.finish === 'length' ? 'length' : 'stop')
     out.inputTokens = native.inputTokens
-    out.cachedTokens = native.cachedTokens
+    out.cacheHitTokens = native.cachedTokens
     out.outputTokens = native.outputTokens
     out.prefillMs = native.prefillMs
-    out.decodeMs = native.decodeMs
+    out.thinkMs = native.decodeMs
     lastStatus = 'On-device model: ' + native.inputTokens.toString() + ' tokens in (' + native.cachedTokens.toString() +
       ' kept), ' + native.outputTokens.toString() + ' out, ' + Math.round(native.prefillMs + native.decodeMs).toString() + ' ms'
     let adapter = params['adapter'] as string
     console.info('VERA-LOCAL ' + lastStatus + ' adapter=' + (adapter.length > 0 ? adapter : 'none') + ' finish=' + out.finishReason)
     return out
   })
-}
-
-function usageOf(c: LocalCompletion): Record<string, Object> {
-  let usage: Record<string, Object> = {}
-  usage['prompt_tokens'] = c.inputTokens
-  usage['completion_tokens'] = c.outputTokens
-  usage['total_tokens'] = c.inputTokens + c.outputTokens
-  usage['prompt_cache_hit_tokens'] = c.cachedTokens
-  return usage
-}
-
-function toolCallsOf(c: LocalCompletion, streamed: boolean): Object[] {
-  let calls: Object[] = []
-  for (let i = 0; i < c.reply.toolCalls.length; i++) {
-    let fn: Record<string, Object> = {}
-    fn['name'] = c.reply.toolCalls[i].name
-    fn['arguments'] = c.reply.toolCalls[i].arguments
-    let call: Record<string, Object> = {}
-    if (streamed) { call['index'] = i }
-    call['id'] = 'call_local_' + i.toString()
-    call['type'] = 'function'
-    call['function'] = fn
-    calls.push(call)
-  }
-  return calls
-}
-
-function sseLine(delta: Record<string, Object> | null, finish: string, usage: Record<string, Object> | null): string {
-  let chunk: Record<string, Object> = {}
-  let choices: Object[] = []
-  if (delta !== null || finish.length > 0) {
-    let choice: Record<string, Object> = {}
-    choice['index'] = 0
-    let empty: Record<string, Object> = {}
-    choice['delta'] = delta !== null ? delta : empty
-    if (finish.length > 0) { choice['finish_reason'] = finish }
-    choices.push(choice)
-  }
-  chunk['choices'] = choices
-  if (usage !== null) { chunk['usage'] = usage }
-  return 'data: ' + JSON.stringify(chunk)
-}
-
-/**
- * A streaming request, its answer handed to `onLine` as the SSE lines the cloud would have sent (without the newline):
- * content as it is written, then the tool calls, the finish reason and the usage, then `data: [DONE]`.
- */
-export async function localChatStream(payload: Record<string, Object>, onLine: (line: string) => void,
-    cancellation?: OperationCancellation): Promise<LocalCompletion> {
-  let c = await localChat(payload, (piece: string): void => {
-    let delta: Record<string, Object> = {}
-    delta['content'] = piece
-    onLine(sseLine(delta, '', null))
-  }, cancellation)
-  if (c.reply.toolCalls.length > 0) {
-    let delta: Record<string, Object> = {}
-    delta['tool_calls'] = toolCallsOf(c, true)
-    onLine(sseLine(delta, '', null))
-  }
-  onLine(sseLine(null, c.finishReason, null))
-  onLine(sseLine(null, '', usageOf(c)))
-  onLine('data: [DONE]')
-  return c
-}
-
-/** A request answered all at once: the response body the cloud would have sent. */
-export async function localChatBody(payload: Record<string, Object>, cancellation?: OperationCancellation): Promise<string> {
-  let c = await localChat(payload, (_piece: string): void => {}, cancellation)
-  let message: Record<string, Object> = {}
-  message['role'] = 'assistant'
-  message['content'] = c.content
-  if (c.reply.toolCalls.length > 0) { message['tool_calls'] = toolCallsOf(c, false) }
-  let choice: Record<string, Object> = {}
-  choice['index'] = 0
-  choice['message'] = message
-  choice['finish_reason'] = c.finishReason
-  let body: Record<string, Object> = {}
-  body['model'] = LOCAL_MODEL.name
-  body['choices'] = [choice]
-  body['usage'] = usageOf(c)
-  return JSON.stringify(body)
-}
-
-/**
- * localChatBody for a caller with a person waiting on it (Vera.Ask, Vera.Live), given up after `ms`, the wait behind other
- * requests included: one still waiting never starts, one being written stops.
- */
-export async function localChatBodyWithin(payload: Record<string, Object>, ms: number): Promise<string> {
-  let controller = new OperationController()
-  let timer = -1
-  let late = new Promise<string>((_resolve, reject) => {
-    timer = setTimeout((): void => {
-      reject(new Error('The on-device model did not answer in ' + Math.round(ms / 1000).toString() + ' s'))
-      controller.cancel()
-    }, ms)
-  })
-  try {
-    return await Promise.race([localChatBody(payload, controller), late])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 /**

@@ -11,14 +11,17 @@ import { widgetRefinementPrompt, widgetRepairNote } from '../vera/VeraWidgetRefi
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
 import { hasWidgetFunction } from '../vera/WidgetStatus'
-import { GenerateRequest, GenerateResult, loadRawfileText } from '../vera/LlamaEngine'
+import { loadRawfileText } from '../vera/LlamaEngine'
+import { GENERATION_MAX_TOKENS, GenerationResult, GenerationProgress, generateProgramCandidate } from '../vera/harness/AppGeneration'
+import { appBlockContent } from '../vera/SectionFillApp'
+import { AppModelCalls, ModelCallMeasurement } from '../vera/harness/AppModelCalls'
+import { InferenceOptions } from '../vera/codewriter/inference/InferenceServer'
 import { CodeRequestHandler } from '../vera/codewriter/routing/CodeRequestRouter'
 import { compileVeraSource, CompileError, spliceWidget, appUsesWidgetError, carryWidget, withoutWidget, widgetRefinementError } from '../vera/VeraCompiler'
 import { applyRepair, repairPrompt } from '../vera/VeraRepair'
 import { smokeRun } from '../vera/VeraSmoke'
 import { appRefinementNote, refinementKept, removedAppScreens, smokeRefinement, sourceScreenIds } from '../vera/VeraAppRefine'
 import { logMark, logStep, initTrace, trace, traceCompile } from '../vera/VeraTiming'
-import { deepseek, DEEPSEEK_GENERATION_MAX_TOKENS, SideCall, GenerateProgress } from '../vera/DeepSeekEngine'
 import { OperationController, throwIfCancelled } from '../vera/OperationCancellation'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
 import { settings } from '../vera/SettingsStore'
@@ -26,9 +29,9 @@ import { localJev } from '../vera/LocalJev'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { withoutWidgetRequests } from '../vera/ProjectText'
 import { consent } from '../vera/VeraConsentStore'
-import { describeCatalogForPrompt } from '../vera/VeraUiCatalog'
+import { GenerationResources } from '../vera/agent/GenerationResources'
+import { loadGenerationResources } from '../vera/agent/AppGenerationResources'
 import { ensureUiEmbeddings } from '../vera/VeraUiIndex'
-import { setRequestIndexText } from '../vera/LocalSignatures'
 import { LOCAL_MODEL } from '../vera/LocalModelConfig'
 import { ensureCapabilities, searchReady, searchSucceeded } from '../vera/VeraCapabilities'
 import { loadCatalogFile } from '../vera/VeraCatalogFile'
@@ -36,12 +39,13 @@ import { modelSupportNote } from '../vera/VeraEmbeddings'
 import { RunLogRecord, appendRunLog } from '../vera/VeraRunLog'
 import { benchmarkRequested, runSearchBenchmark } from '../vera/VeraSearchBenchmark'
 import { sdkSearchRequested, runSdkSearchProbe } from '../vera/VeraSdkProbe'
-import { selectUiForPrompt, UI_TOOL_NOTE } from '../vera/VeraUiSelect'
+import { selectUiForPrompt } from '../vera/VeraUiSelect'
 import { sdkEvalRequested, runSdkEval } from '../vera/VeraSdkEval'
 import { composeEnabled, ComposeResult } from '../vera/VeraCompose'
 import { AgentRequest, AgentResult } from '../vera/agent/VeraAgent'
 import { appAgentHost } from '../vera/agent/AgentAppHost'
-import { drawsSurface, editSurfaceProgram, editProgram, rewriteProgram, SurfaceEdit } from '../vera/agent/AgentSurfaceEdit'
+import { drawsSurface, editSurfaceProgram, editProgram, SurfaceEdit } from '../vera/agent/AgentSurfaceEdit'
+import { ProgramRewriteInput, programRewriteWorkflow } from '../vera/workflows/ProgramRewriteWorkflow'
 import { editSection, writtenSectionAt, refineEditEnabled, SectionEdit } from '../vera/agent/AgentSectionEdit'
 import { writeWidget, WidgetWrite, WIDGET_ASK } from '../vera/agent/AgentWidget'
 import { validateWidgetOffMain } from '../vera/agent/WidgetCheckTask'
@@ -57,7 +61,7 @@ import { projectIconResource } from '../vera/ProjectIcons'
 import { suggestAppName, suggestAppIcon } from '../vera/AppName'
 import { app, PrimaryButton, TonalButton, QuietButton } from '../components/AppStyle'
 import { MetricCard, MetricTile, MetricChip, MetricLine } from '../components/MetricCard'
-import { buildScreen, RouteRequest, RouteOutcome, OUTCOME_AGENT, OUTCOME_CANCELLED, OUTCOME_NOT_BUILT } from '../vera/agent/VeraBuildRoute'
+import { initialProgramWorkflow, RouteRequest, RouteOutcome, OUTCOME_AGENT, OUTCOME_CANCELLED, OUTCOME_NOT_BUILT } from '../vera/workflows/InitialProgramWorkflow'
 import { templateSelectEnabled } from '../vera/VeraTemplateSelectFlag'
 import { ToolCall, ToolTotal, toolCalls, resetToolLog, toolTotals, toolMs } from '../vera/ToolLog'
 import { ServiceNote, serviceNotes, resetServiceHealth, describeService, silent, serviceTrouble } from '../vera/ServiceHealth'
@@ -216,6 +220,10 @@ function diffLines(before: string, after: string): SourceDelta {
   return delta
 }
 
+class GenerateOperation extends OperationController {
+  readonly models: AppModelCalls = new AppModelCalls()
+}
+
 class GeneratePageParams extends AppRouteParams {
   prompt: string = ''
   run: string = ''
@@ -274,7 +282,7 @@ export struct GeneratePage {
    */
   @State lastTemplatePick: string = ''
   /** The small model calls of this run (text for blocks, function bodies, second opinion, UI choice), for the Metrics tab. */
-  @State sideCalls: SideCall[] = []
+  @State sideCalls: ModelCallMeasurement[] = []
   @State selectorMetrics: SelectorCall[] = []
   /** Where the time of this run went, stage by stage (RunStages.ets): the Metrics tab's first card. */
   @State stages: Stage[] = []
@@ -380,8 +388,7 @@ export struct GeneratePage {
   private systemPrompt: string = ''
   /** The skill with std/ui spliced in. */
   private promptTemplate: string = ''
-  /** The skill before {{UI_CATALOG}} is filled in, so each request can choose what to describe. */
-  private skillText: string = ''
+  private generationResources: GenerationResources | undefined = undefined
   /** How a game is written on a ui.Surface (rawfile vera-surface-skill.txt), for the route; '' when it did not load. */
   private surfaceGuide: string = ''
   /** How a 3D program is written on a ui.World (rawfile vera-world-skill.txt); '' when it did not load (3D is then written flat). */
@@ -451,7 +458,7 @@ export struct GeneratePage {
   private runId: number = 0
   private genStartTime: number = 0
   private cancelRequested: boolean = false
-  private activeOperation: OperationController = new OperationController()
+  private activeOperation: GenerateOperation = new GenerateOperation()
   /** Cancelled when the page goes, so its wait for the search (ensureEmbeddingsReady) does not outlive it. */
   private pageLife: OperationController = new OperationController()
   /** Optional operation writer injection; unset preserves the selected mode's production default. */
@@ -483,19 +490,19 @@ export struct GeneratePage {
   private metricModel: string = ''
   /** The writer's own turns can be priced: on the phone ($0), or a cloud model whose rates are known. */
   private metricPriced: boolean = false
-  /** The writer is the model on the phone; the plan of needs still goes to the cloud (DeepSeekEngine's CLOUD_ONLY). */
+  /** The writer is the model on the phone; the plan of needs still goes to the cloud (AppModelCalls). */
   private metricLocal: boolean = false
   /** The configured cloud model's rates are known, whatever writes the program: what a cloud side call is priced by. */
   private metricCloudPriced: boolean = false
   private metricRates: number[] = []
-  private metricSeenSideCalls: Set<SideCall> = new Set<SideCall>()
+  private metricSeenSideCalls: Set<ModelCallMeasurement> = new Set<ModelCallMeasurement>()
   private metricPendingRuns: Set<number> = new Set<number>()
   private metricStaleRuns: Set<number> = new Set<number>()
 
-  private beginOperation(): OperationController {
+  private beginOperation(): GenerateOperation {
     this.activeOperation.cancel()
     this.settleQuestion(null)
-    this.activeOperation = new OperationController()
+    this.activeOperation = new GenerateOperation()
     return this.activeOperation
   }
 
@@ -503,8 +510,10 @@ export struct GeneratePage {
     return this.makeWidget && this.widgetFresh ? withoutWidgetRequests(this.requestHistory) : this.requestHistory
   }
 
-  private prepareRequest(ask: string): void {
+  private prepareRequest(ask: string): GenerateOperation {
     this.finishMetrics(this.runId)
+    let operation = this.beginOperation()
+    let models = operation.models
     this.pendingBase = this.currentBase()
     if (this.makeWidget && this.widgetFresh) { this.previousSource = withoutWidget(this.compiledSource) }
     this.screenRemovalAsked = false
@@ -513,31 +522,31 @@ export struct GeneratePage {
     let history = this.modelRequestHistory()
     this.pendingHistory = history.length > 0 ? history + '\n\nRefinement:\n' + ask : ask
     this.metricRunId = this.runId + 1
-    this.metricModel = settings.getModel()
-    this.metricLocal = settings.useLocalModel()
-    this.metricCloudPriced = settings.getCloudModel() === 'deepseek-flash' &&
-      settings.getBaseUrl().replace(/\/+$/, '') === 'https://api.deepseek.com'
+    this.metricModel = models.model
+    this.metricLocal = models.useLocal
+    this.metricCloudPriced = models.cloudPriced
     this.metricPriced = this.metricLocal || this.metricCloudPriced
     this.metricRates = [this.ratePerMillion('cache'), this.ratePerMillion('fresh'), this.ratePerMillion('output')]
-    this.metricSeenSideCalls = new Set<SideCall>()
+    this.metricSeenSideCalls = new Set<ModelCallMeasurement>()
     // A new run starts its own figures here; the cumulative ones above go on
     // accumulating for the Metrics tab and the saved version.
     this.runMetrics = new VersionMetrics()
-    this.runMetrics.provider = this.modeLabel()
+    this.runMetrics.provider = models.provider
     this.runMetrics.model = this.metricModel
     this.runMetrics.runs = 1
     this.runMetrics.partial = !this.metricPriced
     this.runModelCalls = 0
     let totals = this.metricTotals
     if (totals.runs === 0) {
-      totals.provider = this.modeLabel()
+      totals.provider = models.provider
       totals.model = this.metricModel
     } else {
-      if (totals.provider !== this.modeLabel()) { totals.provider = 'Mixed' }
+      if (totals.provider !== models.provider) { totals.provider = 'Mixed' }
       if (totals.model !== this.metricModel) { totals.model = 'Mixed' }
     }
     totals.runs++
     if (!this.metricPriced) { totals.partial = true }
+    return operation
   }
 
   private measuredTotal(total: number, value: number): number {
@@ -585,7 +594,7 @@ export struct GeneratePage {
 
   private collectMetricSideCalls(run: number): void {
     if (this.metricRunId !== run) { return }
-    for (let call of deepseek.getSideCalls(this.activeOperation)) {
+    for (let call of this.activeOperation.models.measurements()) {
       if (this.metricSeenSideCalls.has(call)) { continue }
       this.metricSeenSideCalls.add(call)
       // Every side call is one model request this run sent, answered or not.
@@ -606,7 +615,7 @@ export struct GeneratePage {
     this.runMetrics.attempts++
   }
 
-  private recordMetricResult(run: number, result: GenerateResult): void {
+  private recordMetricResult(run: number, result: GenerationResult): void {
     if (this.metricRunId !== run) { return }
     let known = result.inputTokens > 0 || result.outputTokens > 0
     let cached = known ? result.cacheHitTokens : -1
@@ -762,7 +771,7 @@ export struct GeneratePage {
     this.acceptedMetrics = null
     this.metricTotals = new VersionMetrics()
     this.metricRunId = -1
-    this.metricSeenSideCalls = new Set<SideCall>()
+    this.metricSeenSideCalls = new Set<ModelCallMeasurement>()
     this.compiledSource = ''
     this.compiledVbc2 = ''
     this.generatedSource = ''
@@ -940,15 +949,8 @@ export struct GeneratePage {
         console.warn('VERA-CATALOG rejected ' + extra.rejected.toString() + ' rows: ' +
           extra.problems.join('; '))
       }
-      let skill = await loadRawfileText(mgr, 'vera-skill.txt')
+      let resources = await loadGenerationResources(context)
       if (this.disposed) { return }
-      // The UI catalogue is generated rather than written out in the rawfile,
-      // so the prompt cannot describe a component the compiler rejects or the
-      // renderer cannot draw; it is the same for every request, so it is
-      // spliced in once. Intents are not spliced at all: find_intent_function
-      // (DeepSeekEngine.ets, VeraIntentIndex.ets) looks them up when the model
-      // decides it needs one.
-      this.skillText = skill
       try {
         let surfaceGuide = await loadRawfileText(mgr, 'vera-surface-skill.txt')
         if (this.disposed) { return }
@@ -963,16 +965,9 @@ export struct GeneratePage {
       } catch (e) {
         console.warn('VERA-SURFACE no world guide, 3D is written flat: ' + (e as Error).message)
       }
-      try {
-        // What the on-device model's signatures are picked by (LocalSignatures.ets); nothing else reads it.
-        setRequestIndexText(await loadRawfileText(mgr, 'local-requests.json'))
-      } catch (e) {
-        console.warn('VERA-LOCAL no request index: ' + (e as Error).message)
-      }
       if (this.disposed) { return }
-      this.promptTemplate = skill
-        .replace('{{UI_CATALOG}}', describeCatalogForPrompt())
-        .replace('{{UI_TOOL_NOTE}}\n', '')
+      this.generationResources = resources
+      this.promptTemplate = resources.language
       // Chat and Generate share index readiness and background embedding work.
       ensureCapabilities(context)
       this.ensureEmbeddingsReady()
@@ -1103,8 +1098,7 @@ export struct GeneratePage {
       this.checkDeepSeek()
       return
     }
-    this.prepareRequest(this.prompt.trim())
-    let operation = this.beginOperation()
+    let operation = this.prepareRequest(this.prompt.trim())
     this.generating = true
     this.generatedSource = ''
     this.compiled = false
@@ -1135,10 +1129,10 @@ export struct GeneratePage {
     trace('gen-start', startFields)
     this.lastRequest = this.prompt.trim()
     // No pre-generation intent selection step any more: find_intent_function
-    // and find_sdk_function (DeepSeekEngine.ets) are looked up by the model
+    // and find_sdk_function (GenerationTools.ets) are looked up by the model
     // itself, mid-generation, the first time either is worth calling.
     this.status = 'Generating (attempt 1/' + MAX_RETRIES + ')...'
-    // A new screen goes through the route (agent/VeraBuildRoute.ets): the agent, then the whole screen as one hole; what
+    // A new screen goes through the route (workflows/InitialProgramWorkflow.ets): the agent, then the whole screen as one hole; what
     // neither builds comes back as not built, and the model then writes the whole program.
     // Not on top of a saved program: with previousSource set this is a change to it (the model edits it).
     let route = new RouteRequest()
@@ -1166,7 +1160,7 @@ export struct GeneratePage {
     this.startAttemptOne(this.prompt.trim(), operation)
   }
 
-  private async tryRoute(userPrompt: string, route: RouteRequest, operation: OperationController): Promise<void> {
+  private async tryRoute(userPrompt: string, route: RouteRequest, operation: GenerateOperation): Promise<void> {
     if (this.disposed || operation.isCancelled()) { return }
     let run = this.runId
     this.markMetricsPartial()
@@ -1174,12 +1168,12 @@ export struct GeneratePage {
       if (run !== this.runId || this.cancelRequested) { return }
       this.previewVbc2 = vbc2
       this.previewNote = 'Sketching the screen...'
-    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest, operation.models)
     host.worldGuide = this.worldGuide
     host.ask = (question: AgentQuestion): Promise<PersonAnswer> => this.askPerson(question, run, operation)
     let outcome: RouteOutcome
     try {
-      outcome = await this.metricWork(run, (): Promise<RouteOutcome> => buildScreen(route, host))
+      outcome = await this.metricWork(run, (): Promise<RouteOutcome> => initialProgramWorkflow.run(route, host))
     } catch (e) {
       if (run !== this.runId || operation.isCancelled()) { return }
       // A fault the route did not turn into an outcome: the run ends not built, with why, instead of staying on its status line.
@@ -1278,13 +1272,14 @@ export struct GeneratePage {
    * not ready) describes the whole catalogue. The choice is made once and kept for
    * the retries, which only rewrite the user prompt.
    */
-  private async startAttemptOne(userPrompt: string, operation: OperationController,
+  private async startAttemptOne(userPrompt: string, operation: GenerateOperation,
       label: string = 'Generating', plan: string = ''): Promise<void> {
     if (this.disposed || operation.isCancelled()) { return }
     let run = this.runId
     this.systemPrompt = this.promptTemplate
     this.uiSelected = []
-    if (this.skillText.length > 0) {
+    let resources = this.generationResources
+    if (resources !== undefined) {
       this.status = 'Choosing UI components...'
       let selectStartedAt = Date.now()
       let selected = await this.metricWork(run,
@@ -1297,9 +1292,7 @@ export struct GeneratePage {
         let names: string[] = []
         selected.forEach((n: string) => { names.push(n) })
         this.uiSelected = names
-        this.systemPrompt = this.skillText
-          .replace('{{UI_CATALOG}}', describeCatalogForPrompt(selected))
-          .replace('{{UI_TOOL_NOTE}}\n', UI_TOOL_NOTE)
+        this.systemPrompt = resources.renderSystemPrompt(selected)
         let uiFields: Record<string, Object> = {}
         uiFields['described'] = names
         uiFields['promptChars'] = this.systemPrompt.length
@@ -1317,22 +1310,23 @@ export struct GeneratePage {
   }
 
   /** The one place the loop asks the model. Everything after it -- compile, collect diagnostics, retry -- follows from its answer. */
-  private async callModel(request: GenerateRequest, onToken: (token: string) => void, run: number,
-      operation: OperationController): Promise<GenerateResult> {
+  private async callModel(system: string, user: string, previousSource: string, edits: boolean,
+      onToken: (token: string) => void, run: number,
+      operation: GenerateOperation): Promise<GenerationResult> {
     throwIfCancelled(operation)
     // One model request, whether it is the first attempt or a repair after a compile error.
     this.countModelCall(run)
     // Initial generation, refinement, and retries share reasoning and output settings.
     await ensureCapabilities(this.hostContext())
-    if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
-    deepseek.setThinking(true)
-    request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
+    if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerationResult() }
+    let options = new InferenceOptions(GENERATION_MAX_TOKENS, true)
     // A tool waiting for the search to be ready (its model downloads on the first start) says so in the status line,
     // and gives the line back when it is done.
     let saved = false
     let shownBefore = ''
     let shownWaiting = ''
-    return deepseek.runCodeWorkflow(request, onToken, (progress: GenerateProgress): void => {
+    return generateProgramCandidate(system, user, previousSource, this.promptTemplate,
+      options, onToken, operation, edits, this.uiSelected, (progress: GenerationProgress): void => {
       if (run !== this.runId) { return }
       if (progress.phase === 'search') {
         if (!saved) { saved = true; shownBefore = this.status }
@@ -1343,7 +1337,7 @@ export struct GeneratePage {
         if (this.status === shownWaiting) { this.status = shownBefore }
         saved = false
       }
-    }, operation, this.handleCodeRequest)
+    }, operation.models)
   }
 
   /**
@@ -1351,7 +1345,7 @@ export struct GeneratePage {
    * hands back the program as it was has not made the change, and the next way is tried), no screen is lost without the
    * person's say, every screen left still runs (refinementKept); else why not. null when the run was given up meanwhile.
    */
-  private async screensKept(source: string, base: string, run: number, operation: OperationController): Promise<string | null> {
+  private async screensKept(source: string, base: string, run: number, operation: GenerateOperation): Promise<string | null> {
     if (source.trim() === base.trim()) { return 'the program came back as it was' }
     let problem = await refinementKept(base, compileVeraSource(source),
       (removed: string[]): Promise<string[]> => this.confirmScreenRemovals(removed))
@@ -1378,7 +1372,7 @@ export struct GeneratePage {
     return this.allowedScreenRemovals
   }
 
-  private async runAttempt(userPrompt: string, errorFeedback: string, operation: OperationController): Promise<void> {
+  private async runAttempt(userPrompt: string, errorFeedback: string, operation: GenerateOperation): Promise<void> {
     if (operation.isCancelled()) { return }
     let run = this.runId
     this.generatedSource = ''
@@ -1388,25 +1382,16 @@ export struct GeneratePage {
     let language = this.systemPrompt + (this.makeWidget ? '\n\n' + widgetRefinementPrompt() : '') + appRefinementNote(this.previousSource)
     if (errorFeedback.length === 0) { this.repairByEdit = true }
     let editing = errorFeedback.length > 0 && this.repairByEdit
-    let request = new GenerateRequest()
-    request.systemPrompt = language
-    request.baseLanguage = this.promptTemplate
-    request.uiSelected = this.uiSelected
-    request.uiTool = this.uiSelected.length > 0
-    request.maxTokens = 2048
-    request.temperature = 0.2
     // Diagnostics must refer to the failed candidate, never the last accepted source.
-    request.previousSource = errorFeedback.length > 0 ? this.failedSource : this.previousSource
-    request.repairByEdit = editing
-    request.userPrompt = errorFeedback.length > 0 ?
-      repairPrompt(userPrompt, errorFeedback, editing, this.failedSource) : userPrompt
+    let previous = errorFeedback.length > 0 ? this.failedSource : this.previousSource
+    let user = errorFeedback.length > 0 ? repairPrompt(userPrompt, errorFeedback, editing, this.failedSource) : userPrompt
 
     let genStart = Date.now()
     let firstTokenAt = 0
-    let genResult: GenerateResult
+    let genResult: GenerationResult
     this.beginMetricAttempt(run)
     try {
-      genResult = await this.metricWork(run, (): Promise<GenerateResult> => this.callModel(request, (token: string) => {
+      genResult = await this.metricWork(run, (): Promise<GenerationResult> => this.callModel(language, user, previous, editing, (token: string) => {
         if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return }
         if (firstTokenAt === 0) { firstTokenAt = Date.now() }
         this.generatedSource += token
@@ -1614,7 +1599,7 @@ export struct GeneratePage {
    */
   private closeRun(byAgent: boolean, attempts: number): void {
     let ms = this.totalMs > 0 ? this.totalMs : Date.now() - this.genStartTime
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
+    this.sideCalls = this.activeOperation.models.measurements()
     this.selectorMetrics = selectorCalls(this.activeOperation)
     this.stages = selectorStages(this.stages, this.selectorMetrics)
     let rest = ms - appMs(this.stages) - yourMs(this.stages)
@@ -1631,7 +1616,7 @@ export struct GeneratePage {
   }
 
   private addToProgram(metrics: AttemptMetrics): void {
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
+    this.sideCalls = this.activeOperation.models.measurements()
     let record = this.currentRun()
     if (record !== null) {
       record!.attempts = [...record!.attempts, metrics]
@@ -1861,8 +1846,7 @@ export struct GeneratePage {
       this.refineWithModel(ask)
       return
     }
-    this.prepareRequest(ask)
-    let operation = this.beginOperation()
+    let operation = this.prepareRequest(ask)
     this.generating = true
     this.cancelRequested = false
     let run = ++this.runId
@@ -1875,10 +1859,10 @@ export struct GeneratePage {
       result = await this.metricWork(run, (): Promise<EditResult> => editComposition(ask, record!,
         async (request: string, c: Composition): Promise<CompositionEdit> => {
           throwIfCancelled(operation)
-          let edit = await selectEdit(request, c, settings.getSelectorKey(), operation)
+          let edit = await selectEdit(request, c, operation.models.askSelector, operation)
           throwIfCancelled(operation)
           return edit
-        }, operation))
+        }, operation, appBlockContent(operation.models, operation)))
     } catch (e) {
       if (run !== this.runId || operation.isCancelled()) { return }
       this.status = 'Could not change the structure: ' + (e as Error).message
@@ -1912,7 +1896,7 @@ export struct GeneratePage {
     this.acceptRequest()
   }
 
-  private refineWithModel(ask: string, continuingOperation?: OperationController): void {
+  private refineWithModel(ask: string, continuingOperation?: GenerateOperation): void {
     let continuing = continuingOperation !== undefined
     if (continuingOperation !== undefined && continuingOperation.isCancelled()) { return }
     // Refine from the last program that compiled, not from generatedSource --
@@ -1935,8 +1919,7 @@ export struct GeneratePage {
       this.makeWidgetAlone(ask)
       return
     }
-    if (!continuing) { this.prepareRequest(ask) }
-    let operation = continuingOperation !== undefined ? continuingOperation : this.beginOperation()
+    let operation = continuingOperation ?? this.prepareRequest(ask)
     this.generating = true
     this.compiled = false
     this.compileErrors = ''
@@ -1956,11 +1939,10 @@ export struct GeneratePage {
    * A change to any other program: the section the model wrote changed (the rest of the screen untouched), else edits of
    * the whole program, each checked before it is served. When neither passes, the whole rewrite as before.
    */
-  private async refineByEdits(ask: string, continuingOperation?: OperationController): Promise<void> {
+  private async refineByEdits(ask: string, continuingOperation?: GenerateOperation): Promise<void> {
     let continuing = continuingOperation !== undefined
     if (continuingOperation !== undefined && continuingOperation.isCancelled()) { return }
-    if (!continuing) { this.prepareRequest(ask) }
-    let operation = continuingOperation !== undefined ? continuingOperation : this.beginOperation()
+    let operation = continuingOperation ?? this.prepareRequest(ask)
     this.generating = true
     this.cancelRequested = false
     let run = continuing ? this.runId : ++this.runId
@@ -1968,7 +1950,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest, operation.models)
     host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let record: Composition | null = this.compositionJson.length > 0 ? compositionFromJson(this.compositionJson) : null
@@ -2015,8 +1997,8 @@ export struct GeneratePage {
       }
       // The model on the phone: the whole program written again as it was trained to, not the rewrite below, whose
       // request (the whole skill) is past its context. Only for a release that writes one that passes (LocalModelRelease.rewrites).
-      if (source.length === 0 && cannot.length === 0 && settings.useLocalModel() && LOCAL_MODEL.rewrites && !drawsSurface(base)) {
-        let again: SurfaceEdit = await this.metricWork(run, (): Promise<SurfaceEdit> => rewriteProgram(base, ask, this.requestHistory, host))
+      if (source.length === 0 && cannot.length === 0 && operation.models.useLocal && LOCAL_MODEL.rewrites && !drawsSurface(base)) {
+        let again: SurfaceEdit = await this.metricWork(run, (): Promise<SurfaceEdit> => programRewriteWorkflow.run(new ProgramRewriteInput(base, ask, this.requestHistory), host))
         if (run !== this.runId || operation.isCancelled()) { return }
         let refused = again.source.length > 0 ? await this.screensKept(again.source, base, run, operation) : ''
         if (refused === null) { return }
@@ -2050,7 +2032,7 @@ export struct GeneratePage {
       this.finishMetrics(run)
       return
     }
-    if (source.length === 0 && settings.useLocalModel() && !drawsSurface(base)) {
+    if (source.length === 0 && operation.models.useLocal && !drawsSurface(base)) {
       // The model on the phone does not hand over to the cloud, and the whole rewrite below is past its context: the app
       // stays as it was, saying why.
       this.generating = false
@@ -2087,11 +2069,10 @@ export struct GeneratePage {
    * A change to a program that draws on a ui.Surface: edits made with the guide it was written with, played before they
    * are served. One that does not pass leaves the program on the screen as it was, saying why.
    */
-  private async editSurface(ask: string, continuingOperation?: OperationController): Promise<void> {
+  private async editSurface(ask: string, continuingOperation?: GenerateOperation): Promise<void> {
     let continuing = continuingOperation !== undefined
     if (continuingOperation !== undefined && continuingOperation.isCancelled()) { return }
-    if (!continuing) { this.prepareRequest(ask) }
-    let operation = continuingOperation !== undefined ? continuingOperation : this.beginOperation()
+    let operation = continuingOperation ?? this.prepareRequest(ask)
     this.generating = true
     this.cancelRequested = false
     let run = continuing ? this.runId : ++this.runId
@@ -2099,7 +2080,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest, operation.models)
 host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let made: SurfaceEdit
@@ -2155,17 +2136,16 @@ host.worldGuide = this.worldGuide
    * does not pass leaves the program as it was, saying why.
    */
   private async makeWidgetAlone(ask: string): Promise<void> {
-    this.prepareRequest(ask)
+    let operation = this.prepareRequest(ask)
     this.generating = true
     this.cancelRequested = false
     let run = ++this.runId
-    let operation = this.beginOperation()
     this.resetRunMetrics()
     this.genStartTime = Date.now()
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest, operation.models)
     // Redo: neither the old widget nor what it was asked to show goes to the model, or it makes the same one again.
     let base = this.widgetFresh ? withoutWidget(this.compiledSource) : this.compiledSource
     let madeFor = this.modelRequestHistory()
@@ -2223,7 +2203,7 @@ host.worldGuide = this.worldGuide
   }
 
   /** Puts the agent's question on the screen; the promise settles with the person's tap. */
-  private askPerson(question: AgentQuestion, run: number, operation: OperationController): Promise<PersonAnswer> {
+  private askPerson(question: AgentQuestion, run: number, operation: GenerateOperation): Promise<PersonAnswer> {
     if (this.disposed || this.cancelRequested || run !== this.runId || operation.isCancelled()) {
       return Promise.resolve(null)
     }
@@ -2562,10 +2542,6 @@ host.worldGuide = this.worldGuide
     return secs + 's'
   }
 
-  private modeLabel(): string {
-    return settings.providerLabel()
-  }
-
   /** The open tab is the tinted one; the others are the page's own colour, so the row reads as one control. */
   private tabTint(name: string): string {
     return this.tab === name ? app.primaryFill : app.secondaryFill
@@ -2602,7 +2578,7 @@ host.worldGuide = this.worldGuide
   private allCost(): number { return this.runCost() + this.sideCost(this.sideCalls) }
   /** Every call of the run has a known cost: the phone's, and the cloud's at known rates. */
   private allPriced(): boolean {
-    return this.metricPriced && this.sideCalls.every((c: SideCall): boolean => c.onPhone || this.metricCloudPriced)
+    return this.metricPriced && this.sideCalls.every((c: ModelCallMeasurement): boolean => c.onPhone || this.metricCloudPriced)
   }
 
   /** Output tokens per second over every model call, the wait for the first token included: what the person lived through. */
@@ -2622,11 +2598,11 @@ host.worldGuide = this.worldGuide
     return total
   }
 
-  private sideInput(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.inputTokens } return n }
-  private sideCached(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.cachedTokens } return n }
-  private sideOutput(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.outputTokens } return n }
-  private sideMs(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.ms } return n }
-  private sideCost(calls: SideCall[]): number {
+  private sideInput(calls: ModelCallMeasurement[]): number { let n = 0; for (let c of calls) { n += c.inputTokens } return n }
+  private sideCached(calls: ModelCallMeasurement[]): number { let n = 0; for (let c of calls) { n += c.cachedTokens } return n }
+  private sideOutput(calls: ModelCallMeasurement[]): number { let n = 0; for (let c of calls) { n += c.outputTokens } return n }
+  private sideMs(calls: ModelCallMeasurement[]): number { let n = 0; for (let c of calls) { n += c.ms } return n }
+  private sideCost(calls: ModelCallMeasurement[]): number {
     let usd = 0
     for (let c of calls) { if (!c.onPhone) { usd += this.costOf(c.inputTokens, c.cachedTokens, c.outputTokens) } }
     return usd
@@ -2642,7 +2618,7 @@ host.worldGuide = this.worldGuide
   }
 
   /** One model call without its time (that is on the line's right): what it read, wrote, how fast, what it cost. */
-  private callDetail(call: SideCall): string {
+  private callDetail(call: ModelCallMeasurement): string {
     if (!call.ok) { return 'failed' }
     return call.inputTokens + ' in' + (call.cachedTokens > 0 ? ' (' + call.cachedTokens + ' cached)' : '') + ' \u00B7 ' +
       call.outputTokens + ' out' + (call.ms > 0 && call.outputTokens > 0 ? ' (' + Math.round(call.outputTokens * 1000 / call.ms) + ' tok/s)' : '') +
@@ -2776,9 +2752,9 @@ host.worldGuide = this.worldGuide
         MetricTile({ label: 'Calls', value: (this.sideCalls.length + this.attempts.length).toString(), note: 'plan, text, functions, program' }).layoutWeight(1)
       }
       .width('100%')
-      ForEach(this.sideCalls, (call: SideCall, index: number) => {
+      ForEach(this.sideCalls, (call: ModelCallMeasurement, index: number) => {
         MetricLine({ title: call.purpose, right: this.formatMs(call.ms), detail: this.callDetail(call), bad: !call.ok })
-      }, (call: SideCall, index: number) => index.toString() + call.purpose)
+      }, (call: ModelCallMeasurement, index: number) => index.toString() + call.purpose)
     }
   }
 

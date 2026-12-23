@@ -10,7 +10,8 @@ const {asPlan} = require('./needs-lib')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest} = loadVera('agent/VeraAgent')
 const {modelUnreachableError} = loadVera('ModelUnreachable')
-const route = loadVera('agent/VeraBuildRoute')
+const route = loadVera('workflows/InitialProgramWorkflow')
+const {prepareScreen, resumeScreen} = loadVera('workflows/InitialProgramBuild')
 const fixture = file => fs.readFileSync(path.join(__dirname, 'compose', 'sections-beach', file), 'utf8')
 
 async function exercise(scenario, paired) {
@@ -44,19 +45,19 @@ async function exercise(scenario, paired) {
   }
   host.askJev = async body => { trace.push(['jev', body]); return fixture('jev-answer.json') }
   let result
-  if (paired && route.prepareScreen && ['hole', 'blocks', 'widget', 'done'].includes(scenario)) {
-    const prepared = await route.prepareScreen(request, host)
+  if (paired && ['hole', 'blocks', 'widget', 'done'].includes(scenario)) {
+    const prepared = await prepareScreen(request, host)
     const phase = agent.widget ? 'whole' : scenario === 'done' ? 'done' : 'agent'
     assert.equal(prepared.phase, phase)
     if (phase === 'agent') assert.equal(prepared.agent.phase, scenario)
     assert.ok(!trace.some(([role]) => role === 'writer'), 'preparation must stop before writing')
     const before = trace.length
-    result = await route.resumeScreen(prepared, host)
+    result = await resumeScreen(prepared, host)
     assert.ok(!trace.slice(before).some(([role]) => role === 'plan'), 'resume must not restart planning')
     if (scenario === 'blocks') assert.ok(trace.slice(before).some(([role]) => role === 'jev'))
     assert.equal(prepared.phase, phase, 'resume must leave the checkpoint reusable')
   } else {
-    result = await route.buildScreen(request, host)
+    result = await route.initialProgramWorkflow.run(request, host)
   }
   const writers = trace.filter(event => event[0] === 'writer')
   if (scenario === 'offline' || scenario.endsWith('cancel')) {

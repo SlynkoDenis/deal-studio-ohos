@@ -1,15 +1,22 @@
 import { BlockCalls } from './SectionFill'
 import { CodeRequest, CodeRequestHandler, CodeResponse } from './codewriter/routing/CodeRequestRouter'
-import { deepseek, discoveryToolResult } from './DeepSeekEngine'
+import { AppModelCalls } from './harness/AppModelCalls'
+import { ContentAsk } from './VeraTemplateContent'
+import { discoveryToolResult } from './harness/GenerationTools'
 import { webSearch } from './VeraWebSearch'
 import { OperationCancellation, PredicateCancellation, throwIfCancelled } from './OperationCancellation'
 import { findSource, SourceFound } from './VeraSourceFind'
 import { appSourceCalls } from './SourceAppCalls'
 import { traceLookup } from './VeraTiming'
 
+export function appBlockContent(models: AppModelCalls, cancellation?: OperationCancellation): ContentAsk {
+  return (system: string, user: string, budget: number): Promise<string | null> =>
+    models.extractText(system, user, budget, 'Text for the blocks', cancellation)
+}
+
 export function appBlockCalls(canSearch: boolean, status: (text: string) => void = (_text: string): void => {},
     cancelled: () => boolean = (): boolean => false, cancellation?: OperationCancellation,
-    handleCodeRequest?: CodeRequestHandler): BlockCalls {
+    handleCodeRequest?: CodeRequestHandler, models: AppModelCalls = new AppModelCalls()): BlockCalls {
   let calls = new BlockCalls()
   /** This step's own status line, put back after a search has waited for its model. */
   let shown = ''
@@ -31,21 +38,22 @@ export function appBlockCalls(canSearch: boolean, status: (text: string) => void
     calls.source = async (need: string): Promise<SourceFound> => {
       check()
       try {
-        return await findSource(need, appSourceCalls(operation))
+        return await findSource(need, appSourceCalls(operation, models))
       } finally {
         check()
       }
     }
   }
+  let askContent = appBlockContent(models, operation)
   calls.content = async (system: string, user: string, budget: number): Promise<string | null> => {
     check()
     try {
-      return await deepseek.extractTemplateContent(system, user, budget, 'Text for the blocks', false, operation)
+      return await askContent(system, user, budget)
     } finally {
       check()
     }
   }
-  let ask = handleCodeRequest !== undefined ? handleCodeRequest : deepseek.codeRequestHandler(operation)
+  let ask = handleCodeRequest !== undefined ? handleCodeRequest : models.codeWriter(operation)
   calls.handleCodeRequest = async <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> => {
     check()
     try { return await ask(request) } finally { check() }
@@ -60,7 +68,7 @@ export function appBlockCalls(canSearch: boolean, status: (text: string) => void
         (waiting: string): void => {
           if (calls.cancelled()) { return }
           if (waiting.length > 0) { waited = true; status(waiting) } else if (waited) { waited = false; status(shown) }
-        })
+        }, undefined, undefined, models.useLocal)
       traceLookup('find_sdk_function', prompt.substring(0, 300), reply)
       return reply.substring(0, 2500)
     } finally {

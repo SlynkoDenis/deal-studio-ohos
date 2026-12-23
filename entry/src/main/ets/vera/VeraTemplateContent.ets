@@ -2,15 +2,11 @@
  * Fills the free-text fields of the sections picked for a screen (VeraTemplates.ets's ContentFieldSpec) with a
  * separate, narrow generative call -- never Jev, which cannot write free text at all. It never influences
  * which sections are chosen, and a failure here never falls through to normal generation -- each field just
- * keeps its literal default.
- *
- * The call is DeepSeekEngine.extractTemplateContent (thinking off, small maxTokens, defensive JSON extraction,
- * never throws), unless the caller passes a content model of its own.
+ * keeps its literal default. The caller supplies the content model, or passes null to use the defaults.
  */
 
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
 import { ContentFieldSpec, ListFieldSpec, FragmentSpec, fragments } from './VeraTemplates'
-import { deepseek } from './DeepSeekEngine'
 
 export class ContentFillResult {
   /** token -> final, already-escaped string; one entry per field, always present. */
@@ -380,9 +376,10 @@ export function blockDefaults(kind: string): Map<string, string> {
   return values
 }
 
-/** `ask`, when given, is the content model to ask instead of the app's DeepSeek engine (the host harness passes its own). */
-export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, searchText: string = '',
-    ask: ContentAsk | null = null, cancellation?: OperationCancellation): Promise<SectionContentFillResult> {
+// TODO(dslynko): reconsider how `ask` is passed-through everywhere
+/** Pass null for `ask` to use the catalogue's literal defaults. */
+export async function fillSectionsContent(chosenKinds: string[], userPrompt: string, searchText: string,
+    ask: ContentAsk | null, cancellation?: OperationCancellation): Promise<SectionContentFillResult> {
   throwIfCancelled(cancellation)
   let flat: FlatContentField[] = []
   flat.push(new FlatContentField(-1, '__TITLE__', 'title', 'Demo Screen', 'Short title for the whole screen (2-4 words)', 24))
@@ -407,14 +404,16 @@ export async function fillSectionsContent(chosenKinds: string[], userPrompt: str
   let instanceValues: Map<string, string>[] = []
   for (let i = 0; i < chosenKinds.length; i++) { instanceValues.push(new Map<string, string>()) }
 
-  let asSpecs: ContentFieldSpec[] = []
-  for (let f of flat) { asSpecs.push(new ContentFieldSpec(f.token, f.jsonKey, f.fallback, f.hint, f.maxLength, f.numeric)) }
-  let prompt = buildContentPrompt(asSpecs, searchText, lists)
-  let budget = 220 + 160 * lists.length
-  throwIfCancelled(cancellation)
-  let raw: string | null = ask !== null ? await ask(prompt, userPrompt, budget) :
-    await deepseek.extractTemplateContent(prompt, userPrompt, budget, 'Text for the blocks', false, cancellation)
-  throwIfCancelled(cancellation)
+  let raw: string | null = null
+  if (ask !== null) {
+    let asSpecs: ContentFieldSpec[] = []
+    for (let f of flat) { asSpecs.push(new ContentFieldSpec(f.token, f.jsonKey, f.fallback, f.hint, f.maxLength, f.numeric)) }
+    let prompt = buildContentPrompt(asSpecs, searchText, lists)
+    let budget = 220 + 160 * lists.length
+    throwIfCancelled(cancellation)
+    raw = await ask(prompt, userPrompt, budget)
+    throwIfCancelled(cancellation)
+  }
 
   let parsed: Record<string, Object> = {}
   let ok = false

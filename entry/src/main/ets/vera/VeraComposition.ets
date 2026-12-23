@@ -24,12 +24,12 @@ import { hilog } from '@kit.PerformanceAnalysisKit'
 import { fragments, FragmentSpec, StateFieldSpec, LIVE_KIND } from './VeraTemplates'
 import { markedHole, readChoiceValue } from './VeraSectionCompose'
 import { ScreenPlan, PlanComponent, FILL_BLOCK, planFromBlocks, assemblePlan } from './ScreenPlan'
-import { fillSectionsContent } from './VeraTemplateContent'
+import { ContentAsk, fillSectionsContent } from './VeraTemplateContent'
 import { arrangeInLayout, LAYOUT_STACK } from './VeraLayouts'
 import { compileVeraSource, CompileResult } from './VeraCompiler'
 import { smokeRun } from './VeraSmoke'
-import { askSelector } from './VeraSelector'
 import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
+import { SelectorAsk } from './VeraSelector'
 
 const DOMAIN = 0x0000
 const MODEL: string = 'jev-latest'
@@ -37,7 +37,7 @@ const MAX_BLOCKS: number = 6
 const EDIT_ABOVE: number = 0.6
 
 /** The literal blocks an edit may point at: what the model wrote for the request, and the notice it left in place of what it could not. */
-export const WRITTEN_KINDS: string[] = ['custom', 'notice']
+const WRITTEN_KINDS: string[] = ['custom', 'notice']
 
 export const OP_NONE: string = 'none'
 export const OP_ADD: string = 'add_block'
@@ -331,7 +331,7 @@ function defaultValues(spec: FragmentSpec): Map<string, string> {
  * breaks is dropped back to the plain stack rather than refused: the person asked for the change, not
  * for the layout.
  */
-export function applyEdit(c: Composition, edit: CompositionEdit, values: Map<string, string> | null = null): Composition | null {
+function applyEdit(c: Composition, edit: CompositionEdit, values: Map<string, string> | null = null): Composition | null {
   let out = c.copy()
   let kinds = out.kinds()
   if (edit.op === OP_ADD) {
@@ -409,7 +409,7 @@ function readFromElsewhere(c: Composition, at: number): boolean {
   })
 }
 
-export function buildEditRequest(request: string, c: Composition): string {
+function buildEditRequest(request: string, c: Composition): string {
   let specs = fragments()
   let present: string[] = c.targetKinds()
   let kindCriteria: Record<string, Object> = {}
@@ -446,7 +446,7 @@ export function buildEditRequest(request: string, c: Composition): string {
 }
 
 /** Jev's answer as an edit; `none` whenever any part of it is missing, unsure or inconsistent with the screen. Never throws. */
-export function readEditAnswer(body: string, c: Composition): CompositionEdit {
+function readEditAnswer(body: string, c: Composition): CompositionEdit {
   let edit = new CompositionEdit()
   let answers: Record<string, Object> = {}
   try {
@@ -478,12 +478,13 @@ export function readEditAnswer(body: string, c: Composition): CompositionEdit {
 }
 
 /** Asks Jev. Never throws; any failure is an edit of `none`, which sends the request to the model's refine path. */
-export async function selectEdit(request: string, c: Composition, apiKey: string,
+export async function selectEdit(request: string, c: Composition,
+    ask: SelectorAsk,
     cancellation?: OperationCancellation): Promise<CompositionEdit> {
   throwIfCancelled(cancellation)
   let none = new CompositionEdit()
   if (request.trim().length === 0) { none.note = 'edit=none(no key)'; return none }
-  let body = await askSelector(buildEditRequest(request, c), apiKey, cancellation)
+  let body = await ask(buildEditRequest(request, c), cancellation)
   throwIfCancelled(cancellation)
   if (body.length === 0) { none.note = 'edit=none(selector unreachable)'; return none }
   let edit = readEditAnswer(body, c)
@@ -491,7 +492,7 @@ export async function selectEdit(request: string, c: Composition, apiKey: string
   return edit
 }
 
-export type EditSelector = (request: string, c: Composition, cancellation?: OperationCancellation) => Promise<CompositionEdit>
+type EditSelector = (request: string, c: Composition, cancellation?: OperationCancellation) => Promise<CompositionEdit>
 
 export class EditResult {
   /** True when the screen was rebuilt; false sends the request to the model's refine path. */
@@ -505,10 +506,10 @@ export class EditResult {
 /**
  * One structural edit end to end: Jev's choice, the new composition, text for an added block, rebuild,
  * compile and one run. Never throws; `applied` is false whenever any step does not hold, with the
- * reason in `note`, and the caller then refines with the model as it always did.
+ * reason in `note`, and the caller then refines with the model as it always did. Without `askContent`, added blocks use defaults.
  */
 export async function editComposition(request: string, c: Composition, select: EditSelector,
-    cancellation?: OperationCancellation): Promise<EditResult> {
+    cancellation?: OperationCancellation, askContent: ContentAsk | null = null): Promise<EditResult> {
   throwIfCancelled(cancellation)
   let result = new EditResult()
   try {
@@ -523,7 +524,7 @@ export async function editComposition(request: string, c: Composition, select: E
       if (spec === null) { return result }
       values = defaultValues(spec)
       throwIfCancelled(cancellation)
-      let fill = await fillSectionsContent([edit.kind], request, '', null, cancellation)
+      let fill = await fillSectionsContent([edit.kind], request, '', askContent, cancellation)
       throwIfCancelled(cancellation)
       let filled = fill.instanceValues[0]
       if (filled !== undefined) { filled.forEach((v: string, k: string) => { values!.set(k, v) }) }

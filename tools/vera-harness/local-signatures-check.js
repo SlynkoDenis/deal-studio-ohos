@@ -106,4 +106,26 @@ check('the index is read the first time it is asked, and a broken one leaves req
   assert.equal(S.withSignatures(messages), messages)
   console.warn = warn
 })
-console.log('local-signatures-check: ' + checks + ' ok')
+async function checkBundledResources() {
+  const raw = path.join(__dirname, '../../entry/src/main/resources/rawfile')
+  const {useLocalModelConfig} = loadVera('LocalModelConfig')
+  const {loadGenerationResources} = loadVera('agent/AppGenerationResources')
+  assert.equal(useLocalModelConfig(await fs.promises.readFile(path.join(raw, 'local-model.json'), 'utf8')), '')
+  const files = []
+  const context = {resourceManager: {getRawFileContent(name) {
+    files.push(name)
+    return fs.promises.readFile(path.join(raw, name))
+  }}}
+  const messages = [{role: 'system', content: P.EDIT_SYSTEM}, {role: 'user', content: edit}]
+  assert.equal(S.withSignatures(messages), messages)
+  const first = loadGenerationResources(context)
+  assert.equal(first, loadGenerationResources(context), 'Concurrent pages share the pending load')
+  assert.equal(await first, await loadGenerationResources(context), 'Loaded assets are reused')
+  assert.deepEqual(files, ['vera-skill.txt', 'local-requests.json'])
+  assert.ok(S.withSignatures(messages)[1].content.includes(S.BLOCK_HEAD), 'The first page can use trained signatures')
+  checks++
+}
+checkBundledResources().then(() => console.log('local-signatures-check: ' + checks + ' ok')).catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

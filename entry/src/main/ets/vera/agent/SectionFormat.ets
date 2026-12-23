@@ -1,5 +1,5 @@
 /**
- * The form a custom section is answered in (SECTION_CONTRACT in codewriter/pipelines/section/SectionRules.ets), the one text the cloud's writer and the
+ * The form a custom section is answered in (SECTION_CONTRACT in codewriter/stages/section/SectionRules.ets), the one text the cloud's writer and the
  * on-device model's system prompt (LocalPrompt.ets) share. No imports: LocalPrompt.ets may import it without a cycle.
  */
 

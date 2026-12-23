@@ -36,7 +36,7 @@ function loadSource(file) {
     // Platform modules the template/selector files import for their network calls; the host checks never reach them.
     if (name === '@kit.CoreFileKit') return {fileIo: forbidden(name)}
     if (name === '@ohos.fileio') return {default: forbidden(name)}
-    if (name === '@kit.ArkTS') return {util, taskpool: forbidden(name + '.taskpool')}
+    if (name === '@kit.ArkTS') return {util, url: {URL: {parseURL: text => new URL(text)}}, taskpool: forbidden(name + '.taskpool')}
     if (name === '@kit.BasicServicesKit') return {systemDateTime: {
       TimeType: {STARTUP: 0}, getUptime: () => require('node:perf_hooks').performance.now()
     }}

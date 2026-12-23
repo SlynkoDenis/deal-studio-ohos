@@ -5,53 +5,49 @@
 ```text
 codewriter/
   routing/
-    CodeRequestRouter.ets     # all request/response types, handler and typed slots
-    implementations/          # routers composed from concrete pipelines
-  pipelines/
+    CodeRequestRouter.ets     # stage request/response types and dispatch
+    implementations/          # routers composed from concrete writing stages
+  stages/
     section/{initial,edit,rewrite}/
     function/{bodies,repair}/
     widget/{initial,repair}/
-    program/{initial,edit,rewrite,repair,surface}/
-    conversation/turn/
+    program/{edit,rewrite,repair,surface}/
   inference/
     InferenceServer.ets
     implementations/
-  tools/
-    AppToolDeclarations.ets
   CodeRequestHandlers.ets     # application boundary policy
 ```
 
 ## Typed operations
 
-The public router contract owns all concrete requests, responses and their
-operation data. It also defines a generic pipeline interface and typed aliases for each operation.
-There are thirteen slots: section initial/edit/rewrite, function bodies/repair,
-widget initial/repair, program initial/edit/rewrite/repair/surface and
-conversation turn. Shared prompt helpers live under their operation family;
-callers construct operation requests directly from
+The public router contract owns the stage requests and responses, the generic
+`Stage` interface, and `CodeWritingStages`, which configures eleven writing
+operations: section initial/edit/rewrite, function bodies/repair, widget
+initial/repair, and program edit/rewrite/repair/surface. Shared prompt
+helpers live under their operation family; callers construct stage requests from
 `routing/CodeRequestRouter.ets`. Each operation directory identifies its typed
-contract; filenames identify concrete implementations (Default.ets, Trained.ets, Compact.ets, Replacement.ets).
+contract; filenames identify concrete implementations (Default.ets, Trained.ets, Compact.ets).
 Family-shared resources remain at the family level. No contract files or
 implementation-specific subdirectories are needed.
 
 ```ts
 class SectionEditRequest extends SectionRequest<SectionEditResponse> { /* inputs */ }
 class SectionEditResponse extends CodeResponse { /* outputs */ }
-type SectionEditPipeline = Pipeline<SectionEditRequest, SectionEditResponse>
+type SectionEditStage = Stage<SectionEditRequest, SectionEditResponse>
 ```
 
 The generic `CodeRequestHandler` preserves the request/response association.
 Concrete response identity is nominal at type level and class-based at runtime.
 The base response carries text, finish reason and separate metadata. Operation
-outputs such as function bodies, conversation tool calls and program repair
-format belong on the corresponding specialized responses.
+outputs such as function bodies and program repair format belong on the
+corresponding specialized responses.
 
-A pipeline receives its semantic request and an abstract inference executor.
+A stage receives its semantic request and an abstract inference executor.
 Its implementation shows the logical messages, options, each inference call,
 decoding and output composition directly. Shared helpers provide literal prompt
-rules, language context and low-level formatting or parsing. Each pipeline
-assembles its own complete messages; no shared role renderer or pipeline policy
-decides their contents. Helpers never call another pipeline or execute inference.
+rules, language context and low-level formatting or parsing. Each stage
+assembles its own complete messages; no shared role renderer or stage policy
+decides their contents. Helpers never call another stage or execute inference.
 There is no intermediate prompt DTO or generic operation-response projection: each
 implementation passes its actual inference prompt to the executor and maps its
 own operation result. Planning, application state, tools and authoritative
@@ -61,23 +57,21 @@ passed through to each call.
 
 ## Router implementations and dispatch
 
-The concrete `CodeRequestRouter` binds the supplied inference server and typed pipeline
+The concrete `CodeRequestRouter` binds the supplied inference server and typed operation
 slots by concrete request class. A null slot means unsupported. It snapshots
-slot methods, returns pipeline results unchanged and adds no fallback or retries.
+slot methods, returns operation results unchanged and adds no fallback or retries.
 
 ```ts
-let pipelines = promptCodeRequestPipelines()
-pipelines.sectionEdit = new MySectionEditPipeline()
-let router = new CodeRequestRouter(inference, pipelines, cancellation)
+let stages = promptCodeWritingStages()
+stages.sectionEdit = new MySectionEditStage()
+let router = new CodeRequestRouter(inference, stages, cancellation)
 let result: FunctionBodiesResponse = await router.handleCodeRequest(
   new FunctionBodiesRequest(1000))
 ```
 
-Router implementations in `routing/implementations/` compose concrete pipeline slots:
+Router implementations in `routing/implementations/` compose concrete operation slots:
 
-- `DefaultCodeRequestRouter.ets`: default prompt pipelines.
-- `ReplacementProgramRouter.ets`: initial generation and complete
-  replacement edit/repair.
+- `DefaultCodeRequestRouter.ets`: default prompt stages.
 - `TrainedModelRouter.ets`: trained prompt/response strategy, independent
   of whether inference executes on host or phone.
 - `InstalledTrainedModelRouter.ets`: configures the trained strategy from
@@ -90,8 +84,8 @@ The concrete composed router checks semantic request controls. Application handl
 provider provenance. The application error policy converts inference execution
 failures into correctly typed unavailable responses. It does not suppress
 unsupported capabilities, invalid inputs or cancellation. Source extraction is
-an explicit pipeline option; production cloud and its benchmark default
-composition both enable it for source-producing operations. Conversation turns always preserve the raw response.
+an explicit stage option; production cloud and its benchmark default
+composition both enable it for source-producing operations.
 
 ## Inference
 
@@ -107,12 +101,12 @@ must honor supported controls or reject explicitly.
   using prepared messages and an explicit adapter. The fixed trained release
   uses thinking off; unsupported prefill/grammar reject.
 
-Trained pipelines explicitly construct their messages, cut language context,
+Trained stages explicitly construct their messages, cut language context,
 add signatures and call hints for the selected model release, and select
-an available adapter before the inference call. No shared pipeline policy
-object or other pipeline renderer is involved. Typed operations select refine/repair
-intent explicitly; only generic legacy conversation turns retain upstream
-textual intent classification. Trained plain-program edit/repair transforms
+an available adapter before the inference call. No shared stage policy
+object or other stage renderer is involved. Typed operations select refine/repair
+intent explicitly; direct conversational generation retains upstream textual
+intent classification. Trained plain-program edit/repair transforms
 model-relative edits back into canonical program source before returning it.
 The executor never performs that workflow transformation.
 
@@ -134,6 +128,7 @@ node tools/vera-harness/codewriter-response-check.js
 node tools/vera-harness/codewriter-response-type-check.js
 node tools/vera-harness/codewriter-pipeline-check.js
 node tools/vera-harness/program-pipeline-check.js
+node tools/vera-harness/program-workflow-check.js
 node tools/vera-harness/local-model-check.js
 node tools/vera-harness/local-passthrough-check.js
 node tools/vera-harness/observed-codewriter-check.js

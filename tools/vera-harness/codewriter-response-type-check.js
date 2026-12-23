@@ -8,18 +8,19 @@ const root = path.resolve(__dirname, '../../entry/src/main/ets/vera/codewriter')
 const fixture = path.join(root, '__response_contract_check.ts')
 const pageSource = fs.readFileSync(path.resolve(root, '../../pages/GeneratePage.ets'), 'utf8')
 const callModel = pageSource.match(/^  private async callModel\([\s\S]*?^  \}/m)[0]
+const generateOperation = pageSource.match(/^class GenerateOperation extends OperationController \{[\s\S]*?^\}/m)[0]
 const source = `
-import { CodeResponse, CodeRequestHandler, CodeRequestRouter, CodeRequestPipelines, FunctionBodiesRequest, FunctionBodiesResponse, FunctionBodiesRepairRequest, FunctionBodiesRepairResponse, SectionInitialRequest, SectionInitialResponse, WidgetInitialRequest, WidgetInitialResponse, ConversationTurnRequest, ConversationTurnResponse, ProgramInitialRequest, ProgramInitialResponse, ProgramEditRequest, ProgramEditResponse, ProgramRepairRequest, ProgramRepairResponse } from './routing/CodeRequestRouter'
-import { createDefaultRouter } from './routing/implementations/DefaultCodeRequestRouter'
+import { CodeResponse, CodeRequestHandler, CodeRequestRouter, CodeWritingStages, FunctionBodiesRequest, FunctionBodiesResponse, FunctionBodiesRepairRequest, FunctionBodiesRepairResponse, SectionInitialRequest, SectionInitialResponse, WidgetInitialRequest, WidgetInitialResponse, ProgramEditRequest, ProgramEditResponse, ProgramRepairRequest, ProgramRepairResponse } from './routing/CodeRequestRouter'
+import { GENERATION_MAX_TOKENS, generateProgramCandidate, GenerationResult, GenerationProgress } from '../harness/AppGeneration'
+import { promptCodeWritingStages } from './routing/implementations/DefaultCodeRequestRouter'
 import { createApplicationCodeRequestHandler } from './CodeRequestHandlers'
-import { InferenceServer } from './inference/InferenceServer'
-import { createReplacementProgramRouter } from './routing/implementations/ReplacementProgramRouter'
-import { GenerateRequest, GenerateResult } from '../LlamaEngine'
-import type { GenerateProgress } from '../DeepSeekEngine'
+import { inferencePrompt, InferenceOptions, InferenceServer, InferenceSuffix } from './inference/InferenceServer'
+import { CloudChatCompletions } from '../CloudChatCompletions'
+import { cloudCompletionSettings } from '../SettingsStore'
 import { OperationController, throwIfCancelled } from '../OperationCancellation'
-declare const DEEPSEEK_GENERATION_MAX_TOKENS: number
+import { AppModelCalls } from '../harness/AppModelCalls'
 declare const ensureCapabilities: (host: any) => Promise<void>
-declare const deepseek: any
+${generateOperation}
 class GenerateCallModel {
   [key: string]: any
   handleCodeRequest?: CodeRequestHandler
@@ -29,17 +30,27 @@ declare const inference: InferenceServer
 async function check(router: CodeRequestRouter, handler: CodeRequestHandler) {
   const bodies: FunctionBodiesResponse = await router.handleCodeRequest(new FunctionBodiesRequest(100))
   const repaired: FunctionBodiesRepairResponse = await handler(new FunctionBodiesRepairRequest(100))
-  const conversation: ConversationTurnResponse = await handler(new ConversationTurnRequest(100))
+  const owner = new OperationController()
+  const options = new InferenceOptions(GENERATION_MAX_TOKENS, true)
+  const engine = new CloudChatCompletions(cloudCompletionSettings())
+  const executor: InferenceServer = engine
+  const raw: InferenceSuffix = await executor.complete(inferencePrompt('system', 'user'), options, owner)
+  // @ts-expect-error Cancellation belongs to the operation, not the inference engine.
+  engine.stop()
+  const candidate: GenerationResult = await generateProgramCandidate('system', 'user', '', 'language', options, () => {}, owner)
+  candidate.text; candidate.toolRounds
+  // @ts-expect-error A generation result is not a typed writing-stage request.
+  await handler(candidate)
+  // @ts-expect-error A raw inference suffix is not a generation result.
+  const wrongCandidate: GenerationResult = raw
   const widget: WidgetInitialResponse = await handler(new WidgetInitialRequest(100))
   const section: SectionInitialResponse = await handler(new SectionInitialRequest(100))
-  const programRouter = createReplacementProgramRouter(inference)
-  const initial: ProgramInitialResponse = await programRouter.handleCodeRequest(new ProgramInitialRequest(2048))
-  const edit: ProgramEditResponse = await programRouter.handleCodeRequest(new ProgramEditRequest(2048))
-  const repair: ProgramRepairResponse = await programRouter.handleCodeRequest(new ProgramRepairRequest(2048))
+  const edit: ProgramEditResponse = await handler(new ProgramEditRequest(2048))
+  const repair: ProgramRepairResponse = await handler(new ProgramRepairRequest(2048))
   edit.format; repair.format
-  // @ts-expect-error Initial generation and repair are different operation results.
-  const wrongProgramResponse: ProgramRepairResponse = initial
-  bodies.holeBodies; repaired.holeBodies; conversation.reasoning; conversation.toolCalls
+  // @ts-expect-error Edit and repair are different operation results.
+  const wrongProgramResponse: ProgramRepairResponse = edit
+  bodies.holeBodies; repaired.holeBodies; raw.reasoning; raw.toolCalls
   section.metadata.inputTokens
   // @ts-expect-error Widgets do not expose function bodies.
   widget.holeBodies
@@ -53,17 +64,17 @@ async function check(router: CodeRequestRouter, handler: CodeRequestHandler) {
   const wrongTextResponse: WidgetInitialResponse = section
   // @ts-expect-error A function request cannot produce a widget response.
   const wrongRequestResult: WidgetInitialResponse = await handler(new FunctionBodiesRequest(100))
-  const slots = new CodeRequestPipelines()
+  const slots = new CodeWritingStages()
   // @ts-expect-error A slot cannot be wired to an implementation returning the wrong response.
   slots.functionBodies = {handle: async () => new WidgetInitialResponse()}
   // @ts-expect-error A text slot cannot return another text operation's response.
   slots.sectionInitial = {handle: async () => new WidgetInitialResponse()}
-  // @ts-expect-error Program-initial slots cannot return program-edit responses.
-  slots.programInitial = {handle: async () => new ProgramEditResponse()}
+  // @ts-expect-error Program-repair slots cannot return program-edit responses.
+  slots.programRepair = {handle: async () => new ProgramEditResponse()}
   const configured: CodeRequestRouter = new CodeRequestRouter(inference, slots)
-  const defaults: CodeRequestRouter = createDefaultRouter(inference)
+  const defaults: CodeRequestRouter = new CodeRequestRouter(inference, promptCodeWritingStages())
   const typedDefault: FunctionBodiesResponse = await defaults.handleCodeRequest(new FunctionBodiesRequest(100))
-  const typedCompatibility: ConversationTurnResponse = await createApplicationCodeRequestHandler(inference)(new ConversationTurnRequest(100))
+  const typedCompatibility: SectionInitialResponse = await createApplicationCodeRequestHandler(inference)(new SectionInitialRequest(100))
 }
 `
 const options = {noEmit: true, strict: true, target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS,
@@ -86,4 +97,4 @@ const diagnostics = ts.getPreEmitDiagnostics(program).filter(d => !d.file || d.f
 assert.equal(diagnostics.length, 0, ts.formatDiagnosticsWithColorAndContext(diagnostics, {
   getCanonicalFileName: file => file, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
 }))
-console.log('PASS host type proof: request/response inference through router, configured/default/compatibility handlers, nominal operation outputs and wrong-slot rejection; no inference')
+console.log('PASS host type proof: typed router responses, generation versus inference results, and wrong-slot rejection; no model calls')

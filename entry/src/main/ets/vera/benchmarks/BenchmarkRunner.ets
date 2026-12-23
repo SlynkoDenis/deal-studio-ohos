@@ -1,5 +1,5 @@
 /** Platform-independent invocation and continuation semantics. */
-import { CodeRequest, CodeResponse, CodeRequestPipelines, CodeRequestHandler, CodeRequestRouter,
+import { CodeRequest, CodeResponse, CodeWritingStages, CodeRequestHandler, CodeRequestRouter,
   codeRequestKind } from '../codewriter/routing/CodeRequestRouter'
 import { InferenceServer, InferencePrompt, InferenceOptions, InferenceSuffix } from '../codewriter/inference/InferenceServer'
 import { OperationCancellation, OperationController, throwIfCancelled } from '../OperationCancellation'
@@ -16,23 +16,22 @@ export class BenchmarkStats {
   inferenceCalls: number = 0
 }
 
-/** Slots are constructed once per case. Each invocation binds its own observing server,
- * so concurrent requests cannot misattribute inference calls. */
+/** Each invocation binds its own observing server so concurrent calls keep their own journal links. */
 export class BenchmarkPipelineRunner {
   readonly stats: BenchmarkStats = new BenchmarkStats()
   readonly handleCodeRequest: CodeRequestHandler
 
-  constructor(pipelines: CodeRequestPipelines, server: BenchmarkServerFactory,
+  constructor(stages: CodeWritingStages, server: BenchmarkServerFactory,
       journal: BenchmarkJournal, now: () => number, cancellation?: OperationCancellation) {
-    this.handleCodeRequest = async <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> => {
+    let observe = async <R extends Object>(request: Object, kind: string, run: (inference: InferenceServer) => Promise<R>): Promise<R> => {
       throwIfCancelled(cancellation)
       let seq = this.stats.requests++
       let started = now()
-      let requestEvent: Record<string, Object> = { 'event': 'code-request', 'seq': seq, 'requestKind': codeRequestKind(request), 'request': packPrepared(request) as Object }
+      let requestEvent: Record<string, Object> = { 'event': 'code-request', 'seq': seq, 'requestKind': kind, 'request': packPrepared(request) as Object }
       await journal(requestEvent)
       let observed = new BenchmarkObservedServer(server(seq), seq, this.stats, journal, now)
       try {
-        let answer = await new CodeRequestRouter(observed, pipelines, cancellation).handleCodeRequest(request)
+        let answer = await run(observed)
         let responseEvent: Record<string, Object> = { 'event': 'code-response', 'seq': seq, 'ms': now() - started,
           'response': packPrepared(answer) as Object, 'inferenceCalls': observed.calls }
         await journal(responseEvent)
@@ -43,6 +42,9 @@ export class BenchmarkPipelineRunner {
         throw e as Error
       }
     }
+    this.handleCodeRequest = <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> =>
+      observe<R>(request, codeRequestKind(request), (inference: InferenceServer): Promise<R> =>
+        new CodeRequestRouter(inference, stages, cancellation).handleCodeRequest(request))
   }
 }
 

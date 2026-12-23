@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript')
+const {loadVera} = require('./source-loader')
 const source = fs.readFileSync(path.join(__dirname, '../../entry/src/main/ets/vera/SettingsStore.ets'), 'utf8')
 const js = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText
 let disk = '', ready = false
@@ -15,6 +16,7 @@ function fresh() {
     if(name==='@kit.CoreFileKit') return {fileIo:platformFs}
     if(name==='./LocalJev') return {localJev:{isReady:()=>ready}}
     if(name==='./LocalModelConfig') return {LOCAL_MODEL:{name:'fixture-local-model'}}
+    if(name==='./CloudChatCompletions') return loadVera('CloudChatCompletions')
     throw Error(name)
   },mod,mod.exports)
   const store=new mod.exports.SettingsStore();store.init('/fake');return store

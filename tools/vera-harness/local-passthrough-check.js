@@ -11,14 +11,14 @@ const P = loadVera('LocalPassthrough')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {editProgram, checkPlainProgram} = loadVera('agent/AgentSurfaceEdit')
-const {repairProgram} = loadVera('agent/AgentRepair')
+const {ProgramRepairInput, programRepairWorkflow} = loadVera('workflows/ProgramRepairWorkflow')
 const {CodeRequestRouter}=loadVera('codewriter/routing/CodeRequestRouter')
-const {trainedModelPipelines}=loadVera('codewriter/routing/implementations/TrainedModelRouter')
-const {promptCodeRequestPipelines}=loadVera('codewriter/routing/implementations/DefaultCodeRequestRouter')
+const {trainedModelStages}=loadVera('codewriter/routing/implementations/TrainedModelRouter')
+const {promptCodeWritingStages}=loadVera('codewriter/routing/implementations/DefaultCodeRequestRouter')
 const {ProgramEditContext}=loadVera('codewriter/routing/CodeRequestRouter')
 const {InferenceSuffix}=loadVera('codewriter/inference/InferenceServer')
 const handler=(collapse,reply)=>new CodeRequestRouter({complete:async (prefix,options)=>Object.assign(new InferenceSuffix(),{text:await reply(prefix.messages[0].content,prefix.messages[1].content,options)})},
-  collapse?trainedModelPipelines(true,['refine','repair']):promptCodeRequestPipelines()).handleCodeRequest
+  collapse?trainedModelStages(true,['refine','repair']):promptCodeWritingStages()).handleCodeRequest
 let checks = 0
 const check = async (what, body) => { await body(); checks++ }
 
@@ -119,12 +119,19 @@ function init(): AppState { return {count: 0, label: "a", items: [], total: 0}; 
     assert.ok(/E20/.test(problem))
     let user = ''
     const context=new ProgramEditContext();context.plain=true;context.language='LANGUAGE';context.source=broken
-    const repaired = await repairProgram(broken, problem, 'Request', 'LANGUAGE', handler(true,async (_s, u, options) => {
+    const input = new ProgramRepairInput(broken, 'Request')
+    input.initialError = problem
+    input.check = checkPlainProgram
+    input.repairLanguage = 'LANGUAGE'
+    input.editContext = context
+    const repairHost = new AgentHost()
+    repairHost.handleCodeRequest = handler(true,async (_s, u, options) => {
       assert.equal(options.modelAdapter,'repair')
       user = u
       return '<<<<<<< SEARCH\n  return {count: state.count + "1"__PASSTHROUGH__};\n=======\n  return {count: state.count + 1__PASSTHROUGH__};\n>>>>>>> REPLACE'
-    }), checkPlainProgram, undefined, context, 'standard')
-    assert.equal(repaired.failed, '')
+    })
+    const repaired = await programRepairWorkflow.run(input, repairHost)
+    assert.ok(repaired.accepted)
     assert.ok(user.includes('return {count: state.count + "1"__PASSTHROUGH__};\n'))
     assert.equal(checkPlainProgram(repaired.source), '')
     assert.ok(!repaired.source.includes('__PASSTHROUGH__'))

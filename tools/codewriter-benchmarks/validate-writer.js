@@ -8,7 +8,7 @@ function validateWriter(w){
   if(w.pipelines==='trained-model'&&w.transport!=='device-native'&&!(w.transport==='local'&&typeof w.templateName==='string'))
     throw Error('Trained-model pipelines require inference with explicit adapter control')
   const release=w.pipelines==='trained-model'||w.transport==='device-native'||typeof w.templateName==='string'?loadLocalModel():null
-  loadVera('benchmarks/BenchmarkWriters').writerPipelines(w.pipelines)
+  loadVera('benchmarks/BenchmarkWriters').writerStages(w.pipelines)
   if(w.transport==='device-native'){
     if(w.model!==release.name)throw Error('Native release identity mismatch')
     return

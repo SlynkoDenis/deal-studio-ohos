@@ -10,9 +10,9 @@ import { LlamaChatInferenceServer } from '../codewriter/inference/implementation
 import { LOCAL_MODEL } from '../LocalModelConfig'
 import { localModelPresent } from '../LocalModel'
 import { setRequestIndexText } from '../LocalSignatures'
-import { writerPipelines } from './BenchmarkWriters'
+import { writerStages } from './BenchmarkWriters'
 import { BenchmarkPipelineRunner, runBenchmarkCheckpoint } from './BenchmarkRunner'
-import { describeCatalogForPrompt } from '../VeraUiCatalog'
+import { GenerationResources } from '../agent/GenerationResources'
 import { PlanningCheckpoint } from './PlanningCheckpoint'
 import { OperationCancellation, OperationController, throwIfCancelled, cancellationError } from '../OperationCancellation'
 
@@ -87,9 +87,9 @@ export async function runCodewriterBenchmarksDevice(base: string, mgr: resourceM
     if (identity.length === 0 || identity !== job.sourceIdentity) { throw new Error('Device workflow identity differs; build the suite implementation first') }
     if (job.nativeInference && (job.model !== LOCAL_MODEL.name || !localModelPresent())) { throw new Error('Selected local release is not installed') }
     if (job.pipelines === 'trained-model' && LOCAL_MODEL.requestsV2) { setRequestIndexText(await loadRawfileText(mgr, 'local-requests.json')) }
-    let pipelines = writerPipelines(job.pipelines)
+    let stages = writerStages(job.pipelines)
     let environment = new CodewriterBenchmarkEnvironment()
-    environment.language = (await loadRawfileText(mgr, 'vera-skill.txt')).replace('{{UI_CATALOG}}', describeCatalogForPrompt()).replace('{{UI_TOOL_NOTE}}\n', '')
+    environment.language = new GenerationResources(await loadRawfileText(mgr, 'vera-skill.txt')).language
     environment.surfaceGuide = await loadRawfileText(mgr, 'vera-surface-skill.txt')
     environment.worldGuide = await loadRawfileText(mgr, 'vera-world-skill.txt')
     deadline = setTimeout((): void => controller.cancel(), job.caseDeadlineMs > 0 ? job.caseDeadlineMs : 600000)
@@ -98,7 +98,7 @@ export async function runCodewriterBenchmarksDevice(base: string, mgr: resourceM
       let answer = JSON.parse(await relay(base, '/dependency', body, controller)) as Record<string, Object>
       return answer['value'] as string | number | null
     }
-    let runner = new BenchmarkPipelineRunner(pipelines, (at: number): InferenceServer => job.nativeInference ? new LlamaChatInferenceServer() : new RelayInferenceServer(base, at),
+    let runner = new BenchmarkPipelineRunner(stages, (at: number): InferenceServer => job.nativeInference ? new LlamaChatInferenceServer() : new RelayInferenceServer(base, at),
       async (event: Record<string, Object>): Promise<void> => {
         let kind = event['event'] as string
         if (kind === 'code-request') {

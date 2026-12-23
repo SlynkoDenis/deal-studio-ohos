@@ -32,11 +32,6 @@ function loadVera(name) {
     const write = mod.writeSection
     mod.writeSection = (request, language, ask, cancellation, finish) => write(request, language, adapt(ask, finish), cancellation)
   }
-  if (name === 'agent/AgentRepair') {
-    const repair = mod.repairProgram
-    mod.repairProgram = (source, errors, prompt, language, ask, check, cancellation, editContext) =>
-      repair(source, errors, prompt, language, adapt(ask), check, cancellation, editContext)
-  }
   return mod
 }
 module.exports = {...loader, loadVera}

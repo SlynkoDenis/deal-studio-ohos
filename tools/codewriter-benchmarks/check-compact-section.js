@@ -3,15 +3,15 @@
 const {fs,path,assert,lock}=require('./lib')
 const os=require('node:os')
 const {loadVera}=require('../vera-harness/source-loader')
-const {writerPipelines}=loadVera('benchmarks/BenchmarkWriters')
+const {writerStages}=loadVera('benchmarks/BenchmarkWriters')
 const {CodeRequestRouter}=loadVera('codewriter/routing/CodeRequestRouter')
 const {InferenceSuffix}=loadVera('codewriter/inference/InferenceServer')
 const {execute}=require('./production-adapter')
 const {screenTask,screenDependency,counterSection}=require('./fixture')
 ;(async()=>{
   const calls=[],server={complete:async(prefix,options)=>{calls.push({prefix,options});return Object.assign(new InferenceSuffix(),{text:'```vera\n'+counterSection+'\n```',finishReason:'stop'})}}
-  const baseline=new CodeRequestRouter(server,writerPipelines('default'))
-  const compact=new CodeRequestRouter(server,writerPipelines('compact-section'))
+  const baseline=new CodeRequestRouter(server,writerStages('default'))
+  const compact=new CodeRequestRouter(server,writerStages('compact-section'))
   for(const [dir,name] of [['initial','SectionInitial'],['edit','SectionEdit'],['rewrite','SectionRewrite']]){
     const {[name+'Request']:Request}=loadVera('codewriter/routing/CodeRequestRouter')
     const request=new Request(16000)

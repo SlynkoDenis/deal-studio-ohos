@@ -2,7 +2,7 @@ import { InferenceServer, InferencePrompt, InferenceOptions, InferenceSuffix, In
 import { OperationCancellation, throwIfCancelled } from '../../../OperationCancellation'
 
 /** Existing HTTP clients supply execution (SSE in the app, JSON in host transports). No CodeRequest crosses this boundary. */
-export type HttpInferenceExecutor = (prompt: InferencePrompt, options: InferenceOptions,
+type HttpInferenceExecutor = (prompt: InferencePrompt, options: InferenceOptions,
   cancellation?: OperationCancellation) => Promise<InferenceSuffix>
 
 /** HTTP execution adapter. Endpoint-specific serialization and supported controls belong to the supplied executor. */

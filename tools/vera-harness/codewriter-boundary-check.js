@@ -10,10 +10,23 @@ function scan(dir){for(const row of fs.readdirSync(dir,{withFileTypes:true})){
   const relative=path.relative(root,file),source=fs.readFileSync(file,'utf8')
   const direct=[...source.matchAll(/\b(?:deepseek|engine|this\.model)\.(?:generate|completePrefix)\s*\(/g)]
   if(direct.length){assert.equal(direct.length,allowed.get(relative),'Direct inference bypass in '+relative);calls+=direct.length}
-  if(relative==='vera/DeepSeekEngine.ets'){
-    const rounds=source.slice(source.indexOf('private async generateRounds'),source.indexOf('/** Runs one discovery'))
-    assert.ok(!rounds.includes('streamOnce('),'Tool workflow bypasses CodeRequestHandler')
-    assert.ok(rounds.includes('writingTurn('))
+  if(relative==='vera/CloudChatCompletions.ets'){
+    assert.match(source, /class CloudChatCompletions implements InferenceServer/)
+    assert.match(source, /async complete\(/)
+    assert.match(source, /async completeBuffered\(/)
+    assert.doesNotMatch(source, /\b(?:CodeRequestRouter|runGenerationLoop|GenerationToolBox|extractVeraSource|localChat)\b/)
+  } else {
+    assert.doesNotMatch(source, /['"]\/chat\/completions['"]/, 'Cloud chat-completions transport bypass in '+relative)
+  }
+  if(relative==='vera/harness/AppGeneration.ets'){
+    assert.match(source, /\bmodels\.runGeneration\(/)
+  }
+  if(relative==='vera/harness/AppModelCalls.ets'){
+    assert.match(source, /\brunGenerationLoop\(/)
+  }
+  if(/^vera\/harness\/(?:GenerationLoop|TrainedGenerationInference)\.ets$/.test(relative)){
+    assert.match(source, /\.complete\(/)
+    assert.doesNotMatch(source, /\b(?:CodeRequestRouter|CloudChatCompletions|HttpInferenceServer|LlamaChatInferenceServer)\b|<\|im_(?:start|end)\|>/)
   }
 }}
 scan(root)

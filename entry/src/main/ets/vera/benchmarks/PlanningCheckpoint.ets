@@ -2,14 +2,13 @@ import { BENCHMARK_CHECKPOINT_SCHEMA } from './BenchmarkProtocol'
 /** Frozen planning response capture and replay. Workflows, assembly and repair remain production code. */
 import { AgentHost, HoleRecord } from '../agent/AgentHost'
 import { AgentResult } from '../agent/VeraAgent'
-import { RouteOutcome, OUTCOME_AGENT } from '../agent/VeraBuildRoute'
+import { RouteOutcome, OUTCOME_AGENT } from '../workflows/InitialProgramTypes'
 import { AgentQuestion, PersonAnswer } from '../agent/AgentQuestions'
 import { BlockCalls, BlockRequest, BlockFill, PreparedSections, prepareSections, resumeSections } from '../SectionFill'
-import { OperationInput, PreparedOperation, operationControls, prepareOperation, resumeOperation } from '../agent/PreparedOperation'
+import { OperationInput, PreparedOperation, operationControls, requireOperationEntry, prepareOperation, resumeOperation } from '../agent/PreparedOperation'
 import { CodewriterBenchmarkEnvironment, journalValue } from './BenchmarkEnvironment'
 import { CodeRequest, CodeResponse } from '../codewriter/routing/CodeRequestRouter'
 import { packPrepared, unpackPrepared } from '../PreparedData'
-import { settings } from '../SettingsStore'
 import { OperationController, throwIfCancelled } from '../OperationCancellation'
 
 export class PlanningResponse {
@@ -27,12 +26,6 @@ export class PlanningCheckpoint {
   responses: PlanningResponse[] = []
 }
 
-function benchmarkControls(input: OperationInput): string {
-  let controls = operationControls()
-  if (input.entry === 'legacy-program') { controls += ',search=' + settings.hasExaKey().toString() }
-  return controls
-}
-
 export function requireCheckpoint(checkpoint: PlanningCheckpoint): OperationInput {
   if (checkpoint === null || checkpoint.schema !== BENCHMARK_CHECKPOINT_SCHEMA ||
       Object.keys(checkpoint).sort().join(',') !== 'controls,id,input,responses,schema') {
@@ -47,11 +40,22 @@ export function requireCheckpoint(checkpoint: PlanningCheckpoint): OperationInpu
       typeof input.prompt !== 'string' || typeof input.widget !== 'boolean') {
     throw new Error('Invalid operation input')
   }
-  if (input.entry === 'legacy-program' && (input.prompt !== '' || !input.generation ||
-      typeof input.generation!.userPrompt !== 'string')) {
-    throw new Error('Legacy programs use generation.userPrompt only')
+  let entry = input.entry
+  requireOperationEntry(entry)
+  if ((entry === 'editProgram' || entry === 'writeWidget' || entry === 'settleProgram') && typeof input.source !== 'string') {
+    throw new Error('Invalid operation input: source')
   }
-  if (checkpoint.controls !== benchmarkControls(input)) {
+  if ((entry === 'editProgram' || entry === 'writeWidget' || entry === 'editSection') && typeof input.change !== 'string') {
+    throw new Error('Invalid operation input: change')
+  }
+  if (entry === 'writeWidget' && typeof input.saved !== 'string') { throw new Error('Invalid operation input: saved') }
+  if (entry === 'editSection') {
+    let composition = input.composition
+    if (composition === null || composition === undefined || !Array.isArray(composition.blocks)) {
+      throw new Error('Invalid operation input: composition')
+    }
+  }
+  if (checkpoint.controls !== operationControls()) {
     throw new Error('Workflow controls differ from capture')
   }
   if (checkpoint.responses.some((response: PlanningResponse): boolean => !validPlanningResponse(response))) {
@@ -86,7 +90,7 @@ function responseKey(role: string, input: Record<string, Object>): string {
 }
 
 /** Each invocation owns its maps, controllers, callbacks and host. No live preparation fallback. */
-export function benchmarkHost(environment: CodewriterBenchmarkEnvironment, controller: OperationController): AgentHost {
+function benchmarkHost(environment: CodewriterBenchmarkEnvironment, controller: OperationController): AgentHost {
   let host = new AgentHost()
   host.language = environment.language
   host.surfaceGuide = environment.surfaceGuide
@@ -134,7 +138,7 @@ export async function prepareWriterCheckpoint(id: string, input: OperationInput,
   let controller = new OperationController()
   let out = new PlanningCheckpoint()
   out.id = id
-  out.controls = benchmarkControls(input)
+  out.controls = operationControls()
   out.input = packPrepared(input) as Record<string, Object>
   requireCheckpoint(out)
   let dependency = environment.dependency
@@ -188,8 +192,6 @@ export async function resumeWriterCheckpoint(checkpoint: PlanningCheckpoint,
   let host = benchmarkHost(environment, controller)
   let answer = await resumeOperation(state, host)
   if (state.input.entry === 'buildScreen') { return answer }
-  // Direct operation fixtures are not prepared build plans.
-  if (state.input.entry === 'program' || state.input.entry === 'legacy-program') { return answer }
   let outcome = new RouteOutcome()
   if (answer !== null) {
     let fields = answer as Record<string, Object>

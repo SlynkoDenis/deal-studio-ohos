@@ -1,3 +1,4 @@
+import { AppModelCalls } from '../vera/harness/AppModelCalls'
 import { KeyboardAvoidMode, SymbolGlyphModifier } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
@@ -5,7 +6,7 @@ import { loadRawfileText } from '../vera/LlamaEngine'
 import { logMark, logStep, initTrace } from '../vera/VeraTiming'
 import { settings } from '../vera/SettingsStore'
 import { consent } from '../vera/VeraConsentStore'
-import { describeCatalogForPrompt } from '../vera/VeraUiCatalog'
+import { loadGenerationResources } from '../vera/agent/AppGenerationResources'
 import { ensureCapabilities } from '../vera/VeraCapabilities'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
 import { WidgetBuildContext, WidgetReference, recentWidgetConversation, earlierSearchResults, SearchedTurn } from '../vera/VeraWidgetContext'
@@ -18,7 +19,7 @@ import { AppRouteParams } from '../vera/AppNavigation'
 import { appAgentHost } from '../vera/agent/AgentAppHost'
 import { AgentQuestion, PersonAnswer } from '../vera/agent/AgentQuestions'
 import { QuestionCard } from '../components/QuestionCard'
-import { buildScreen, RouteRequest, RouteOutcome, OUTCOME_AGENT, OUTCOME_NOT_BUILT } from '../vera/agent/VeraBuildRoute'
+import { initialProgramWorkflow, RouteRequest, RouteOutcome, OUTCOME_AGENT, OUTCOME_NOT_BUILT } from '../vera/workflows/InitialProgramWorkflow'
 import { app, TonalButton } from '../components/AppStyle'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { ChatStarters, STARTERS_ZH, STARTERS_EN } from '../components/ChatStarters'
@@ -440,6 +441,7 @@ class ChatPageParams extends AppRouteParams {
  * its queued widget build is still running.
  */
 class ChatRunContext implements OperationCancellation {
+  readonly models: AppModelCalls = new AppModelCalls()
   id: number = 0
   pageGeneration: number = 0
   cancelled: boolean = false
@@ -506,6 +508,7 @@ export struct ChatPage {
   private createdAt: number = 0
   private scroller: Scroller = new Scroller()
   private skillPrompt: string = ''
+  private widgetInstructions: string = ''
   private resourcesReady: Promise<void> | null = null
   private resourcesLoaded: boolean = false
   private nextId: number = 1
@@ -656,6 +659,7 @@ export struct ChatPage {
   private openChat(id: string): void {
     let saved = chats.load(id)
     if (saved === null) { return }
+    this.cancelActiveRuns()
     this.chatId = saved!.id
     this.title = saved!.title
     this.createdAt = saved!.createdAt
@@ -758,19 +762,15 @@ export struct ChatPage {
           let context = this.hostContext()
           let capabilities = ensureCapabilities(context)
           loadCatalogFile(context.filesDir)
-          let skill = await loadRawfileText(context.resourceManager, 'vera-skill.txt')
+          let resources = await loadGenerationResources(context)
           if (!this.isPageActive(pageGeneration)) { return }
           let widget = await loadRawfileText(context.resourceManager, 'vera-widget.txt')
           if (!this.isPageActive(pageGeneration)) { return }
-          if (skill.trim().length === 0 || widget.trim().length === 0) {
-            throw new Error('Widget prompt resources are empty.')
-          }
-          let prompt = skill
-            .replace('{{UI_CATALOG}}', describeCatalogForPrompt())
-            .replace('{{UI_TOOL_NOTE}}\n', '') + widget
+          if (widget.trim().length === 0) { throw new Error('Widget prompt resources are empty.') }
           await capabilities
           if (!this.isPageActive(pageGeneration)) { return }
-          this.skillPrompt = prompt
+          this.skillPrompt = resources.language
+          this.widgetInstructions = widget
           this.resourcesLoaded = true
           // The model-support note (stub-build warning) is shown by idleLine()
           // alongside the provider/model, not parked in status where it would
@@ -984,7 +984,7 @@ export struct ChatPage {
         if (!this.isRunActive(run)) { return }
         context.verifiedSearchResults.push(verified)
         reply.searchResults.push(verified)
-      }, run)
+      }, run, run.models)
       if (!this.isRunActive(run)) { return }
       logMark('chat-reply-done')
       console.info('VERA-CHAT reply: ' + raw)
@@ -1083,10 +1083,9 @@ export struct ChatPage {
         await this.loadResources(run.pageGeneration)
         if (!this.isRunActive(run)) { return }
         logStep('load-resources', startedAt)
-        // The route (agent/VeraBuildRoute.ets): the agent, from the marker's request.
+        // The route (workflows/InitialProgramWorkflow.ets): the agent, from the marker's request.
         let route = new RouteRequest()
         route.agent = chatAgentRequest(context)
-        context.composeTried = true
         let host = appAgentHost((s: string): void => {
           if (this.isRunActive(run) && msg.buildStatus !== s) { msg.buildStatus = s }
         }, (vbc2: string): void => {
@@ -1094,7 +1093,7 @@ export struct ChatPage {
           if (!sawPreview) { sawPreview = true; logMark('widget-preview') }
           msg.previewVbc2 = vbc2
           this.scrollDown(true)
-        }, (): boolean => !this.isRunActive(run), this.skillPrompt, '', run)
+        }, (): boolean => !this.isRunActive(run), this.skillPrompt + this.widgetInstructions, '', run, undefined, run.models)
         // A blocking question goes in the bubble of the widget it is for.
         host.ask = (question: AgentQuestion): Promise<PersonAnswer> => new Promise<PersonAnswer>((resolve: (answer: PersonAnswer) => void) => {
           if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { resolve(null); return }
@@ -1104,7 +1103,7 @@ export struct ChatPage {
           msg.question = question.text
           this.scrollDown(true)
         })
-        let outcome: RouteOutcome = await buildScreen(route, host)
+        let outcome: RouteOutcome = await initialProgramWorkflow.run(route, host)
         if (!this.isRunActive(run)) { return }
         msg.question = ''
         msg.answerQuestion = null
@@ -1125,14 +1124,14 @@ export struct ChatPage {
           msg.appState = APP_FAILED
           return
         }
-        let app: MiniApp = await buildMiniApp(this.skillPrompt, context, (s: string): void => {
+        let app: MiniApp = await buildMiniApp(this.skillPrompt, this.widgetInstructions, context, (s: string): void => {
           if (this.isRunActive(run) && msg.buildStatus !== s) { msg.buildStatus = s }
-        }, '', (_s: string): void => {}, (vbc2: string): void => {
+        }, (vbc2: string): void => {
           if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { return }
           if (!sawPreview) { sawPreview = true; logMark('widget-preview') }
           msg.previewVbc2 = vbc2
           this.scrollDown(true)
-        }, run)
+        }, run, run.models)
         if (!this.isRunActive(run)) { return }
         msg.attempts = app.stats
         if (msg.appState === APP_FAILED) {

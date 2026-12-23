@@ -1,7 +1,7 @@
 import { CodeRequest, CodeResponse, ProgramRewriteRequest, ProgramRewriteResponse, SurfaceRequest,
   SurfaceResponse, ProgramRepairRequest, ProgramRepairResponse, ProgramEditRequest,
-  ProgramEditResponse, ProgramInitialRequest, ProgramInitialResponse, ConversationTurnRequest,
-  ConversationTurnResponse, FunctionBodiesRequest, FunctionBodiesResponse,
+  ProgramEditResponse,
+  FunctionBodiesRequest, FunctionBodiesResponse,
   FunctionBodiesRepairRequest, FunctionBodiesRepairResponse, WidgetRepairRequest,
   WidgetRepairResponse, WidgetInitialRequest, WidgetInitialResponse, SectionRewriteRequest,
   SectionRewriteResponse, SectionEditRequest, SectionEditResponse, SectionInitialRequest,
@@ -13,8 +13,6 @@ function responseForRequest(request: CodeRequest): CodeResponse {
   if (request instanceof SurfaceRequest) { return new SurfaceResponse() }
   if (request instanceof ProgramRepairRequest) { return new ProgramRepairResponse() }
   if (request instanceof ProgramEditRequest) { return new ProgramEditResponse() }
-  if (request instanceof ProgramInitialRequest) { return new ProgramInitialResponse() }
-  if (request instanceof ConversationTurnRequest) { return new ConversationTurnResponse() }
   if (request instanceof FunctionBodiesRequest) { return new FunctionBodiesResponse() }
   if (request instanceof FunctionBodiesRepairRequest) { return new FunctionBodiesRepairResponse() }
   if (request instanceof WidgetRepairRequest) { return new WidgetRepairResponse() }

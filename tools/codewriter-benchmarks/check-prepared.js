@@ -8,8 +8,8 @@ const {OperationInput}=loadVera('agent/PreparedOperation')
 const {OperationController}=loadVera('OperationCancellation')
 async function capture(input){
   const env=new CodewriterBenchmarkEnvironment();env.language='fixture language'
-  env.dependency=async role=>{if(role==='lookup')return '';throw Error('Unexpected preparation dependency '+role)}
-  const cp=await prepareWriterCheckpoint('fixture',input,env)
+  env.dependency=async role=>{if(input.entry==='editSection'&&role==='lookup')return '';throw Error('Unexpected preparation dependency '+role)}
+  const cp=await prepareWriterCheckpoint('fixture',Object.assign(new OperationInput(),input),env)
   env.dependency=async role=>{throw Error('Live preparation: '+role)}
   await restoreWriterPreparation(JSON.parse(JSON.stringify(cp)),env,new OperationController())
   assert(!('frontier' in cp));assert(!('state' in cp))
@@ -23,14 +23,11 @@ async function checkFallback(checkpoint){
   env.dependency=async role=>{assert.equal(role,'lookup');return ''}
   env.handleCodeRequest=async request=>{
     requests.push(request.section)
+    // An empty reply to a narrow hole can be served as a notice. A writer failure leaves the route unbuilt.
+    if (!request.section.whole) { throw Error('fixture section writer failed') }
     return new SectionInitialResponse()
   }
-  const repair=loadVera('agent/AgentRepair')
-  const settle=repair.settleProgram
-  repair.settleProgram=async()=>Object.assign(new repair.Settled(),{errors:'forced failed build'})
-  try{
-    await resumeWriterCheckpoint(checkpoint,env)
-  }finally{repair.settleProgram=settle}
+  await resumeWriterCheckpoint(checkpoint,env)
   assert.equal(requests[0].whole,false)
   const fallback=requests.find(r=>r.whole)
   assert(fallback,'missing whole-screen fallback')
@@ -39,11 +36,20 @@ async function checkFallback(checkpoint){
 
 async function main(){
   globalThis.fetch=()=>{throw Error('Network forbidden')}
-  const {programTask,screenTask,screenDependency,counterSection}=require('./fixture')
-  const cp=await capture(programTask().input)
+  const {editTask,screenTask,screenDependency}=require('./fixture')
+  const edit=editTask().input
+  const cp=await capture(edit)
   assert.equal(cp.schema,BENCHMARK_CHECKPOINT_SCHEMA)
   assert.deepEqual(cp.responses,[])
   const env=new CodewriterBenchmarkEnvironment()
+  const cancelled=new OperationController();cancelled.cancel()
+  env.handleCodeRequest=async()=>assert.fail('Invalid or cancelled replay must not invoke a writer')
+  env.dependency=async()=>assert.fail('Invalid or cancelled replay must not invoke a dependency')
+  for(const [entry,field] of [['editProgram','change'],['settleProgram','source'],['writeWidget','saved'],['editSection','composition']]){
+    const malformed={...cp,input:{...cp.input,entry,[field]:null}}
+    await assert.rejects(resumeWriterCheckpoint(malformed,env),new RegExp(`Invalid operation input: ${field}`))
+  }
+  await assert.rejects(resumeWriterCheckpoint(cp,env,cancelled),{name:'OperationCancelledError'})
   for(const schema of ['codewriter-benchmarks-checkpoint','codewriter-prepared-checkpoint-v1'])await assert.rejects(resumeWriterCheckpoint({...cp,schema},env),/Unsupported/)
   const input=Object.assign(new OperationInput(),screenTask().input)
   env.language='fixture language';env.dependency=async(role,request)=>screenDependency(role,request).value
@@ -53,17 +59,13 @@ async function main(){
   assert(frozen.responses.every(r=>Object.keys(r).sort().join(',')==='key,role,value'))
   assert(!('frontier' in frozen));assert(!('state' in frozen))
   await checkFallback(frozen)
-  const route=loadVera('agent/VeraBuildRoute')
+  const route=loadVera('VeraWholeScreenFlag')
   const whole=route.wholeScreenEnabled()
   try {
     route.setWholeScreenEnabled(!whole)
     await assert.rejects(resumeWriterCheckpoint(frozen,env),/Workflow controls differ/)
   } finally {route.setWholeScreenEnabled(whole)}
-  const generation=new (loadVera('LlamaEngine').GenerateRequest)()
-  generation.userPrompt='Build a counter'
-  const legacy=Object.assign(new OperationInput(),{entry:'legacy-program',generation})
-  await capture(legacy)
-  await assert.rejects(capture({...legacy,prompt:'draw'}),/generation.userPrompt only/)
+  await assert.rejects(capture({...edit,prompt:null}),/Invalid operation input/)
   for(const entry of ['editProgram','writeWidget','settleProgram','editSection']){
     const op=Object.assign(new OperationInput(),{entry,prompt:'counter',source:'source',change:'add reset',saved:'data'})
     if(entry==='editSection')op.composition={blocks:[]}

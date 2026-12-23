@@ -1,6 +1,6 @@
 # The agent: how a new screen is built
 
-A new screen (the Generate screen, or a widget in the chat) is built by the **route** (`agent/VeraBuildRoute.ets`): the **agent**, then
+A new screen (the Generate screen, or a widget in the chat) is built by the **route** (`workflows/InitialProgramWorkflow.ets`): the **agent**, then
 the **whole screen as one hole**. A new screen is never written from scratch: what neither builds is reported as *not built*, with the
 reason, on the Generate screen and in the chat alike. A change to an existing program goes to the model (refine), as before.
 
@@ -16,7 +16,7 @@ removed from the route because it never served -- none of the 121 prompts of the
 
 A request that is something moving on its own or touched anywhere -- an arcade game, a tank battle, bouncing balls, a
 drawing pad -- has no word in the plan of needs, and the parts would build it as a screen of buttons pretending to be one.
-So the route asks first (`agent/AgentSurface.ets`, before the agent in `buildScreen`):
+So the workflow asks first (`agent/AgentSurface.ets`, before the agent in `InitialProgramWorkflow.run`):
 
 1. **Gate.** Only a request with a word that may mean such an app is asked about (`looksLikeSurface`, English and Chinese
    word lists); a to-do list never pays for the question.
@@ -33,7 +33,7 @@ So the route asks first (`agent/AgentSurface.ets`, before the agent in `buildScr
    (`tools/vera-harness/examples/surface-catch.vera`, carried verbatim).
 4. **Check.** Compiled, run once with every handler tapped (`VeraSmoke.ets`, which also draws every surface), then played
    (`VeraSurfacePlay.ets`): a tap in the middle, drags across it, 240 frames of 16 ms, every frame drawn. A trap, a blank
-   surface or a scene that never changes is quoted back for a repair by edits (`repairProgram` with `checkSurfaceProgram`),
+   surface or a scene that never changes is quoted back for a repair by edits (`ProgramRepairWorkflow.run` with `checkSurfaceProgram`),
    at most twice; still failing, the program is written once more with thinking on.
 5. **Served or not built.** A game that could not be written is reported as not built with the reason; the agent is not
    tried for it. `--ps veraSurface 0` sends every request to the agent, for comparison. Chat widgets never take this route.
@@ -283,7 +283,7 @@ Host check: `tools/vera-harness/surface-edit-check.js` (mocked model).
      rest (the declined need gets its own notice, in the writer's words); a bare `<cannot>` for a hole of several needs
      is not taken for the answer to each -- every need is then written on its own with only the functions found for it.
 6. **Check.** The assembled program is compiled, started, drawn and run with every handler tapped (`VeraSmoke.ets`); one
-   that fails, or draws an empty screen, is repaired with SEARCH/REPLACE edits, at most twice (`settleProgram`). Every
+   that fails, or draws an empty screen, is repaired with SEARCH/REPLACE edits, at most twice (`ProgramRepairWorkflow.run`). Every
    program served goes through it, whoever assembled it: the agent, the blocks, a written section or the whole screen.
    **Record.** A served screen that rebuilds exactly from its plan gets a record (`VeraComposition.ets`, `AgentResult.record`):
    the plan's components in order, the catalogue's blocks with their values and hole bodies, everything else (the composer's

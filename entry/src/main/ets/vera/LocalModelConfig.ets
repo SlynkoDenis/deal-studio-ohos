@@ -65,7 +65,7 @@ export class LocalModelRelease {
   formOnly: boolean = false
   /**
    * Writes a plain program again whole, with a change made, well enough to be offered when edits of it failed
-   * (AgentSurfaceEdit's rewriteProgram, GeneratePage's refineByEdits). Set only for a model measured to pass such rewrites.
+   * (ProgramRewriteWorkflow.run, GeneratePage's refineByEdits). Set only for a model measured to pass such rewrites.
    */
   rewrites: boolean = false
 }

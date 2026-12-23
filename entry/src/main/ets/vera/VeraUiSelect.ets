@@ -9,13 +9,6 @@
 import { findUiComponentsByEmbedding } from './VeraUiIndex'
 import { selectUiComponents, componentsUsedIn } from './VeraUiCatalog'
 
-/**
- * Said in the skill only when the prompt describes part of the catalogue: with
- * everything described there is nothing to look up, and the tool only costs a
- * round trip that resends the whole prompt.
- */
-export const UI_TOOL_NOTE: string = 'The list above is what this app is likely to need. Before writing a ui.*\nconstructor that is not in it, call find_ui_component with what it must show or\ndo; never write one you were not shown.\n'
-
 const PROMPT_TOP_K = 5
 
 export async function selectUiForPrompt(userPrompt: string, previousSource: string): Promise<Set<string> | null> {

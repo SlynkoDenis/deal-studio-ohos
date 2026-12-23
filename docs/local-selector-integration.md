@@ -10,8 +10,9 @@ fallbacks, not a cloud selector fallback.
 
 ## Boundaries
 
-- `VeraSelector.ets` is the application's transport boundary. `VeraCompose.askJev`
-  delegates to it; `VeraComposition.selectEdit` uses it directly.
+- `VeraSelector.ets` is the application's transport boundary. `AppModelCalls` binds
+  the selector to the operation's settings. The agent host uses that bound selector,
+  and Generate passes it to `VeraComposition.selectEdit`.
 - Local takes precedence over both existing selector backends. `SettingsStore.hasSelector`
   checks actual loaded-model readiness in this mode, not presence of a TypeSafe key.
 - `LocalJev.ets` loads asynchronously, reports readiness and discards cancelled results.

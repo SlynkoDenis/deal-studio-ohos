@@ -1,16 +1,15 @@
 /** Operation entries are real production workflows, not a benchmark pipeline language. */
 import { AgentHost, checkAgent } from './AgentHost'
-import { RouteRequest, prepareScreen, resumeScreen, PreparedScreen, wholeScreenEnabled } from './VeraBuildRoute'
+import { RouteRequest } from '../workflows/InitialProgramTypes'
+import { prepareScreen, resumeScreen, PreparedScreen } from '../workflows/InitialProgramBuild'
+import { wholeScreenEnabled } from '../VeraWholeScreenFlag'
 import { AgentRequest, prepareAgent, resumeAgent, PreparedAgent } from './VeraAgent'
 import { Composition } from '../VeraComposition'
 import { prepareSectionEdit, resumeSectionEdit, PreparedSectionEdit } from './AgentSectionEdit'
 import { editProgram } from './AgentSurfaceEdit'
 import { writeWidget } from './AgentWidget'
-import { settleProgram } from './AgentRepair'
+import { ProgramRepairInput, programRepairWorkflow } from '../workflows/ProgramRepairWorkflow'
 import { copyPrepared } from '../PreparedData'
-import { deepseek, PreparedCodeWorkflow } from '../DeepSeekEngine'
-import { GenerateRequest } from '../LlamaEngine'
-import { ProgramInitialRequest } from '../codewriter/routing/CodeRequestRouter'
 import { composeEnabled, composePlanEnabled, customSectionsEnabled } from '../VeraCompose'
 import { alignIsEnabled, alignIsWide } from './AgentAlign'
 import { surfaceRouteEnabled } from './AgentSurface'
@@ -21,11 +20,6 @@ export function operationControls(): string {
     alignIsEnabled(), alignIsWide(), surfaceRouteEnabled(), templateSelectEnabled()].join(',')
 }
 
-export class ProgramInput {
-  language: string = ''
-  maxOutputTokens: number = 2048
-}
-
 export class OperationInput {
   entry: string = 'buildScreen'
   prompt: string = ''
@@ -34,10 +28,6 @@ export class OperationInput {
   saved: string = ''
   widget: boolean = false
   composition: Composition | null = null
-  generation: GenerateRequest | null = null
-  /** Standalone initial program operation inputs (the regular planning suite does not use them). */
-  program: ProgramInput | null = null
-  thinking: boolean = false
 }
 export class PreparedOperation {
   schema: string = 'vera-prepared-operation-v1'
@@ -46,15 +36,21 @@ export class PreparedOperation {
   screen: PreparedScreen | null = null
   agent: PreparedAgent | null = null
   section: PreparedSectionEdit | null = null
-  conversation: PreparedCodeWorkflow | null = null
   language: string = ''
   surfaceGuide: string = ''
   worldGuide: string = ''
   cannot: Map<string, string> = new Map<string, string>()
   looked: Map<string, string> = new Map<string, string>()
 }
+export function requireOperationEntry(entry: string): void {
+  if (['buildScreen', 'runAgent', 'editSection', 'editProgram', 'writeWidget', 'settleProgram'].indexOf(entry) < 0) {
+    throw new Error('Unsupported prepared operation: ' + entry)
+  }
+}
+
 export async function prepareOperation(input: OperationInput, host: AgentHost): Promise<PreparedOperation> {
   checkAgent(host)
+  requireOperationEntry(input.entry)
   let out = new PreparedOperation()
   out.input = copyPrepared(input)
   out.controls = operationControls()
@@ -73,18 +69,6 @@ export async function prepareOperation(input: OperationInput, host: AgentHost): 
   } else if (input.entry === 'editSection') {
     if (input.composition === null) { throw new Error('Section edit requires composition') }
     out.section = await prepareSectionEdit(input.composition!, input.change, input.prompt, host)
-  } else if (input.entry === 'program') {
-    if (input.program === null) { throw new Error('Program operation requires inputs') }
-    if (!Number.isInteger(input.program!.maxOutputTokens) || input.program!.maxOutputTokens < 1) { throw new Error('Invalid program output allowance') }
-    if (typeof input.program!.language !== 'string' || typeof input.thinking !== 'boolean') { throw new Error('Invalid program inputs') }
-  } else if (input.entry === 'legacy-program') {
-    if (input.generation === null) { throw new Error('Whole-program operation requires generation inputs') }
-    if (input.entry === 'legacy-program') {
-      out.conversation = deepseek.prepareCodeWorkflow(input.generation!)
-      out.conversation!.thinking = input.thinking
-    }
-  } else if (['editProgram', 'writeWidget', 'settleProgram'].indexOf(input.entry) < 0) {
-    throw new Error('Unsupported prepared operation: ' + input.entry)
   }
   checkAgent(host)
   out.cannot = new Map(host.cannot)
@@ -107,17 +91,6 @@ export async function resumeOperation(prepared: PreparedOperation, host: AgentHo
   if (input.entry === 'editSection') { return await resumeSectionEdit(state.section!, host) as Object }
   if (input.entry === 'editProgram') { return editProgram(input.source, input.change, input.prompt, host) }
   if (input.entry === 'writeWidget') { return writeWidget(input.source, input.change, input.prompt, input.saved, host) }
-  if (input.entry === 'settleProgram') { return settleProgram(input.source, input.prompt, host) }
-  if (input.entry === 'legacy-program') {
-    if (host.handleCodeRequest === null) { throw new Error('No selected writer') }
-    return deepseek.resumeCodeWorkflow(state.conversation!, (_token: string): void => {}, undefined, host.cancellation, host.handleCodeRequest!)
-  }
-  if (input.entry === 'program') {
-    if (host.handleCodeRequest === null) { throw new Error('No selected writer') }
-    let request = new ProgramInitialRequest(input.program!.maxOutputTokens, input.thinking)
-    request.language = input.program!.language
-    request.prompt = input.prompt
-    return host.handleCodeRequest!(request)
-  }
+  if (input.entry === 'settleProgram') { return programRepairWorkflow.run(new ProgramRepairInput(input.source, input.prompt), host) }
   throw new Error('Unsupported prepared operation entry')
 }

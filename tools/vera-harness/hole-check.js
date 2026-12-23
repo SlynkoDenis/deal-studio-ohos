@@ -10,7 +10,7 @@ const {composeProgram} = loadVera('VeraSectionCompose')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const core = loadVera('VeraHoles')
 const {holesOf, holeValues, holeSpans, mapDiagnostics} = core
-const {parseFunctionHoleResponse} = loadVera('codewriter/pipelines/function/FunctionBodyFormat')
+const {parseFunctionHoleResponse} = loadVera('codewriter/stages/function/FunctionBodyFormat')
 const {functionHoleFixtureWriter} = require('./function-hole-fixture')
 const parseHoleAnswer = (raw, holes) => core.acceptHoleBodies(
   parseFunctionHoleResponse(raw, core.holeRequest('', holes).holes), core.holeRequest('', holes).holes)

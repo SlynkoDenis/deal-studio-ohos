@@ -19,7 +19,8 @@ import { AgentQuestion, Asked, PersonAnswer, askBlocking } from './AgentQuestion
 import { Replaced, inputsOnlyForCustom, composePlanEnabled, provisionalProgram, sketchPlan, assembleProgram, screenPlan, partCount, customInputs, partsContract, dropProvided, ComposeResult, Composition, Sketch, SketchInput, SketchLive } from '../VeraCompose'
 import { ScreenPlan, PlanSlot, PlanComponent, assemblePlan, FILL_BLOCK, FILL_PART, FILL_REPORTED } from '../ScreenPlan'
 import { compileVeraSource } from '../VeraCompiler'
-import { Repaired, settleProgram, checkProgram } from './AgentRepair'
+import { Repaired, ProgramRepairInput, programRepairWorkflow } from '../workflows/ProgramRepairWorkflow'
+import { checkProgram } from '../workflows/ProgramValidation'
 import { FragmentSpec } from '../VeraTemplates'
 import { buildSlotRequest, readSlotValues, specsOf } from '../VeraSectionCompose'
 import { buttonsOnScreen, claimsDone, claimsUndone, putBack } from './AgentClaims'
@@ -79,7 +80,7 @@ export class AgentResult {
   custom: CustomResult | null = null
   /** What repairing the assembled program by edits did, when it did not compile or run; null otherwise. */
   repair: Repaired | null = null
-  /** What writing the whole screen as one hole did, when nothing narrower served (agent/VeraBuildRoute.ets). */
+  /** What writing the whole screen as one hole did, when nothing narrower served (workflows/InitialProgramWorkflow.ets). */
   whole: CustomResult | null = null
   /** The questions put to the person, with their answers. */
   asked: Asked[] = []
@@ -388,14 +389,16 @@ async function writeApp(saved: PreparedAgent, host: AgentHost): Promise<void> {
     addStage(result.stages, 'Model writes the shared app', WHO_MODEL, wrote - lookups,
       written !== null ? written.attempts.toString() + ' attempt(s)' : '')
     if (written !== null && written.section !== null && plan.open().length === 0 && written.missed.length === 0) {
-      let settled = await settleProgram(assemblePlan(plan), app.request || request.prompt, host, app)
+      let repair = new ProgramRepairInput(assemblePlan(plan), app.request || request.prompt)
+      repair.app = app
+      let settled = await programRepairWorkflow.run(repair, host)
       checkAgent(host)
       result.checkMs = settled.checkMs
       result.repair = settled.repair
       result.errors = settled.errors
       result.note += settled.note
       addStage(result.stages, 'Compile and check app views', WHO_PHONE, settled.checkMs)
-      if (settled.errors.length === 0) {
+      if (settled.accepted) {
         result.source = settled.source
         result.vbc2 = settled.vbc2
         composed.source = settled.source
@@ -618,7 +621,7 @@ async function settleAgent(saved: PreparedAgent, host: AgentHost): Promise<void>
   if (composed.source.length > 0) {
     let settleStart = Date.now()
     checkAgent(host)
-    let settled = await settleProgram(composed.source, request.prompt, host)
+    let settled = await programRepairWorkflow.run(new ProgramRepairInput(composed.source, request.prompt), host)
     checkAgent(host)
     addStage(result.stages, 'Compile and run once', WHO_PHONE, settled.checkMs)
     addStage(result.stages, 'Repair by edits', WHO_MODEL, Date.now() - settleStart - settled.checkMs)
@@ -627,7 +630,7 @@ async function settleAgent(saved: PreparedAgent, host: AgentHost): Promise<void>
     result.errors = settled.errors
     result.note += settled.note
     composed.source = settled.source
-    if (settled.errors.length === 0) {
+    if (settled.accepted) {
       result.source = settled.source
       result.vbc2 = settled.vbc2
       // A program the repair edited is no longer the plan's: there is no record of it.

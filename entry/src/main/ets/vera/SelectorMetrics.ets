@@ -1,5 +1,8 @@
 import { OperationCancellation } from './OperationCancellation'
 import { Stage, WHO_JEV } from './RunStages'
+import { CompletionUsage } from './codewriter/inference/InferenceServer'
+
+// TODO(dslynko): move this file into `harness/`
 
 /** One shared-boundary selector invocation, not one question or paid request.
  * No request bodies, credentials, answers or model weights are retained here.
@@ -87,13 +90,16 @@ function plus(total: number, value: number): number {
   return value < 0 ? total : Math.max(0, total) + value
 }
 
-/** Called for EVERY HTTP attempt. Missing usage/pricing is unknown, never free.
- * Published estimates: TypeSafe $0.042/M input, output free; official DeepSeek
- * Flash $0.15/$0.003/$0.60 per M fresh/cached/output, doubled at weekday peaks.
- * Other OpenAI-compatible endpoints have no assumed tariff.
- */
-export function selectorUsage(call: SelectorCall, text: string, status: number,
-    base: string = '', model: string = '', at: number = Date.now()): void {
+function addUsage(call: SelectorCall, status: number, input: number, cached: number, output: number, usd: number): void {
+  call.inputTokens = plus(call.inputTokens, input)
+  call.cacheHitTokens = plus(call.cacheHitTokens, cached)
+  call.outputTokens = plus(call.outputTokens, output)
+  call.estimatedUsd = plus(call.estimatedUsd, usd)
+  if (status !== 200 || input < 0 || cached < 0 || output < 0 || usd < 0) { call.partial = true }
+}
+
+/** TypeSafe's own wire format and tariff ($0.042/M input, output free). */
+export function selectorUsage(call: SelectorCall, text: string, status: number): void {
   let input = -1
   let cached = -1
   let output = -1
@@ -101,29 +107,30 @@ export function selectorUsage(call: SelectorCall, text: string, status: number,
     let root = JSON.parse(text) as Record<string, Object>
     let usage = root['usage'] as Record<string, Object>
     if (usage !== undefined && usage !== null) {
-      input = tokens(usage, call.backend === 'typesafe' ? 'input_tokens' : 'prompt_tokens')
-      output = tokens(usage, call.backend === 'typesafe' ? 'output_tokens' : 'completion_tokens')
-      cached = call.backend === 'typesafe' ? 0 : tokens(usage, 'prompt_cache_hit_tokens')
-      if (cached < 0 && usage['prompt_tokens_details'] !== undefined && usage['prompt_tokens_details'] !== null) {
-        cached = tokens(usage['prompt_tokens_details'] as Record<string, Object>, 'cached_tokens')
-      }
+      input = tokens(usage, 'input_tokens')
+      output = tokens(usage, 'output_tokens')
+      cached = 0
     }
   } catch (_e) {}
-  call.inputTokens = plus(call.inputTokens, input)
-  call.cacheHitTokens = plus(call.cacheHitTokens, cached)
-  call.outputTokens = plus(call.outputTokens, output)
+  addUsage(call, status, input, cached, output, input >= 0 ? input * 0.042 / 1000000 : -1)
+}
+
+/** Account for every cloud response, including retries. Only official DeepSeek Flash has a known tariff. */
+export function selectorCloudUsage(call: SelectorCall, usage: CompletionUsage | undefined, status: number,
+    base: string, model: string, at: number = Date.now()): void {
+  let input = usage?.inputTokens ?? -1
+  let cached = usage?.cachedTokens ?? -1
+  let output = usage?.outputTokens ?? -1
   let usd = -1
-  if (call.backend === 'typesafe' && input >= 0) { usd = input * 0.042 / 1000000 }
-  if (call.backend === 'llm' && base.replace(/\/+$/, '') === 'https://api.deepseek.com' &&
-      model === 'deepseek-flash' && input >= 0 && cached >= 0 && cached <= input && output >= 0) {
+  if (base === 'https://api.deepseek.com' && model === 'deepseek-flash' &&
+      input >= 0 && cached >= 0 && cached <= input && output >= 0) {
     let date = new Date(at)
     let day = date.getUTCDay()
     let hour = date.getUTCHours()
     let peak = day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10))
     usd = ((input - cached) * 0.15 + cached * 0.003 + output * 0.60) * (peak ? 2 : 1) / 1000000
   }
-  call.estimatedUsd = plus(call.estimatedUsd, usd)
-  if (status !== 200 || input < 0 || cached < 0 || output < 0 || usd < 0) { call.partial = true }
+  addUsage(call, status, input, cached, output, usd)
 }
 
 /** Validate only answer presence for accounting, not correctness/confidence. */

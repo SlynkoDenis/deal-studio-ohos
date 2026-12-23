@@ -12,19 +12,15 @@
  * vera-world-skill.txt), and it is played on the host's physics (VeraWorldPlay.ets) instead of with fingers on a surface.
  */
 
-import { AgentHost, checkAgent, agentCancellation } from './AgentHost'
+import { AgentHost, checkAgent } from './AgentHost'
 import { ProgramEditContext, SurfaceRequest } from '../codewriter/routing/CodeRequestRouter'
-import { repairProgram } from './AgentRepair'
-import { surfaceLanguage, worldLanguage } from '../codewriter/pipelines/program/ProgramLanguage'
+import { ProgramRepairInput, programRepairWorkflow } from '../workflows/ProgramRepairWorkflow'
+import { surfaceLanguage, worldLanguage } from '../codewriter/stages/program/ProgramLanguage'
 import { compileVeraSource, CompileError } from '../VeraCompiler'
 import { smokeRun } from '../VeraSmoke'
 import { playSurface } from '../VeraSurfacePlay'
 import { playWorld, TRAVEL_KINDS } from '../VeraWorldPlay'
 import { asksFor3D } from '../Asks3D'
-
-export { surfaceLanguage, worldLanguage, WORLD_COMPONENTS } from '../codewriter/pipelines/program/ProgramLanguage'
-export { languageWith } from '../codewriter/pipelines/CatalogueLanguage'
-export { asksFor3D } from '../Asks3D'
 
 /** Room for a whole game: its records, its frame, its fingers and its drawing. */
 export const SURFACE_TOKENS: number = 14000
@@ -295,14 +291,19 @@ export async function writeSurfaceApp(prompt: string, brief: SurfaceBrief, host:
       let context = new ProgramEditContext()
       context.language = host.language
       context.source = source
-      let repaired = await repairProgram(source, problem, prompt, system, handleCodeRequest, check, agentCancellation(host), context, 'standard')
+      let repair = new ProgramRepairInput(source, prompt)
+      repair.initialError = problem
+      repair.check = check
+      repair.repairLanguage = system
+      repair.editContext = context
+      let repaired = await programRepairWorkflow.run(repair, host)
       checkAgent(host)
-      out.rounds += repaired.rounds
-      if (repaired.source.length > 0) {
+      out.rounds += repaired.repair?.rounds ?? 0
+      if (repaired.accepted) {
         source = repaired.source
         problem = ''
       } else {
-        problem = repaired.failed
+        problem = repaired.errors
       }
     }
     checkAgent(host)

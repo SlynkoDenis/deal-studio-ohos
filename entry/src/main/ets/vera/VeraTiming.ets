@@ -86,20 +86,6 @@ export class TurnTiming {
     }
   }
 
-  /** Reads usage, including the reasoning share of the output when the API reports it. */
-  readUsage(usage: Record<string, Object>): void {
-    let input = usage['prompt_tokens']
-    if (typeof input === 'number') { this.inputTokens = input as number }
-    let output = usage['completion_tokens']
-    if (typeof output === 'number') { this.outputTokens = output as number }
-    let cached = usage['prompt_cache_hit_tokens']
-    if (typeof cached === 'number') { this.cachedTokens = cached as number }
-    let details = usage['completion_tokens_details'] as Record<string, Object>
-    if (details !== null && details !== undefined) {
-      let reasoning = details['reasoning_tokens']
-      if (typeof reasoning === 'number') { this.reasoningTokens = reasoning as number }
-    }
-  }
 }
 
 function rel(at: number, from: number): string {

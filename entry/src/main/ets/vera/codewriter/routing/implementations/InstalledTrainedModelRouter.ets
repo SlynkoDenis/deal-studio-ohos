@@ -1,7 +1,7 @@
 import { LOCAL_MODEL } from '../../../LocalModelConfig'
-import { trainedModelPipelines } from './TrainedModelRouter'
-import { CodeRequestPipelines } from '../CodeRequestRouter'
+import { trainedModelStages } from './TrainedModelRouter'
+import { CodeWritingStages } from '../CodeRequestRouter'
 
-export function installedTrainedModelPipelines(unwrapSource: boolean = false): CodeRequestPipelines {
-  return trainedModelPipelines(LOCAL_MODEL.requestsV2, LOCAL_MODEL.adapters.map(a => a.name), unwrapSource, LOCAL_MODEL.formOnly)
+export function installedTrainedModelStages(unwrapSource: boolean = false): CodeWritingStages {
+  return trainedModelStages(LOCAL_MODEL.requestsV2, LOCAL_MODEL.adapters.map(a => a.name), unwrapSource, LOCAL_MODEL.formOnly)
 }

@@ -3,19 +3,13 @@
 'use strict'
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
-const {deepseek} = loadVera('DeepSeekEngine')
-const {settings} = loadVera('SettingsStore')
 const C = loadVera('VeraComposition')
 const T = loadVera('VeraTemplates')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {VirtualMachine, deserializeVbc2} = loadVera('VeraInterpreter')
 const {UiHostEnvironment, decodeVeraUi} = loadVera('VeraUi')
 
-settings.getSelectorKey = () => 'test-key'
-settings.hasExaKey = () => false
-const rowsAnswer = {title: 'Books', section2_items: [['Dune', 'Sand.'], ['Emma', 'Manners.'], ['Ulysses', 'Dublin.']], section1_items: [['Milk', '2 L'], ['Eggs', '12'], ['Bread', '']]}
 const lower = 'return query.length() === 0 || strings.contains(strings.toLowerCase(label), strings.toLowerCase(query));'
-deepseek.extractTemplateContent = async () => JSON.stringify(Object.assign({holes: {rowMatches2: lower}}, rowsAnswer))
 
 // The blocks of a screen in order, 'none' for an empty slot, as the removed section pick handed them over.
 function blocks(kinds, layout) {
@@ -56,64 +50,77 @@ const runs = src => { const r = compileVeraSource(src); const vm = new VirtualMa
   const check = C.compositionFromJson(b.composition)
   assert.deepEqual(check.kinds(), ['checklist']); assert.equal(C.composeFrom(check), b.source)
 
-  const edit = (op, target = '', kind = '') => Object.assign(new C.CompositionEdit(), {op, target, kind})
+  const answer = (op, target = 'none', kind = 'none', conf = 0.9) => JSON.stringify({answers: {
+    'edit.op': {choice: op, confidence: conf}, 'edit.target': {choice: target, confidence: conf}, 'edit.kind': {choice: kind, confidence: conf}}})
+  const select = body => (request, record, cancellation) => C.selectEdit(request, record, async () => body, cancellation)
+  const change = (record, ...choice) => C.editComposition('Edit the screen', record, select(answer(...choice)))
+  const updated = async (...args) => {
+    const result = await change(...args)
+    assert.equal(result.applied, true, result.note)
+    return result.composition
+  }
   // add: a summary beside the checklist; both compile, the summary is wired to the checklist
-  let next = C.applyEdit(check, edit(C.OP_ADD, '', 'list_summary'))
-  assert.deepEqual(next.kinds(), ['checklist', 'list_summary']); runs(C.composeFrom(next))
-  assert.match(C.composeFrom(next), /doneCount1\(state\)/)
-  assert.equal(C.applyEdit(check, edit(C.OP_ADD, '', 'checklist')), null, 'a kind already there')
-  assert.equal(C.applyEdit(check, edit(C.OP_ADD, '', 'nope')), null)
+  const summary = await updated(check, C.OP_ADD, 'none', 'list_summary')
+  assert.deepEqual(summary.kinds(), ['checklist', 'list_summary']); runs(C.composeFrom(summary))
+  assert.match(C.composeFrom(summary), /doneCount1\(state\)/)
+  assert.match((await change(check, C.OP_ADD, 'none', 'checklist')).note, /cannot be applied/, 'a kind already there')
+  assert.equal((await change(check, C.OP_ADD, 'none', 'nope')).applied, false)
   // remove / replace / move
-  assert.equal(C.applyEdit(check, edit(C.OP_REMOVE, 'checklist')), null, 'never the last block')
-  let two = C.applyEdit(check, edit(C.OP_ADD, '', 'key_facts'))
-  assert.deepEqual(C.applyEdit(two, edit(C.OP_REMOVE, 'checklist')).kinds(), ['key_facts'])
-  assert.deepEqual(C.applyEdit(two, edit(C.OP_REPLACE, 'key_facts', 'metrics')).kinds(), ['checklist', 'metrics'])
-  assert.deepEqual(C.applyEdit(two, edit(C.OP_TOP, 'key_facts')).kinds(), ['key_facts', 'checklist'])
-  assert.deepEqual(C.applyEdit(two, edit(C.OP_BOTTOM, 'checklist')).kinds(), ['key_facts', 'checklist'])
-  assert.equal(C.applyEdit(two, edit(C.OP_REMOVE, 'metrics')), null, 'not on the screen')
-  for (const e of [edit(C.OP_TOP, 'checklist'), edit(C.OP_REPLACE, 'checklist', 'metrics')]) runs(C.composeFrom(C.applyEdit(two, e)))
+  assert.match((await change(check, C.OP_REMOVE, 'checklist')).note, /cannot be applied/, 'never the last block')
+  const two = await updated(check, C.OP_ADD, 'none', 'key_facts')
+  assert.deepEqual((await updated(two, C.OP_REMOVE, 'checklist')).kinds(), ['key_facts'])
+  assert.deepEqual((await updated(two, C.OP_REPLACE, 'key_facts', 'metrics')).kinds(), ['checklist', 'metrics'])
+  assert.deepEqual((await updated(two, C.OP_TOP, 'key_facts')).kinds(), ['key_facts', 'checklist'])
+  assert.deepEqual((await updated(two, C.OP_BOTTOM, 'checklist')).kinds(), ['key_facts', 'checklist'])
+  assert.equal((await change(two, C.OP_REMOVE, 'metrics')).applied, false, 'not on the screen')
+  runs(C.composeFrom(await updated(two, C.OP_TOP, 'checklist')))
+  runs(C.composeFrom(await updated(two, C.OP_REPLACE, 'checklist', 'metrics')))
   // at most six blocks
-  let six = ['key_facts', 'metrics', 'note', 'rating', 'timer'].reduce((acc, k) => C.applyEdit(acc, edit(C.OP_ADD, '', k)), check)
-  assert.equal(six.kinds().length, 6); assert.equal(C.applyEdit(six, edit(C.OP_ADD, '', 'spotlight')), null)
+  let six = check
+  for (const kind of ['key_facts', 'metrics', 'note', 'rating', 'timer']) six = await updated(six, C.OP_ADD, 'none', kind)
+  assert.equal(six.kinds().length, 6)
+  assert.match((await change(six, C.OP_ADD, 'none', 'spotlight')).note, /cannot be applied/)
   // a layout: removing the detail drops the layout to the stack, holes of the kept blocks survive a move
   const md = C.compositionFromJson((await built(blocks(['filter_box', 'master_list', 'detail_view'], 'master_detail'))).composition)
-  const noDetail = C.applyEdit(md, edit(C.OP_REMOVE, 'detail_view'))
+  const noDetail = await updated(md, C.OP_REMOVE, 'detail_view')
   assert.equal(noDetail.layout, 'stack'); assert.deepEqual(noDetail.kinds(), ['filter_box', 'master_list'])
-  assert.equal(C.applyEdit(md, edit(C.OP_TOP, 'detail_view')), null, 'no moves inside a layout')
-  const moved = C.applyEdit(noDetail, edit(C.OP_BOTTOM, 'filter_box'))
+  assert.match((await change(md, C.OP_TOP, 'detail_view')).note, /cannot be applied/, 'no moves inside a layout')
+  const moved = await updated(noDetail, C.OP_BOTTOM, 'filter_box')
   assert.deepEqual(moved.kinds(), ['master_list', 'filter_box'])
   const movedSource = C.composeFrom(moved)
   assert.match(movedSource, /strings\.toLowerCase\(label\)/, 'the model-written rule moves with its block')
   assert.match(movedSource, /\/\/@hole rowMatches1 begin/, 'and its marker follows the new slot number')
   runs(movedSource)
 
-  // reading Jev's answer
-  const answer = (op, target, kind, conf = 0.9) => JSON.stringify({answers: {
-    'edit.op': {choice: op, confidence: conf}, 'edit.target': {choice: target, confidence: conf}, 'edit.kind': {choice: kind, confidence: conf}}})
-  let e = C.readEditAnswer(answer('add_block', 'none', 'list_summary'), check)
-  assert.equal(e.op, 'add_block'); assert.equal(e.kind, 'list_summary'); assert.equal(e.target, '')
-  e = C.readEditAnswer(answer('remove_block', 'checklist', 'none'), check)
-  assert.equal(e.op, 'remove_block'); assert.equal(e.target, 'checklist')
-  assert.equal(C.readEditAnswer(answer('add_block', 'none', 'list_summary', 0.3), check).op, 'none', 'unsure')
-  assert.equal(C.readEditAnswer(answer('remove_block', 'metrics', 'none'), check).op, 'none', 'a target that is not on the screen')
-  assert.equal(C.readEditAnswer(answer('replace_block', 'checklist', 'none'), check).op, 'none', 'replace with nothing')
-  assert.equal(C.readEditAnswer(answer('none', 'checklist', 'metrics'), check).op, 'none')
-  assert.equal(C.readEditAnswer('not json', check).op, 'none')
-  const req = JSON.parse(C.buildEditRequest('add a summary', check))
+  // reading Jev's answer and validating the request it was sent
+  let req
+  let e = await C.selectEdit('add a summary', check, async body => {
+    req = JSON.parse(body)
+    return answer('add_block', 'none', 'list_summary')
+  })
   assert.deepEqual(Object.keys(req.questions), ['edit.op', 'edit.target', 'edit.kind'])
   assert.deepEqual(Object.keys(req.questions['edit.target'].criteria).sort(), ['checklist', 'none'])
+  assert.equal(e.op, 'add_block'); assert.equal(e.kind, 'list_summary'); assert.equal(e.target, '')
+  e = await select(answer('remove_block', 'checklist'))('remove the list', check)
+  assert.equal(e.op, 'remove_block'); assert.equal(e.target, 'checklist')
+  assert.equal((await select(answer('add_block', 'none', 'list_summary', 0.3))('add a summary', check)).op, 'none', 'unsure')
+  assert.equal((await select(answer('remove_block', 'metrics'))('remove metrics', check)).op, 'none', 'a target that is not on the screen')
+  assert.equal((await select(answer('replace_block', 'checklist'))('replace the list', check)).op, 'none', 'replace with nothing')
+  assert.equal((await select(answer('none', 'checklist', 'metrics'))('change the items', check)).op, 'none')
+  assert.equal((await select('not json')('add a summary', check)).op, 'none')
 
-  // end to end with a stub selector: the added block gets its own text, the screen rebuilds, a "none" falls through
+  // end to end with fixture answers: the added block gets its own text, the screen rebuilds, a "none" falls through
   let asked = 0
-  deepseek.extractTemplateContent = async () => { asked++; return JSON.stringify({section1_done_label: 'Ticked', section1_total_label: 'All', section1_left_label: 'To go'}) }
-  let r = await C.editComposition('show how many are done', check, async () => e = C.readEditAnswer(answer('add_block', 'none', 'list_summary'), check))
+  const askContent = async () => { asked++; return JSON.stringify({section1_done_label: 'Ticked', section1_total_label: 'All', section1_left_label: 'To go'}) }
+  let r = await C.editComposition('show how many are done', check, select(answer('add_block', 'none', 'list_summary')), undefined, askContent)
   assert.equal(r.applied, true); assert.equal(asked, 1); assert.match(r.source, /"Ticked"/); assert.ok(r.vbc2.length > 0)
   assert.deepEqual(r.composition.kinds(), ['checklist', 'list_summary'])
-  r = await C.editComposition('make the items shorter', check, async () => C.readEditAnswer(answer('none', 'none', 'none'), check))
-  assert.equal(r.applied, false); assert.equal(r.source, '')
-  r = await C.editComposition('x', check, async () => { throw Error('selector down') })
+  r = await C.editComposition('make the items shorter', check, select(answer('none')), undefined, askContent)
+  assert.equal(r.applied, false); assert.equal(r.source, ''); assert.equal(asked, 1)
+  r = await C.editComposition('x', check, (request, record, cancellation) =>
+    C.selectEdit(request, record, async () => { throw Error('selector down') }, cancellation))
   assert.equal(r.applied, false); assert.match(r.note, /selector down/)
-  r = await C.editComposition('remove the list', check, async () => C.readEditAnswer(answer('remove_block', 'checklist', 'none'), check))
+  r = await C.editComposition('remove the list', check, select(answer('remove_block', 'checklist')))
   assert.equal(r.applied, false, 'the last block stays: the model refines instead')
   console.log('composition-check ok')
 })().catch(e => { console.error(e); process.exit(1) })

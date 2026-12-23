@@ -6,7 +6,7 @@
 //
 // Each written hole goes to OUTDIR/<label>/holes.jsonl, which tools/vera-harness/hole-report.py groups, and every call of a hole
 // writer, whole, to OUTDIR/<label>/asks.jsonl with the hole and fill events that say which reply was kept (-t sets their temperature). -w builds each as a
-// chat widget. -r runs the whole route (agent/VeraBuildRoute.ets): the agent, then the whole screen as one hole, with the web search
+// chat widget. -r runs the whole route (workflows/InitialProgramWorkflow.ets): the agent, then the whole screen as one hole, with the web search
 // and the phone-function lookup set up as on the phone; result.json then says which way it went (route). Prompts come from tools/vera-bench/prompts.tsv unless -p names another
 // label<TAB>prompt file. Each run writes sketch.json, jev-answer.json (when Jev was asked), program.vera and
 // result.json into OUTDIR/<label>/ and prints one line.
@@ -23,10 +23,9 @@ const {loadVera} = require('./source-loader')
 const {AgentHost, lookupText} = loadVera('agent/AgentHost')
 const {BlockCalls, fillSections} = loadVera('SectionFill')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
-const {describeCatalogForPrompt} = loadVera('VeraUiCatalog')
+const {GenerationResources} = loadVera('agent/GenerationResources')
 // The language as the Generate screen shows it to the model, for a custom section.
-const language = fs.readFileSync(path.join(__dirname, '../../entry/src/main/resources/rawfile/vera-skill.txt'), 'utf8')
-  .replace('{{UI_CATALOG}}', describeCatalogForPrompt()).replace('{{UI_TOOL_NOTE}}\n', '')
+const language = new GenerationResources(fs.readFileSync(path.join(__dirname, '../../entry/src/main/resources/rawfile/vera-skill.txt'), 'utf8')).language
 
 // How a game is written on a ui.Surface (agent/AgentSurface.ets): with -r, a game is written whole from it.
 const surfaceGuide = fs.readFileSync(path.join(__dirname, '../../entry/src/main/resources/rawfile/vera-surface-skill.txt'), 'utf8')
@@ -117,8 +116,7 @@ const lookups = lookupFile ? new Map(Object.entries(JSON.parse(fs.readFileSync(l
 // The key vera-tuning's tools/lookup-cache.js writes. Its last part was the agent's intent lookup merging the keyword
 // ranking in ('1'); there is no such merge any more, so only '0' entries are the lookup as it is now.
 const lookupKey = (tool, query) => tool + '\u0000' + query + '\u0000' + '0'
-// The log of the request being run, for the lookups the route's own modules make (they are not given a host); requests run
-// side by side (-j), so it goes with each one's async calls.
+// The current request's log and transport state follow its async calls, even when requests run side by side (-j).
 const requestLog = new AsyncLocalStorage()
 function requireTransport() {
   const {failure} = requestLog.getStore().transport
@@ -182,25 +180,7 @@ async function search(query, chars = 400) {
   } catch (error) { if (!selector) throw error; throw providerFailure(/^Exa HTTP \d+$/.test(error.message) ? error.message : 'Exa transport or response failure') }
 }
 
-// The route's own network calls, for -r: the web search and the narrow content call, as the phone makes them.
-function liveBlocks() {
-  const ds = loadVera('DeepSeekEngine')
-  const {settings} = loadVera('SettingsStore')
-  settings.getSelectorKey = () => process.env.TYPESAFE_API_KEY
-  settings.hasExaKey = () => Boolean(process.env.EXA_API_KEY)
-  loadVera('VeraWebSearch').webSearch = search
-  // The phone's SDK index is not on the host: a hole that may call the phone is shown no functions, or the phone's own
-  // answers when --lookups gives them.
-  // With --host-lookup the app's own discoveryToolResult answers (host-lookup.js calls it): replacing it would loop.
-  if (!hostLookup) ds.discoveryToolResult = async (name, query) => cachedLookup(requestLog.getStore(), name, query)
-  ds.deepseek.extractTemplateContent = async (system, user, maxTokens, purpose = '', think = false) => {
-    const task = purpose === 'Function bodies for the blocks' ? 'catalogue-hole' : 'content'
-    const answer = await asked(requestLog.getStore(), task, system, user, maxTokens, think)
-    return answer === null ? null : loadVera('codewriter/pipelines/SourceText').extractVeraSource(answer)
-  }
-}
-if (wholeRoute) liveBlocks()
-const route = loadVera('agent/VeraBuildRoute')
+const route = loadVera('workflows/InitialProgramWorkflow')
 // Shared plans compare the component route. Surface design uses a different planning prompt and bypasses Jev.
 if (sharedPlanFile) loadVera('agent/AgentSurface').setSurfaceRouteEnabled(false)
 
@@ -398,8 +378,8 @@ function host(log, dir) {
   })
   h.handleCodeRequest = require('./observed-codewriter').observedCodewriter({
     id: trained ? 'local-trained' : localWriter ? 'local-code-v1' : 'cloud-code-v1', server, log, temperature: holeTemperature,
-    ...(trained ? {pipelines:loadVera('codewriter/routing/implementations/TrainedModelRouter').trainedModelPipelines(
-      requestsV2,Object.keys(JSON.parse(process.env.VERA_LOCAL_ADAPTERS||'{}')),true)} : {})
+    ...(trained ? {pipelines:loadVera('codewriter/routing/implementations/TrainedModelRouter').trainedModelStages(
+      requestsV2,Object.keys(JSON.parse(process.env.VERA_LOCAL_ADAPTERS||'{}')),true,formOnly)} : {})
   })
   calls.handleCodeRequest = h.handleCodeRequest
 
@@ -434,7 +414,7 @@ async function proposeChanges(prompt, source, n, m) {
 
 const {writeWidget} = loadVera('agent/AgentWidget')
 const {checkPlainProgram, CHANGE_TOKENS} = loadVera('agent/AgentSurfaceEdit')
-const {repairProgram} = loadVera('agent/AgentRepair')
+const {ProgramRepairInput, programRepairWorkflow} = loadVera('workflows/ProgramRepairWorkflow')
 const {sourceIn} = loadVera('agent/AgentSurface')
 
 const {ProgramRewriteRequest} = loadVera('codewriter/routing/CodeRequestRouter')
@@ -460,9 +440,12 @@ async function rewriteProgram(source, change, history, log, dir) {
     if (attempt === 0 || !out.written) out.written = current
     let problem = checkPlainProgram(current)
     if (problem) {
-      const repaired = await repairProgram(current, problem, history + '\n\nThe change: ' + change, h.language, handleCodeRequest, checkPlainProgram)
-      out.rounds += repaired.rounds
-      if (repaired.source) { current = repaired.source; problem = '' } else problem = repaired.failed
+      const input = new ProgramRepairInput(current, history + '\n\nThe change: ' + change)
+      input.initialError = problem
+      input.check = checkPlainProgram
+      const repaired = await programRepairWorkflow.run(input, h)
+      out.rounds += repaired.repair?.rounds ?? 0
+      if (repaired.accepted) { current = repaired.source; problem = '' } else problem = repaired.errors
     }
     if (problem) { out.failed = problem.split('\n')[0]; continue }
     out.written = sourceIn(reply)
@@ -656,7 +639,7 @@ async function runOne(log, [label, prompt]) {
       return
     }
     if (wholeRoute) {
-      o = await route.buildScreen(Object.assign(new route.RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt, widget})}), host(log, dir))
+      o = await route.initialProgramWorkflow.run(Object.assign(new route.RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt, widget})}), host(log, dir))
       r = o.agent
     } else {
       r = await runAgent(Object.assign(new AgentRequest(), {prompt, widget}), host(log, dir))

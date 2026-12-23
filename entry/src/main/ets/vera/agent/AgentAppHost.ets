@@ -2,8 +2,8 @@ import { CodeRequest, CodeRequestHandler, CodeResponse } from '../codewriter/rou
 import { AgentHost, HoleRecord, checkAgent, agentCancellation, lookupText } from './AgentHost'
 import { BlockRequest, BlockFill, PreparedSections, fillSections, prepareSections, resumeSections } from '../SectionFill'
 import { appBlockCalls } from '../SectionFillApp'
-import { askJev } from '../VeraCompose'
-import { deepseek, discoveryToolResult, SEARCH_MIN_SCORE_AGAIN } from '../DeepSeekEngine'
+import { AppModelCalls } from '../harness/AppModelCalls'
+import { discoveryToolResult, SEARCH_MIN_SCORE_AGAIN } from '../harness/GenerationTools'
 import { isSdkTargetImplemented } from '../VeraSdkBackend'
 import { poolTargetsIfBuilt } from '../VeraIntentIndex'
 import { settings } from '../SettingsStore'
@@ -14,7 +14,7 @@ import { noteLocalLanguage } from '../LocalPrompt'
 
 export function appAgentHost(status: (text: string) => void, preview: (vbc2: string) => void,
     cancelled: () => boolean = (): boolean => false, language: string = '', surfaceGuide: string = '',
-    cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler): AgentHost {
+    cancellation?: OperationCancellation, handleCodeRequest?: CodeRequestHandler, models: AppModelCalls = new AppModelCalls()): AgentHost {
   let host = new AgentHost()
   /** The route's own status line, put back after a search has waited for its model. */
   let shown = ''
@@ -24,7 +24,7 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.askPlan = async (system: string, user: string, onText: (soFar: string) => void, think: boolean): Promise<string | null> => {
     checkAgent(host)
     try {
-      return await deepseek.extractSketch(system, user, (text: string): void => {
+      return await models.plan(system, user, (text: string): void => {
         if (!host.cancelled()) { onText(text) }
       }, think, operation)
     } finally {
@@ -34,7 +34,7 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.askJev = async (body: string): Promise<string> => {
     checkAgent(host)
     try {
-      return await askJev(body, settings.getSelectorKey(), operation)
+      return await models.askSelector(body, operation)
     } finally {
       checkAgent(host)
     }
@@ -42,22 +42,22 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.fillBlocks = async (request: BlockRequest): Promise<BlockFill> => {
     checkAgent(host)
     try {
-      return await fillSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
+      return await fillSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!, models))
     } finally {
       checkAgent(host)
     }
   }
   host.prepareBlocks = (request: BlockRequest): Promise<PreparedSections> =>
-    prepareSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
+    prepareSections(request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!, models))
   host.resumeBlocks = (prepared: PreparedSections, request: BlockRequest): Promise<BlockFill> =>
-    resumeSections(prepared, request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!))
+    resumeSections(prepared, request, appBlockCalls(settings.hasExaKey(), host.status, host.cancelled, operation, host.handleCodeRequest!, models))
   host.language = language
   // The on-device model was trained with the language cut out of the hole writers' system prompts (LocalPrompt.ets).
   noteLocalLanguage(language)
   // Make widget plays the app's clock to check the card: off the UI thread, or a game that never rests freezes the app.
   host.checkWidget = checkWidgetProgramOffMain
   host.surfaceGuide = surfaceGuide
-  let writer = handleCodeRequest !== undefined ? handleCodeRequest : deepseek.codeRequestHandler(operation)
+  let writer = handleCodeRequest !== undefined ? handleCodeRequest : models.codeWriter(operation)
   host.handleCodeRequest = async <R extends CodeResponse>(request: CodeRequest<R>): Promise<R> => {
     checkAgent(host)
     try { return await writer(request) } finally { checkAgent(host) }
@@ -81,10 +81,11 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
       if (text.length > 0) { waited = true; status(text) } else if (waited) { waited = false; status(shown) }
     }
     try {
-      let sdk = await discoveryToolResult('find_sdk_function', asked, 0, operation, waiting)
+      let local = models.useLocal
+      let sdk = await discoveryToolResult('find_sdk_function', asked, 0, operation, waiting, undefined, undefined, local)
       traceLookup('find_sdk_function', asked, sdk)
       checkAgent(host)
-      let intent = await discoveryToolResult('find_intent_function', asked, 0, operation, waiting)
+      let intent = await discoveryToolResult('find_intent_function', asked, 0, operation, waiting, undefined, undefined, local)
       traceLookup('find_intent_function', asked, intent)
       let text = lookupText(sdk, intent)
       // Nothing near a need the plan says the phone does, or near a change (AgentSectionEdit.ets, AgentSurfaceEdit.ets):
@@ -93,10 +94,10 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
       // for every other need the cutoff stands, noise and all. The on-device model's shorter lists hold on both asks
       // (LOCAL_SEARCH_LIMIT: 8 of each, not 16).
       if (text.length === 0 && again) {
-        sdk = await discoveryToolResult('find_sdk_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN)
+        sdk = await discoveryToolResult('find_sdk_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN, local)
         traceLookup('find_sdk_function', asked, sdk)
         checkAgent(host)
-        intent = await discoveryToolResult('find_intent_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN)
+        intent = await discoveryToolResult('find_intent_function', asked, 1, operation, waiting, undefined, SEARCH_MIN_SCORE_AGAIN, local)
         traceLookup('find_intent_function', asked, intent)
         text = lookupText(sdk, intent)
       }

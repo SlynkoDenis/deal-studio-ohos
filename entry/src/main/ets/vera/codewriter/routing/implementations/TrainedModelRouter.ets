@@ -1,40 +1,30 @@
-import { InferenceServer } from '../../inference/InferenceServer'
-import { OperationCancellation } from '../../../OperationCancellation'
-import { CodeRequestRouter, CodeRequestPipelines } from '../CodeRequestRouter'
-import { TrainedSectionInitialPipeline } from '../../pipelines/section/initial/Trained'
-import { TrainedSectionEditPipeline } from '../../pipelines/section/edit/Trained'
-import { TrainedSectionRewritePipeline } from '../../pipelines/section/rewrite/Trained'
-import { TrainedFunctionBodiesPipeline } from '../../pipelines/function/bodies/Trained'
-import { TrainedFunctionBodiesRepairPipeline } from '../../pipelines/function/repair/Trained'
-import { TrainedSurfacePipeline } from '../../pipelines/program/surface/Trained'
-import { TrainedProgramRewritePipeline } from '../../pipelines/program/rewrite/Trained'
-import { TrainedWidgetInitialPipeline } from '../../pipelines/widget/initial/Trained'
-import { TrainedWidgetRepairPipeline } from '../../pipelines/widget/repair/Trained'
-import { TrainedConversationTurnPipeline } from '../../pipelines/conversation/turn/Trained'
-import { TrainedProgramInitialPipeline } from '../../pipelines/program/initial/Trained'
-import { TrainedProgramEditPipeline } from '../../pipelines/program/edit/Trained'
-import { TrainedProgramRepairPipeline } from '../../pipelines/program/repair/Trained'
-/** `formOnly`: the section, app and widget writers send the answer's form alone (LocalPrompt.localForm), for a model trained so. */
-export function trainedModelPipelines(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false,
-    formOnly: boolean = false): CodeRequestPipelines {
-  let pipelines = new CodeRequestPipelines()
-  pipelines.sectionInitial = new TrainedSectionInitialPipeline(requestsV2, adapters, unwrapSource, formOnly)
-  pipelines.sectionEdit = new TrainedSectionEditPipeline(requestsV2, adapters, unwrapSource, formOnly)
-  pipelines.sectionRewrite = new TrainedSectionRewritePipeline(requestsV2, adapters, unwrapSource, formOnly)
-  pipelines.functionBodies = new TrainedFunctionBodiesPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.functionBodiesRepair = new TrainedFunctionBodiesRepairPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.surface = new TrainedSurfacePipeline(requestsV2, adapters, unwrapSource)
-  pipelines.programRewrite = new TrainedProgramRewritePipeline(requestsV2, adapters, unwrapSource)
-  pipelines.widgetInitial = new TrainedWidgetInitialPipeline(requestsV2, adapters, unwrapSource, formOnly)
-  pipelines.widgetRepair = new TrainedWidgetRepairPipeline(requestsV2, adapters, unwrapSource, formOnly)
-  pipelines.conversationTurn = new TrainedConversationTurnPipeline(requestsV2, adapters)
-  pipelines.programInitial = new TrainedProgramInitialPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.programEdit = new TrainedProgramEditPipeline(requestsV2, adapters, unwrapSource)
-  pipelines.programRepair = new TrainedProgramRepairPipeline(requestsV2, adapters, unwrapSource)
-  return pipelines
-}
+import { CodeWritingStages } from '../CodeRequestRouter'
+import { TrainedSectionInitialStage } from '../../stages/section/initial/Trained'
+import { TrainedSectionEditStage } from '../../stages/section/edit/Trained'
+import { TrainedSectionRewriteStage } from '../../stages/section/rewrite/Trained'
+import { TrainedFunctionBodiesStage } from '../../stages/function/bodies/Trained'
+import { TrainedFunctionBodiesRepairStage } from '../../stages/function/repair/Trained'
+import { TrainedSurfaceStage } from '../../stages/program/surface/Trained'
+import { TrainedProgramRewriteStage } from '../../stages/program/rewrite/Trained'
+import { TrainedWidgetInitialStage } from '../../stages/widget/initial/Trained'
+import { TrainedWidgetRepairStage } from '../../stages/widget/repair/Trained'
+import { TrainedProgramEditStage } from '../../stages/program/edit/Trained'
+import { TrainedProgramRepairStage } from '../../stages/program/repair/Trained'
 
-export function createTrainedModelRouter(inference: InferenceServer, requestsV2: boolean, adapters: string[],
-    cancellation?: OperationCancellation, unwrapSource: boolean = false, formOnly: boolean = false): CodeRequestRouter {
-  return new CodeRequestRouter(inference, trainedModelPipelines(requestsV2, adapters, unwrapSource, formOnly), cancellation)
+/** `formOnly`: section, app and widget writers send the answer's form alone (LocalPrompt.localForm). */
+export function trainedModelStages(requestsV2: boolean, adapters: string[], unwrapSource: boolean = false,
+    formOnly: boolean = false): CodeWritingStages {
+  let stages = new CodeWritingStages()
+  stages.sectionInitial = new TrainedSectionInitialStage(requestsV2, adapters, unwrapSource, formOnly)
+  stages.sectionEdit = new TrainedSectionEditStage(requestsV2, adapters, unwrapSource, formOnly)
+  stages.sectionRewrite = new TrainedSectionRewriteStage(requestsV2, adapters, unwrapSource, formOnly)
+  stages.functionBodies = new TrainedFunctionBodiesStage(requestsV2, adapters, unwrapSource)
+  stages.functionBodiesRepair = new TrainedFunctionBodiesRepairStage(requestsV2, adapters, unwrapSource)
+  stages.surface = new TrainedSurfaceStage(requestsV2, adapters, unwrapSource)
+  stages.programRewrite = new TrainedProgramRewriteStage(requestsV2, adapters, unwrapSource)
+  stages.widgetInitial = new TrainedWidgetInitialStage(requestsV2, adapters, unwrapSource, formOnly)
+  stages.widgetRepair = new TrainedWidgetRepairStage(requestsV2, adapters, unwrapSource, formOnly)
+  stages.programEdit = new TrainedProgramEditStage(requestsV2, adapters, unwrapSource)
+  stages.programRepair = new TrainedProgramRepairStage(requestsV2, adapters, unwrapSource)
+  return stages
 }

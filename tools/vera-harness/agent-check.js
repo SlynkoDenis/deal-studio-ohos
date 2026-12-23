@@ -1,4 +1,4 @@
-// agent/VeraAgent.ets and agent/VeraBuildRoute.ets without the network: a host that replays recorded sketches and Jev
+// agent/VeraAgent.ets and workflows/InitialProgramWorkflow.ets without the network: a host that replays recorded sketches and Jev
 // answers (tools/vera-harness/compose/) through runAgent -- streamed plan, previews, assembly, compile, first run -- and
 // the route's order between the agent and the blocks. The blocks have no network here, so they answer scratch, except
 // where a canned section pick stands in for Jev's.
@@ -10,7 +10,8 @@ const {loadVera} = require('./codeask-test-loader')
 const {needsOf, asPlan} = require('./needs-lib')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
-const route = loadVera('agent/VeraBuildRoute')
+const route = loadVera('workflows/InitialProgramWorkflow')
+const {setWholeScreenEnabled} = loadVera('VeraWholeScreenFlag')
 
 const fixture = (label, file) => fs.readFileSync(path.join(__dirname, 'compose', label, file), 'utf8')
 
@@ -399,13 +400,13 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
   const routeRequest = prompt => Object.assign(new route.RouteRequest(), {agent: request(prompt)})
   {
     const {host} = replayHost('tip')
-    const o = await route.buildScreen(routeRequest('tip calculator'), host)
+    const o = await route.initialProgramWorkflow.run(routeRequest('tip calculator'), host)
     assert.equal(o.kind, route.OUTCOME_AGENT)
   }
   // The agent refuses and there is no model to write the whole screen: the screen is not built, with what the agent said.
   {
     const {host} = replayHost('tip', {jev: ''})
-    const o = await route.buildScreen(routeRequest('tip calculator'), host)
+    const o = await route.initialProgramWorkflow.run(routeRequest('tip calculator'), host)
     assert.equal(o.kind, route.OUTCOME_NOT_BUILT)
     assert.match(o.reason, /^agent: /)
   }
@@ -417,7 +418,7 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     let plans = 0, codes = 0
     host.askPlan = async () => { plans++; throw modelUnreachableError('DeepSeek request failed: Failed to resolve the host name') }
     host.askCode = async () => { codes++; return '' }
-    const o = await route.buildScreen(routeRequest('tip calculator'), host)
+    const o = await route.initialProgramWorkflow.run(routeRequest('tip calculator'), host)
     assert.equal(o.kind, route.OUTCOME_NOT_BUILT)
     assert.equal(o.reason, 'DeepSeek request failed: Failed to resolve the host name')
     assert.equal(plans, 1, 'asked once, not three times')
@@ -426,12 +427,11 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     const asks = []
     const {host: unusable} = replayHost('tip')
     unusable.askPlan = async (system, user) => { asks.push(user); return 'nope' }
-    await route.buildScreen(routeRequest('tip calculator'), unusable)
+    await route.initialProgramWorkflow.run(routeRequest('tip calculator'), unusable)
     assert.equal(asks.length, 3)
     assert.match(asks[1], /The last answer could not be used/)
   }
   {
-    const {deepseek} = loadVera('DeepSeekEngine')
     const {settings} = loadVera('SettingsStore')
     settings.getSelectorKey = () => 'test-key'
     settings.hasExaKey = () => false
@@ -446,7 +446,7 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
       host.language = 'VERA-L'
       const asked = []
       host.askCode = async (system, user) => { asked.push(user); return '<cannot>This phone gives apps no way to vibrate here.</cannot>' }
-      o = await route.buildScreen(routeRequest('egg timer that vibrates'), host)
+      o = await route.initialProgramWorkflow.run(routeRequest('egg timer that vibrates'), host)
       assert.equal(o.kind, route.OUTCOME_AGENT, o.agent.note)
       assert.equal(asked.length, 1)
       assert.match(o.agent.source, /ui\.InsetBanner\("warning", "Not available on this phone", "This phone gives apps no way to vibrate here\."/)
@@ -513,14 +513,14 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
   // A change is looked up once and the writer never asks again, so an empty first look is asked again just under the
   // cutoff, as a need the plan says the phone does is (AgentAppHost.ets): the program written again, and a section edited.
   {
-    const {rewriteProgram} = loadVera('agent/AgentSurfaceEdit')
+    const {ProgramRewriteInput, programRewriteWorkflow} = loadVera('workflows/ProgramRewriteWorkflow')
     const {prepareSectionEdit, writtenSectionAt} = loadVera('agent/AgentSectionEdit')
     const asked = []
     const {host} = replayHost('tip')
     host.language = 'VERA-L'
     host.lookup = async (need, again) => { asked.push([need, again]); return '' }
     host.handleCodeRequest = async () => { throw Error('stop after the lookup') }
-    await rewriteProgram('program 0.1\nstate {}\n', 'buzz when the timer ends', 'a timer', host).catch(() => {})
+    await programRewriteWorkflow.run(new ProgramRewriteInput('program 0.1\nstate {}\n', 'buzz when the timer ends', 'a timer'), host).catch(() => {})
     // One written section is all prepareSectionEdit reads before it looks the change up (writtenSectionAt).
     const written = {blocks: [{kind: 'custom', literal: {}}]}
     assert.equal(writtenSectionAt(written), 0)
@@ -613,7 +613,7 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
       return {host, asks, seen}
     }
     let {host, asks} = wholeHost(0.9)
-    let o = await route.buildScreen(routeRequest('tip calculator', false), host)
+    let o = await route.initialProgramWorkflow.run(routeRequest('tip calculator', false), host)
     assert.equal(o.kind, route.OUTCOME_AGENT, o.agent.note)
     assert.match(o.agent.source, /c_bill/)
     assert.ok(o.agent.vbc2.length > 0)
@@ -632,21 +632,22 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     assert.equal(loadVera('VeraComposition').composeFrom(o.agent.record), o.agent.source)
     // Jev does not read it as doing what the sketch says: not built.
     ;({host} = wholeHost(0.2))
-    o = await route.buildScreen(routeRequest('tip calculator', false), host)
+    o = await route.initialProgramWorkflow.run(routeRequest('tip calculator', false), host)
     assert.equal(o.kind, route.OUTCOME_NOT_BUILT)
     assert.match(o.agent.note, /whole screen: custom section does not do/)
     // Switched off: not built, without asking the writer.
-    route.setWholeScreenEnabled(false)
+    setWholeScreenEnabled(false)
     ;({host, asks} = wholeHost(0.9))
-    o = await route.buildScreen(routeRequest('tip calculator', false), host)
+    o = await route.initialProgramWorkflow.run(routeRequest('tip calculator', false), host)
     assert.equal(o.kind, route.OUTCOME_NOT_BUILT)
     assert.equal(asks.length, 0)
-    route.setWholeScreenEnabled(true)
+    setWholeScreenEnabled(true)
   }
   // An assembled program that does not compile is repaired by SEARCH/REPLACE edits to it, checked again; edits that do
   // not apply are asked for once more, and what still fails is said.
   {
-    const {repairProgram, checkProgram} = loadVera('agent/AgentRepair')
+    const {programRepairWorkflow, ProgramRepairInput} = loadVera('workflows/ProgramRepairWorkflow')
+    const {checkProgram} = loadVera('workflows/ProgramValidation')
     const broken = 'import * as ui from "std/ui"\n@jsonable\nclass AppState { n: number; }\nfunction init(): AppState { return {n: 0}; }\n' +
       'function bump(state: AppState, v: number): AppState { return {n: state.n + "1"}; }\n' +
       'function view(state: AppState): ui.View { return ui.AppTheme("clean", "", [ui.Section("content", "", "", [ui.Text("body", ui.numberToString(state.n))])]); }'
@@ -655,49 +656,55 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
     const edit = '<<<<<<< SEARCH\nfunction bump(state: AppState, v: number): AppState { return {n: state.n + "1"}; }\n=======\n' +
       'function bump(state: AppState, v: number): AppState { return {n: state.n + 1}; }\n>>>>>>> REPLACE'
     const asked = []
-    let r = await repairProgram(broken, errors, 'a counter', 'VERA-L', async (system, user, budget) => { asked.push({user, budget}); return edit })
-    assert.equal(r.failed, '')
-    assert.equal(r.rounds, 1)
+    const input = new ProgramRepairInput(broken, 'a counter')
+    input.initialError = errors
+    input.repairLanguage = 'VERA-L'
+    const repair = ask => programRepairWorkflow.run(input, Object.assign(new AgentHost(), {askCode: ask}))
+    let r = await repair(async (system, user, budget) => { asked.push({user, budget}); return edit })
+    assert.ok(r.accepted)
+    assert.equal(r.repair.rounds, 1)
     assert.match(r.source, /state\.n \+ 1\}/)
     assert.ok(r.vbc2.length > 0)
     assert.match(asked[0].user, /^The program:\n/)
     assert.match(asked[0].user, /SEARCH/)
     const replies = ['<<<<<<< SEARCH\nno such line\n=======\nx\n>>>>>>> REPLACE', edit]
-    r = await repairProgram(broken, errors, 'a counter', 'VERA-L', async () => replies.shift())
-    assert.equal(r.rounds, 2)
-    assert.equal(r.failed, '')
-    r = await repairProgram(broken, errors, 'a counter', 'VERA-L', async () => 'no edits here')
-    assert.equal(r.source, '')
-    assert.notEqual(r.failed, '')
+    r = await repair(async () => replies.shift())
+    assert.equal(r.repair.rounds, 2)
+    assert.ok(r.accepted)
+    r = await repair(async () => 'no edits here')
+    assert.equal(r.source, broken)
+    assert.equal(r.accepted, false)
+    assert.notEqual(r.errors, '')
   }
-  // Every program served is settled the same way (settleProgram): checked, repaired by edits when a model can be asked, and its
+  // Every program served is settled the by the repair workflow: checked, repaired by edits when a model can be asked, and its
   // bytecode only when it passes. A program that compiles but stops when it draws, or draws nothing, is not served as it is.
   {
-    const {settleProgram} = loadVera('agent/AgentRepair')
+    const {programRepairWorkflow, ProgramRepairInput} = loadVera('workflows/ProgramRepairWorkflow')
+    const settle = (source, host) => programRepairWorkflow.run(new ProgramRepairInput(source, 'a counter'), host)
     const {AgentHost} = loadVera('agent/AgentHost')
     const program = expr => 'import * as ui from "std/ui"\n@jsonable\nclass AppState { n: number; }\nfunction init(): AppState { return {n: 4}; }\n' +
       'function view(state: AppState): ui.View { return ui.AppTheme("clean", "", [ui.Section("content", "", "", [ui.Text("body", ' + expr + ')])]); }'
     const good = program('ui.numberToString(state.n)'), traps = program('ui.numberToString(16 / (state.n - 4))')
     const fix = '<<<<<<< SEARCH\n16 / (state.n - 4)\n=======\n16 / (state.n + 4)\n>>>>>>> REPLACE'
     const hostWith = (ask, language = 'VERA-L') => { const h = new AgentHost(); h.language = language; h.askCode = ask; return h }
-    let r = await settleProgram(good, 'a counter', hostWith(null))
+    let r = await settle(good, hostWith(null))
     assert.equal(r.errors, ''); assert.ok(r.vbc2.length > 0); assert.equal(r.note, ''); assert.equal(r.repair, null)
     // It stops when it draws and nothing can be asked: not served, and nothing compiled to serve.
-    r = await settleProgram(traps, 'a counter', hostWith(null))
+    r = await settle(traps, hostWith(null))
     assert.match(r.errors, /division by zero/); assert.equal(r.vbc2, ''); assert.equal(r.repair, null)
-    r = await settleProgram(traps, 'a counter', hostWith(async () => fix, ''))
+    r = await settle(traps, hostWith(async () => fix, ''))
     assert.match(r.errors, /division by zero/, 'no language, no repair')
     // Edits that fix it are served, with the round counted; edits that do not leave what still fails.
     let asked = 0
-    r = await settleProgram(traps, 'a counter', hostWith(async () => { asked++; return fix }))
+    r = await settle(traps, hostWith(async () => { asked++; return fix }))
     assert.equal(r.errors, ''); assert.match(r.source, /state\.n \+ 4/); assert.ok(r.vbc2.length > 0)
     assert.equal(r.note, '; repaired by edits in 1 round(s)'); assert.equal(asked, 1); assert.equal(r.repair.rounds, 1)
-    r = await settleProgram(traps, 'a counter', hostWith(async () => 'no edits here'))
+    r = await settle(traps, hostWith(async () => 'no edits here'))
     assert.match(r.errors, /division by zero/); assert.equal(r.vbc2, ''); assert.match(r.note, /^; repair: /)
     // A screen with nothing on it is a mistake too; a plan's preview with a slot open is not checked for it.
     const empty = 'import * as ui from "std/ui"\n@jsonable\nclass AppState { n: number; }\nfunction init(): AppState { return {n: 0}; }\n' +
       'function view(state: AppState): ui.View { return ui.AppTheme("clean", "", []); }'
-    r = await settleProgram(empty, 'a counter', hostWith(null))
+    r = await settle(empty, hostWith(null))
     assert.match(r.errors, /drew an empty screen/); assert.equal(r.vbc2, '')
     assert.equal(loadVera('VeraSmoke').smokeRun(loadVera('VeraCompiler').compileVeraSource(empty), false), '')
   }
@@ -784,14 +791,14 @@ const request = (prompt, widget = false) => Object.assign(new AgentRequest(), {p
   // Nothing asked for: not built, no model call; the caller decides what to do with that.
   {
     const {host, seen} = replayHost('tip')
-    const o = await route.buildScreen(new route.RouteRequest(), host)
+    const o = await route.initialProgramWorkflow.run(new route.RouteRequest(), host)
     assert.equal(o.kind, route.OUTCOME_NOT_BUILT)
     assert.equal(seen.plans, 0)
   }
   // Cancelled before it starts: nothing is asked.
   {
     const {host, seen} = replayHost('tip', {cancelled: () => true})
-    const o = await route.buildScreen(routeRequest('tip calculator'), host)
+    const o = await route.initialProgramWorkflow.run(routeRequest('tip calculator'), host)
     assert.equal(o.kind, route.OUTCOME_CANCELLED)
     assert.equal(seen.plans, 0)
   }

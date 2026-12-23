@@ -9,11 +9,10 @@
  * host's physics (VeraWorldPlay.ets).
  */
 
-import { AgentHost, checkAgent, agentCancellation } from './AgentHost'
-import { repairProgram } from './AgentRepair'
+import { AgentHost, checkAgent } from './AgentHost'
+import { ProgramRepairInput, programRepairWorkflow } from '../workflows/ProgramRepairWorkflow'
 import { checkSurfaceProgram, checkWorldProgram } from './AgentSurface'
-import { ProgramEditRequest, ProgramRewriteRequest, ProgramEditContext } from '../codewriter/routing/CodeRequestRouter'
-import { sourceIn } from './AgentSurface'
+import { ProgramEditRequest, ProgramEditContext } from '../codewriter/routing/CodeRequestRouter'
 import { applyRepair } from '../VeraRepair'
 import { compileVeraSource, CompileError } from '../VeraCompiler'
 import { smokeRun } from '../VeraSmoke'
@@ -153,14 +152,19 @@ export async function editSurfaceProgram(source: string, change: string, prompt:
     if (problem.length > 0 && !host.cancelled()) {
       host.status('Playing it and fixing what broke...')
       checkAgent(host)
-      let repaired = await repairProgram(current, problem, prompt + '\n\nThe change: ' + change, host.language, handleCodeRequest, check, agentCancellation(host), repairContext)
+      let repair = new ProgramRepairInput(current, prompt + '\n\nThe change: ' + change)
+      repair.initialError = problem
+      repair.check = check
+      repair.editContext = repairContext
+      repair.languageStyle = 'edit'
+      let repaired = await programRepairWorkflow.run(repair, host)
       checkAgent(host)
-      out.rounds += repaired.rounds
-      if (repaired.source.length > 0) {
+      out.rounds += repaired.repair?.rounds ?? 0
+      if (repaired.accepted) {
         current = repaired.source
         problem = ''
       } else {
-        problem = repaired.failed
+        problem = repaired.errors
       }
     }
     checkAgent(host)
@@ -168,63 +172,6 @@ export async function editSurfaceProgram(source: string, change: string, prompt:
     out.source = current
     out.vbc2 = compileVeraSource(current).vbc2
     out.edits = answer.format === 'program' ? (answer.editsApplied ?? 0) : applied.edits
-    out.failed = ''
-  }
-  out.ms = Date.now() - started
-  return out
-}
-
-/**
- * A plain program written again whole with the change made, when neither its section nor edits of it made the change:
- * the request the on-device model was trained on for that (vera-tuning's program-rewrite, captured from
- * tools/vera-harness/agent-run.js's rewriteProgram, which this is). No tools: the phone functions for the change are
- * looked up first and put in the request. Checked as an edit is (checkPlainProgram, then a repair by edits). The cloud
- * keeps GeneratePage's own whole rewrite; this is for the model on the phone, whose context that one does not fit.
- */
-export async function rewriteProgram(source: string, change: string, prompt: string, host: AgentHost): Promise<SurfaceEdit> {
-  checkAgent(host)
-  let out = new SurfaceEdit()
-  out.plain = true
-  let started = Date.now()
-  if (host.handleCodeRequest === null || host.language.length === 0) {
-    out.failed = 'no model to write the program again with'
-    return out
-  }
-  // The one lookup the whole program written again gets: asked again just under the cutoff when nothing is near.
-  let found = await host.lookup(change, true)
-  checkAgent(host)
-  for (let attempt = 0; attempt < 2 && out.source.length === 0; attempt++) {
-    checkAgent(host)
-    out.attempts = attempt + 1
-    host.status('Writing the program again with the change...')
-    let request = new ProgramRewriteRequest(CHANGE_TOKENS, attempt > 0)
-    request.language = host.language
-    request.source = source
-    request.prompt = prompt
-    request.change = change
-    request.phone = found
-    request.attempt = attempt
-    let reply = (await host.handleCodeRequest!(request)).text
-    checkAgent(host)
-    if (reply === null || reply.trim().length === 0) { out.failed = 'no answer for the change'; continue }
-    let current = sourceIn(reply)
-    let problem = checkPlainProgram(current)
-    if (problem.length > 0 && !host.cancelled()) {
-      host.status('Fixing what broke...')
-      let repaired = await repairProgram(current, problem, prompt + '\n\nThe change: ' + change, host.language, host.handleCodeRequest!,
-        checkPlainProgram, agentCancellation(host))
-      checkAgent(host)
-      out.rounds += repaired.rounds
-      if (repaired.source.length > 0) {
-        current = repaired.source
-        problem = ''
-      } else {
-        problem = repaired.failed
-      }
-    }
-    if (problem.length > 0) { out.failed = problem.split('\n')[0]; continue }
-    out.source = current
-    out.vbc2 = compileVeraSource(current).vbc2
     out.failed = ''
   }
   out.ms = Date.now() - started

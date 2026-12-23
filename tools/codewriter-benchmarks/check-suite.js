@@ -10,7 +10,8 @@ async function check(checkpoint){
   const {OperationController}=loadVera('OperationCancellation')
   const env=new CodewriterBenchmarkEnvironment()
   const raw=path.join(repo,'entry/src/main/resources/rawfile')
-  env.language=fs.readFileSync(path.join(raw,'vera-skill.txt'),'utf8').replace('{{UI_CATALOG}}',loadVera('VeraUiCatalog').describeCatalogForPrompt()).replace('{{UI_TOOL_NOTE}}\n','')
+  const {GenerationResources}=loadVera('agent/GenerationResources')
+  env.language=new GenerationResources(fs.readFileSync(path.join(raw,'vera-skill.txt'),'utf8')).language
   env.surfaceGuide=fs.readFileSync(path.join(raw,'vera-surface-skill.txt'),'utf8')
   env.worldGuide=fs.readFileSync(path.join(raw,'vera-world-skill.txt'),'utf8')
   env.dependency=async role=>{throw Error('Unexpected live preparation: '+role)}

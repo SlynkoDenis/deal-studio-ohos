@@ -7,7 +7,7 @@ const {loadVera} = require('./codeask-test-loader')
 const np = loadVera('NeedsPlan')
 const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest} = loadVera('agent/VeraAgent')
-const {RouteRequest, buildScreen} = loadVera('agent/VeraBuildRoute')
+const {RouteRequest, initialProgramWorkflow} = loadVera('workflows/InitialProgramWorkflow')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {smokeRun} = loadVera('VeraSmoke')
 const {VirtualMachine, deserializeVbc2, VeraNumberValue, VeraStringValue} = loadVera('VeraInterpreter')
@@ -35,7 +35,7 @@ function hostFor(p = plan(), code = good) {
   return {host, seen}
 }
 async function run(host, prompt = 'Notes with a home overview, a notes list and an editor with Save and Cancel') {
-  return buildScreen(Object.assign(new RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt})}), host)
+  return initialProgramWorkflow.run(Object.assign(new RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt})}), host)
 }
 async function main() {
   let checks = 0
@@ -157,7 +157,7 @@ async function main() {
   assert.match(reachRetry.seen.code[1].user, /notes, editor/); checks++
   // Same shared writer and gate in Chat; presentation does not create another store or pipeline.
   const chatHost = hostFor()
-  const chatBuilt = await buildScreen(Object.assign(new RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt:'Notes with overview and editor', widget:true})}), chatHost.host)
+  const chatBuilt = await initialProgramWorkflow.run(Object.assign(new RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt:'Notes with overview and editor', widget:true})}), chatHost.host)
   assert.equal(chatBuilt.kind, 'agent', chatBuilt.reason); assert.ok(chatBuilt.agent.vbc2)
   assert.equal(chatBuilt.agent.screen.widget, true); assert.equal(chatBuilt.agent.composed.appPlan.compact, true)
   assert.match(chatHost.seen.code[0].system, /compact Chat widget/); assert.equal(chatHost.seen.code.length, 1); checks++
@@ -199,7 +199,7 @@ if (value === 2) { return {c_screen:"editor"__PASSTHROUGH__}; }
 return {c_screen:"home"__PASSTHROUGH__};
 }\n</functions>`)
   const tabHost = hostFor(tabPlan, tabCode)
-  const tabBuilt = await buildScreen(Object.assign(new RouteRequest(), {agent:Object.assign(new AgentRequest(),{prompt:'Notes with peer tabs',widget:true})}),tabHost.host)
+  const tabBuilt = await initialProgramWorkflow.run(Object.assign(new RouteRequest(), {agent:Object.assign(new AgentRequest(),{prompt:'Notes with peer tabs',widget:true})}),tabHost.host)
   assert.equal(tabBuilt.kind,'agent',tabBuilt.reason); assert.match(tabHost.seen.code[0].system,/Use one ui.Tabs/)
   assert.equal(smokeRun(compileVeraSource(tabBuilt.agent.source)), ''); checks++
   const invalidPresentation = plan(); invalidPresentation.presentation = 'invented'; assert.equal(parse(invalidPresentation),null); checks++

@@ -12,7 +12,7 @@
 
 import { SectionWriterRequest, CodeRequestHandler, SectionInitialRequest, SectionEditRequest,
   SectionRewriteRequest } from '../codewriter/routing/CodeRequestRouter'
-import { foundTargets, calledTargets, CANNOT_FORM } from '../codewriter/pipelines/section/SectionRules'
+import { foundTargets, calledTargets, CANNOT_FORM } from '../codewriter/stages/section/SectionRules'
 import { OperationCancellation, throwIfCancelled } from '../OperationCancellation'
 import { ASK_TARGET } from '../VeraAsk'
 import { FragmentSpec, StateFieldSpec } from '../VeraTemplates'
@@ -27,8 +27,6 @@ import { unboundAppAction } from './AgentAppContract'
 import { deserializeVbc2 } from '../VeraInterpreter'
 import { applyRepair, SEARCH_MARK } from '../VeraRepair'
 
-export { SectionWriterRequest } from '../codewriter/routing/CodeRequestRouter'
-export { foundTargets, calledTargets } from '../codewriter/pipelines/section/SectionRules'
 
 /**
  * Asks the model for code: (system prompt, request, most tokens to write, whether it thinks first) -> its reply, or null

@@ -19,17 +19,17 @@
  * so a number the model made up or took from memory is dropped, and the screen keeps the figure it had.
  */
 
-import { http } from '@kit.NetworkKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { settings } from './SettingsStore'
-import { localChatBodyWithin } from './LocalModel'
+import { completeLlmRequest } from './harness/RuntimeModelCalls'
 import { webSearchHits, SearchHit, SearchHits } from './VeraWebSearch'
+import { inferencePrompt, InferenceOptions } from './codewriter/inference/InferenceServer'
 
 const DOMAIN = 0x0000
 
 /** The program's address for this function; the compiler lets the `Vera.` prefix through without the SDK index. */
 export const LIVE_TARGET: string = 'Vera.Live.fetch'
-export const LIVE_MAX_LABELS: number = 3
+const LIVE_MAX_LABELS: number = 3
 const VALUE_CHARS: number = 40
 
 const SYSTEM: string = 'You read figures off web search results. For each numbered label, find its current value in the results and ' +
@@ -40,7 +40,7 @@ const SYSTEM: string = 'You read figures off web search results. For each number
   'Example: 1|2|92.45 RUB'
 
 /** A figure or address compared without regard to spaces, case or whether the decimal mark is a comma or a dot. */
-export function normalizeFigure(text: string): string {
+function normalizeFigure(text: string): string {
   return text.toLowerCase().replace(/[\s   ]+/g, '').split(',').join('.')
 }
 
@@ -51,7 +51,7 @@ function isDigit(c: string): boolean { return c.length === 1 && c >= '0' && c <=
  * one ("5" is not in "2025", "1.2" is not in "11.25"). A decimal mark touching the match counts as part of the longer number only
  * when a digit is on its far side, so "5." and "5, 6" still find the 5. Text and value are compared as normalizeFigure leaves them.
  */
-export function foundIn(value: string, text: string): boolean {
+function foundIn(value: string, text: string): boolean {
   let v = normalizeFigure(value)
   if (v.length === 0 || v === '-') { return false }
   let t = normalizeFigure(text)
@@ -69,7 +69,7 @@ export function foundIn(value: string, text: string): boolean {
 }
 
 /** "https://www.cbr.ru/currency_base/daily/" -> "cbr.ru" */
-export function domainOf(url: string): string {
+function domainOf(url: string): string {
   let rest = url
   let scheme = rest.indexOf('://')
   if (scheme >= 0) { rest = rest.substring(scheme + 3) }
@@ -83,7 +83,7 @@ export function domainOf(url: string): string {
   return rest
 }
 
-export class LiveReading {
+class LiveReading {
   /** One entry per label position (LIVE_MAX_LABELS), '' where nothing was accepted or asked. */
   values: string[] = ['', '', '']
   /** Index into the results of the one the first accepted figure came from, -1 when none. */
@@ -100,7 +100,7 @@ function oneLine(value: string): string {
 }
 
 /** Reads the model's "<label>|<result>|<value>" lines against the real results. */
-export function readExtraction(reply: string, asked: number[], hits: SearchHit[]): LiveReading {
+function readExtraction(reply: string, asked: number[], hits: SearchHit[]): LiveReading {
   let reading = new LiveReading()
   for (let raw of reply.split('\n')) {
     let parts = raw.trim().split('|')
@@ -126,7 +126,7 @@ export function readExtraction(reply: string, asked: number[], hits: SearchHit[]
 function pad2(n: number): string { return n < 10 ? '0' + n.toString() : n.toString() }
 
 /** The answer the program splits; `clock` is "HH:MM:SS". An error answer when nothing was accepted. */
-export function formatAnswer(reading: LiveReading, hits: SearchHit[], clock: string): string {
+function formatAnswer(reading: LiveReading, hits: SearchHit[], clock: string): string {
   if (reading.accepted === 0 || reading.source < 0) {
     return 'error: the figures were not in the search results' + (reading.rejected > 0 ? ' (the model gave ' + reading.rejected.toString() + ' that were not)' : '')
   }
@@ -149,73 +149,18 @@ function promptFor(labels: string[], asked: number[], hits: SearchHit[]): string
 /** How long the model on the phone has, behind what it is already writing: 200 tokens, slower than the cloud's 15 s. */
 const LOCAL_LIVE_MS: number = 60000
 
-/** One plain, non-streaming call with its own connection (DeepSeekEngine keeps one set of state and may be busy). null when it did not answer. */
-async function askModel(system: string, user: string): Promise<string | null> {
-  if (!settings.hasApiKey()) { return null }
-  let client = http.createHttp()
-  try {
-    let messages: Record<string, Object>[] = []
-    let sys: Record<string, Object> = {}
-    sys['role'] = 'system'
-    sys['content'] = system
-    messages.push(sys)
-    let usr: Record<string, Object> = {}
-    usr['role'] = 'user'
-    usr['content'] = user
-    messages.push(usr)
-    let thinking: Record<string, Object> = {}
-    thinking['type'] = 'disabled'
-    let payload: Record<string, Object> = {}
-    payload['model'] = settings.getModel()
-    payload['messages'] = messages
-    payload['stream'] = false
-    payload['thinking'] = thinking
-    payload['temperature'] = 0
-    payload['max_tokens'] = 200
-    let resultText = ''
-    if (settings.useLocalModel()) {
-      resultText = await localChatBodyWithin(payload, LOCAL_LIVE_MS)
-    } else {
-      let headers: Record<string, string> = {}
-      headers['Content-Type'] = 'application/json'
-      headers['Authorization'] = 'Bearer ' + settings.getApiKey()
-      let response = await client.request(settings.getBaseUrl() + '/chat/completions', {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(payload),
-        connectTimeout: 5000,
-        readTimeout: 15000
-      })
-      if ((response.responseCode as number) !== 200) { return null }
-      resultText = response.result as string
-    }
-    let parsed = JSON.parse(resultText) as Record<string, Object>
-    let choices = parsed['choices'] as Object[]
-    let message = (choices[0] as Record<string, Object>)['message'] as Record<string, Object>
-    let content = message['content']
-    return typeof content === 'string' ? content as string : null
-  } catch (_e) {
-    return null
-  } finally {
-    try { client.destroy() } catch (_e2) {}
-  }
-}
-
 /**
  * A program may call Vera.Live.fetch from a ticker, a refined or model-written section or a chat widget, and each call is one search
  * and one model request: the same query and labels asked again within LIVE_REUSE_MS get the answer already read, not another pair of calls.
  * Only answers that were read are kept; an error is tried again.
  */
-export const LIVE_REUSE_MS: number = 30000
+const LIVE_REUSE_MS: number = 30000
 const LIVE_KEPT: number = 20
 class LiveAnswer {
   at: number = 0
   text: string = ''
 }
-let liveAnswers: Map<string, LiveAnswer> = new Map<string, LiveAnswer>()
-
-/** Forgets the answers kept, for the host checks. */
-export function resetLiveAnswers(): void { liveAnswers = new Map<string, LiveAnswer>() }
+const liveAnswers: Map<string, LiveAnswer> = new Map<string, LiveAnswer>()
 
 /** The answer to one `Vera.Live.fetch` call. Never throws. */
 export async function liveFetch(params: Map<string, string>): Promise<string> {
@@ -243,7 +188,11 @@ export async function liveFetch(params: Map<string, string>): Promise<string> {
     return 'error: ' + found.error
   }
   let modelStart = Date.now()
-  let reply = await askModel(SYSTEM, promptFor(labels, asked, found.hits))
+  let input = inferencePrompt(SYSTEM, promptFor(labels, asked, found.hits))
+  let options = new InferenceOptions(200)
+  options.temperature = 0
+  // Live sends the same thinking block even to non-DeepSeek models.
+  let reply = settings.hasApiKey() ? await completeLlmRequest(input, options, LOCAL_LIVE_MS, 15000, 'deepseek') : null
   let modelMs = Date.now() - modelStart
   if (reply === null) {
     hilog.info(DOMAIN, 'VERA', 'VERA-LIVE query="' + query + '" hits=' + found.hits.length.toString() + ' model gave no answer searchMs=' + searchMs.toString())

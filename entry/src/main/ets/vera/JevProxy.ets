@@ -37,12 +37,12 @@
  * the same numbers mean the same thing.
  */
 
-import { OperationCancellation, throwIfCancelled, cancellationError } from './OperationCancellation'
-import { requestWithCancellation } from './VeraWebSearch'
-import { http } from '@kit.NetworkKit'
+import { OperationCancellation, throwIfCancelled } from './OperationCancellation'
+import { CloudChatCompletions, CloudCompletionSettings, CloudHttpError } from './CloudChatCompletions'
 import { noteService, SERVICE_JEV } from './ServiceHealth'
-import { settings } from './SettingsStore'
-import { SelectorCall, selectorUsage } from './SelectorMetrics'
+import { cloudCompletionSettings } from './SettingsStore'
+import { SelectorCall, selectorCloudUsage } from './SelectorMetrics'
+import { inferencePrompt, InferenceOptions, InferenceSuffix, TokenLogprob, CompletionUsage } from './codewriter/inference/InferenceServer'
 
 const LETTERS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 // How many alternative tokens to ask for at the decision point. 20 covers A..F
@@ -58,16 +58,6 @@ const READ_TIMEOUT: number = 20000
 // burst (correctness intact), too high a limit just re-earns 429s. 4 on dashscope
 // stays under the burst ceiling in practice.
 const JEV_CONCURRENCY: number = 4
-
-class TokenProb {
-  token: string = ''
-  logprob: number = 0
-}
-
-class CloudPick {
-  content: string = ''
-  tokenProbs: TokenProb[] = []
-}
 
 class QAnswer {
   key: string = ''
@@ -107,7 +97,7 @@ function firstLetter(token: string): string {
  * there was anything to sum, or an empty record when there was not (the caller
  * then falls back to argmax with confidence 1.0).
  */
-function letterProbs(probs: TokenProb[], letters: string[]): Record<string, number> {
+function letterProbs(probs: TokenLogprob[], letters: string[]): Record<string, number> {
   let weights: Record<string, number> = {}
   let allowed: Record<string, boolean> = {}
   for (let l of letters) {
@@ -130,260 +120,55 @@ function letterProbs(probs: TokenProb[], letters: string[]): Record<string, numb
   return out
 }
 
-/**
- * The top-token logprobs, across the provider shapes that matter. OpenAI returns
- * choices[0].logprobs.content[0].top_logprobs (a list of {token, logprob}); some
- * OpenAI-compatible providers return choices[0].logprobs.top_logprobs instead,
- * as either the same list-of-dicts shape or the older per-token map shape
- * ({token: logprob}). All three are normalised into a flat TokenProb list. []
- * when the provider returned no logprobs at all.
- */
-function appendTokenProbs(arr: Object[], out: TokenProb[]): void {
-  for (let entryObj of arr) {
-    let entry = entryObj as Record<string, Object>
-    let tok = entry['token']
-    if (tok !== undefined && tok !== null && typeof tok === 'string') {
-      let lp = entry['logprob']
-      let tp = new TokenProb()
-      tp.token = tok as string
-      tp.logprob = (lp !== undefined && lp !== null && typeof lp === 'number') ? lp as number : 0
-      out.push(tp)
-    } else {
-      // Older map shape: the entry itself maps token -> logprob.
-      let keys = Object.keys(entry)
-      for (let k of keys) {
-        let v = entry[k]
-        if (v !== undefined && v !== null && typeof v === 'number') {
-          let tp = new TokenProb()
-          tp.token = k
-          tp.logprob = v as number
-          out.push(tp)
-        }
-      }
-    }
-  }
-}
+/** Rejections apply only to the endpoint and model that received the probe. */
+let rejectedLogprobsModels: Set<string> = new Set<string>()
 
-function extractTopLogprobs(logprobsObj: Record<string, Object>): TokenProb[] {
-  let out: TokenProb[] = []
-  let content = logprobsObj['content']
-  if (content instanceof Array) {
-    let arr = content as Object[]
-    if (arr.length > 0) {
-      let first = arr[0] as Record<string, Object>
-      let tl = first['top_logprobs']
-      if (tl instanceof Array) {
-        appendTokenProbs(tl as Object[], out)
-      }
-    }
-  }
-  if (out.length > 0) { return out }
-  let tl2 = logprobsObj['top_logprobs']
-  if (tl2 instanceof Array) {
-    appendTokenProbs(tl2 as Object[], out)
-  }
-  return out
-}
-
-function parseChoice(cloud: Record<string, Object>): CloudPick {
-  let out = new CloudPick()
-  let choices = cloud['choices']
-  if (!(choices instanceof Array)) { return out }
-  let arr = choices as Object[]
-  if (arr.length === 0) { return out }
-  let choice = arr[0] as Record<string, Object>
-  let messageRaw = choice['message']
-  if (messageRaw !== null && messageRaw !== undefined) {
-    let message = messageRaw as Record<string, Object>
-    let c = message['content']
-    if (typeof c === 'string') { out.content = c }
-  }
-  let lpRaw = choice['logprobs']
-  if (lpRaw !== null && lpRaw !== undefined) {
-    let lp = lpRaw as Record<string, Object>
-    out.tokenProbs = extractTopLogprobs(lp)
-  }
-  return out
-}
-
-function buildMessages(state: string, userText: string): Record<string, Object>[] {
-  let systemText = 'You are a decision selector. Pick exactly one option by its letter. Reply with only the letter.'
-  if (state.length > 0) { systemText = state + '\n\n' + systemText }
-  let sys: Record<string, Object> = {}
-  sys['role'] = 'system'
-  sys['content'] = systemText
-  let usr: Record<string, Object> = {}
-  usr['role'] = 'user'
-  usr['content'] = userText
-  let arr: Record<string, Object>[] = []
-  arr.push(sys)
-  arr.push(usr)
-  return arr
-}
-
-/**
- * Set true once a cloud call comes back rejected for sending logprobs -- dashscope's
- * deepseek-v4-flash answers 400 "The parameters `logprobs` is not supported". Once
- * seen, subsequent calls omit logprobs and rely on the argmax-on-text fallback.
- * Not reset per call: the provider does not change within a session, and re-probing
- * every call would only re-earn the 400. It IS reset when the model changes
- * (resetLogprobsProbe, called from the model picker and the apiModel launch param),
- * because whether logprobs is supported is per model, not per provider: glm-5.2 on
- * the same dashscope endpoint returns logprobs fine, so switching to it should
- * re-probe rather than inherit the rejection a deepseek model earned.
- */
-let logprobsRejected: boolean = false
-
-/**
- * Drop the cached logprobs-rejection so the next proxy call probes logprobs again.
- * Call this whenever the model changes: support is per model (glm-5.2 supports
- * logprobs on dashscope, deepseek-v4-flash does not), so a rejection earned under
- * one model must not suppress logprobs under another.
- */
 export function resetLogprobsProbe(): void {
-  logprobsRejected = false
+  // In-flight probes retain the old set, so a late reply cannot undo the reset.
+  rejectedLogprobsModels = new Set<string>()
   console.info('VERA-JEVPROXY logprobs probe reset (model changed)')
 }
 
-class CloudReply {
-  status: number = 0
-  bodyText: string = ''
-}
-
-function buildPayload(model: string, messages: Record<string, Object>[], withLogprobs: boolean): string {
-  let payload: Record<string, Object> = {}
-  payload['model'] = model
-  payload['messages'] = messages
-  payload['temperature'] = 0
-  payload['max_tokens'] = 5
-  payload['stream'] = false
-  if (withLogprobs) {
-    payload['logprobs'] = true
-    payload['top_logprobs'] = TOP_LOGPROBS
-  }
-  // Thinking off for a fast letter pick, mirroring DeepSeekEngine.buildBody's
-  // dialect discipline: `thinking` is DeepSeek-only, `enable_thinking` is the
-  // dashscope/glm switch; endpoints that know neither ignore it.
-  if (settings.cloudIsDeepSeek()) {
-    let thinking: Record<string, Object> = {}
-    thinking['type'] = 'disabled'
-    payload['thinking'] = thinking
-  } else {
-    payload['enable_thinking'] = false
-  }
-  return JSON.stringify(payload)
-}
-
-async function sendCloud(base: string, cloudKey: string, payloadJson: string,
-    cancellation?: OperationCancellation, metrics?: SelectorCall): Promise<CloudReply> {
-  throwIfCancelled(cancellation)
-  let reply = new CloudReply()
+/** Keep Jev's logprobs probe and accounting separate from shared rate-limit retries. */
+async function cloudPick(client: CloudChatCompletions, config: CloudCompletionSettings, state: string, user: string,
+    cancellation?: OperationCancellation, metrics?: SelectorCall): Promise<InferenceSuffix | undefined> {
+  let system = 'You are a decision selector. Pick exactly one option by its letter. Reply with only the letter.'
+  if (state.length > 0) { system = state + '\n\n' + system }
+  let input = inferencePrompt(system, user)
+  let options = new InferenceOptions(5)
+  options.temperature = 0
+  let rejected = rejectedLogprobsModels
+  let probeKey = JSON.stringify([config.base, config.model])
   try {
-    let header: Record<string, string> = {}
-    header['Content-Type'] = 'application/json'
-    header['Authorization'] = 'Bearer ' + cloudKey
-    let url = base
-    while (url.length > 0 && url.charAt(url.length - 1) === '/') {
-      url = url.substring(0, url.length - 1)
-    }
-    url = url + '/chat/completions'
-    if (metrics !== undefined) { metrics.requests++ }
-    let response = await requestWithCancellation(url, {
-      method: http.RequestMethod.POST,
-      header: header,
-      extraData: payloadJson,
-      expectDataType: http.HttpDataType.STRING,
-      connectTimeout: CONNECT_TIMEOUT,
-      readTimeout: READ_TIMEOUT
-    }, cancellation)
-    if (metrics !== undefined) {
-      let payload = JSON.parse(payloadJson) as Record<string, Object>
-      selectorUsage(metrics, String(response.result), response.responseCode as number, base, payload['model'] as string)
-    }
-    throwIfCancelled(cancellation)
-    reply.status = response.responseCode as number
-    reply.bodyText = String(response.result)
+    return await client.completeBuffered(input, options, cancellation, {
+      topLogprobs: rejected.has(probeKey) ? 0 : TOP_LOGPROBS,
+      retryWithoutLogprobs: (error: CloudHttpError): boolean => {
+        if (error.detail.indexOf('logprobs') < 0) { return false }
+        rejected.add(probeKey)
+        return true
+      },
+      onAttempt: (): void => { if (metrics !== undefined) { metrics.requests++ } },
+      onResponse: (status: number, usage: CompletionUsage | undefined): void => {
+        if (metrics !== undefined) { selectorCloudUsage(metrics, usage, status, config.base, config.model) }
+      }
+    })
   } catch (e) {
     throwIfCancelled(cancellation)
-    if ((e as Error).name === 'OperationCancelledError') { throw (e as Error) }
-    console.warn('VERA-JEVPROXY cloud failed: ' + (e as Error).message)
-    if (metrics !== undefined) { metrics.partial = true }
-    reply.status = 0
-    reply.bodyText = ''
-  }
-  return reply
-}
-
-/**
- * One short chat-completions call. Tries logprobs first (for calibrated
- * confidence); if the provider rejects logprobs, retries without them and the
- * caller's argmax-on-text fallback supplies the pick at confidence 1.0. Retries
- * on 429 (dashscope's burst rate limit when many questions fire at once) with a
- * short backoff. Never throws; {} on any failure.
- */
-async function cloudPick(base: string, model: string, cloudKey: string,
-    messages: Record<string, Object>[], cancellation?: OperationCancellation,
-    metrics?: SelectorCall): Promise<Record<string, Object>> {
-  throwIfCancelled(cancellation)
-  let withLogprobs = !logprobsRejected
-  let payload = buildPayload(model, messages, withLogprobs)
-  let reply = await sendCloud(base, cloudKey, payload, cancellation, metrics)
-  throwIfCancelled(cancellation)
-  if (reply.status === 400 && reply.bodyText.indexOf('logprobs') >= 0) {
-    logprobsRejected = true
-    payload = buildPayload(model, messages, false)
-    reply = await sendCloud(base, cloudKey, payload, cancellation, metrics)
-    throwIfCancelled(cancellation)
-  }
-  let backoff = 500
-  for (let attempt = 0; attempt < 3 && reply.status === 429; attempt++) {
-    throwIfCancelled(cancellation)
-    await sleep(backoff, cancellation)
-    throwIfCancelled(cancellation)
-    backoff *= 2
-    reply = await sendCloud(base, cloudKey, payload, cancellation, metrics)
-    throwIfCancelled(cancellation)
-  }
-  if (reply.status !== 200) {
-    if (reply.bodyText.length > 0) {
-      console.warn('VERA-JEVPROXY cloud ' + reply.status.toString() + ' ' + reply.bodyText.substring(0, 300))
+    if ((e as Error).name === 'OperationCancelledError') { throw e as Error }
+    if (e instanceof CloudHttpError) {
+      if (e.detail.length > 0) {
+        console.warn('VERA-JEVPROXY cloud ' + e.status.toString() + ' ' + e.detail.substring(0, 300))
+      }
+    } else {
+      if (metrics !== undefined) { metrics.partial = true }
+      console.warn('VERA-JEVPROXY cloud failed: ' + (e as Error).message)
     }
-    return {}
+    return undefined
   }
-  try {
-    return JSON.parse(reply.bodyText) as Record<string, Object>
-  } catch (_e) {
-    console.warn('VERA-JEVPROXY non-JSON reply: ' + reply.bodyText.substring(0, 300))
-    return {}
-  }
-}
-
-function sleep(ms: number, cancellation?: OperationCancellation): Promise<void> {
-  throwIfCancelled(cancellation)
-  return new Promise<void>((resolve, reject): void => {
-    let settled = false
-    let unsubscribe = (): void => {}
-    let timer = setTimeout((): void => {
-      if (settled) { return }
-      settled = true
-      unsubscribe()
-      resolve()
-    }, ms)
-    if (cancellation !== undefined) {
-      unsubscribe = cancellation.onCancel((): void => {
-        if (settled) { return }
-        settled = true
-        clearTimeout(timer)
-        reject(cancellationError())
-        unsubscribe()
-      })
-      if (settled) { unsubscribe() }
-    }
-  })
 }
 
 async function answerQuestion(key: string, q: Record<string, Object>, state: string,
-    base: string, model: string, cloudKey: string, cancellation?: OperationCancellation,
+    client: CloudChatCompletions, config: CloudCompletionSettings, cancellation?: OperationCancellation,
     metrics?: SelectorCall): Promise<QAnswer> {
   throwIfCancelled(cancellation)
   let ans = new QAnswer()
@@ -399,17 +184,16 @@ async function answerQuestion(key: string, q: Record<string, Object>, state: str
       // composer's readNoulProbability (values[1] is the branch taken when the
       // probability clears the threshold).
       let userText = instructions + '\nReply with a single letter: A for yes, B for no. Nothing else.'
-      let cloud = await cloudPick(base, model, cloudKey, buildMessages(state, userText), cancellation, metrics)
-      if (Object.keys(cloud).length === 0) { return ans }
+      let pick = await cloudPick(client, config, state, userText, cancellation, metrics)
       throwIfCancelled(cancellation)
-      let pick = parseChoice(cloud)
+      if (pick === undefined) { return ans }
       let letters: string[] = ['A', 'B']
-      let probs = letterProbs(pick.tokenProbs, letters)
+      let probs = letterProbs(pick.tokenProbs ?? [], letters)
       if (Object.keys(probs).length > 0) {
         ans.noul = probs['A']
         ans.validNoul = true
       } else {
-        let letter = firstLetter(pick.content)
+        let letter = firstLetter(pick.text ?? '')
         ans.validNoul = letter === 'A' || letter === 'B'
         ans.noul = letter === 'A' ? 1.0 : 0.0
       }
@@ -427,10 +211,10 @@ async function answerQuestion(key: string, q: Record<string, Object>, state: str
         let desc = criteria[criteriaKeys[i]]
         lines.push(letters[i] + ') ' + criteriaKeys[i] + ' — ' + (desc !== undefined ? desc : ''))
       }
-      let cloud = await cloudPick(base, model, cloudKey, buildMessages(state, lines.join('\n')), cancellation, metrics)
+      let pick = await cloudPick(client, config, state, lines.join('\n'), cancellation, metrics)
       throwIfCancelled(cancellation)
-      let pick = parseChoice(cloud)
-      let probs = letterProbs(pick.tokenProbs, letters)
+      if (pick === undefined) { return ans }
+      let probs = letterProbs(pick.tokenProbs ?? [], letters)
       if (Object.keys(probs).length > 0) {
         let best = letters[0]
         let bestP = probs[best]
@@ -443,7 +227,7 @@ async function answerQuestion(key: string, q: Record<string, Object>, state: str
       } else {
         // No logprobs: trust the text, mark fully confident so the caller's
         // threshold gates it the same way.
-        let letter = firstLetter(pick.content)
+        let letter = firstLetter(pick.text ?? '')
         let idx = letters.indexOf(letter)
         if (idx >= 0) {
           ans.choice = criteriaKeys[idx]
@@ -474,16 +258,17 @@ function emptyAnswersBody(): string {
  * noted through ServiceHealth so the Generate UI's service chip reflects them.
  */
 export async function askJevViaCloud(body: string, cancellation?: OperationCancellation,
-    metrics?: SelectorCall): Promise<string> {
+    metrics?: SelectorCall, cloud?: CloudCompletionSettings): Promise<string> {
   throwIfCancelled(cancellation)
-  let cloudKey = settings.getApiKey()
-  if (cloudKey.length === 0) {
+  // The selector proxy reads cloud logprobs even when the writer is on-device.
+  let config = cloud === undefined ? cloudCompletionSettings(CONNECT_TIMEOUT, READ_TIMEOUT) :
+    new CloudCompletionSettings(cloud.base, cloud.key, cloud.model, cloud.provider, cloud.reasoningEffort,
+      cloud.thinkingDialect, CONNECT_TIMEOUT, READ_TIMEOUT)
+  if (config.key.length === 0) {
     if (metrics === undefined) { noteService(SERVICE_JEV, false, 'no cloud key for Jev proxy') }
     return ''
   }
-  let base = settings.getBaseUrl()
-  // The selector proxy reads logprobs off the cloud model; the model on the phone does not stand in for it.
-  let model = settings.getCloudModel()
+  let client = new CloudChatCompletions(config)
   let root: Record<string, Object>
   try {
     root = JSON.parse(body) as Record<string, Object>
@@ -514,7 +299,7 @@ export async function askJevViaCloud(body: string, cancellation?: OperationCance
       cursor++
       if (i >= keys.length) { return }
       let q = questions[keys[i]] as Record<string, Object>
-      results[i] = await answerQuestion(keys[i], q, state, base, model, cloudKey, cancellation, metrics)
+      results[i] = await answerQuestion(keys[i], q, state, client, config, cancellation, metrics)
       throwIfCancelled(cancellation)
     }
   }
@@ -541,7 +326,7 @@ export async function askJevViaCloud(body: string, cancellation?: OperationCance
     }
     answers[ans.key] = entry
   }
-  console.info('VERA-JEVPROXY batch model=' + model + ' questions=' + results.length.toString() +
+  console.info('VERA-JEVPROXY batch model=' + config.model + ' questions=' + results.length.toString() +
     ' calibrated=' + calibrated.toString() + ' elapsedMs=' + (Date.now() - batchStart).toString())
   if (metrics === undefined) { noteService(SERVICE_JEV, Object.keys(answers).length === keys.length) }
   let wrapper: Record<string, Object> = {}

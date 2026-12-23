@@ -7,8 +7,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {loadVera} = require('./codeask-test-loader')
 const S = loadVera('agent/AgentSurface')
+const {surfaceLanguage, worldLanguage, WORLD_COMPONENTS} = loadVera('codewriter/stages/program/ProgramLanguage')
+const {asksFor3D} = loadVera('Asks3D')
 const {AgentHost} = loadVera('agent/AgentHost')
-const route = loadVera('agent/VeraBuildRoute')
+const route = loadVera('workflows/InitialProgramWorkflow')
+const {prepareScreen, resumeScreen} = loadVera('workflows/InitialProgramBuild')
 const {AgentRequest} = loadVera('agent/VeraAgent')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {playSurface} = loadVera('VeraSurfacePlay')
@@ -95,10 +98,10 @@ assert.equal(S.parseSurfaceBrief('{"surface": "whole", "engine": "3d", "title": 
 assert.equal(S.parseSurfaceBrief('{"surface": "part", "engine": "world", "scene": "a wheel"}').engine, S.ENGINE_FLAT, 'a part is never a world')
 assert.equal(S.parseSurfaceBrief('{"surface": "none", "engine": "world"}').engine, S.ENGINE_FLAT)
 assert.ok(S.SURFACE_CLASSIFY_PROMPT.includes('"engine": "flat" | "world"'), 'the plan model is asked for the engine')
-assert.deepEqual(S.WORLD_COMPONENTS, ['AppTheme', 'World', 'Column', 'Row', 'Text', 'Header', 'Button', 'ActionBar'])
+assert.deepEqual(WORLD_COMPONENTS, ['AppTheme', 'World', 'Column', 'Row', 'Text', 'Header', 'Button', 'ActionBar'])
 
 // The language: the catalogue is the surface's few components and std/gfx, the guide replaces the screen-composition advice.
-const system = S.surfaceLanguage(language, guide)
+const system = surfaceLanguage(language, guide)
 assert.ok(system.includes('ui.Surface(style, width, height, draw, frame, pointer)') && system.includes('gfx.polygon(points, color)'))
 assert.ok(system.includes('FULL-CANVAS APPS') && system.includes('Clock -- time.') && system.includes('Syntax rules:'))
 assert.ok(!system.includes('ui.Hero(') && !system.includes('Use ui.Hero when'), 'no catalogue or advice for screens of sections')
@@ -107,7 +110,7 @@ assert.equal(S.sourceIn('```vera\nabc\n```\ntrailing'), 'abc')
 assert.equal(S.sourceIn('abc'), 'abc')
 
 // The 3D language: the World's components and std/scene, with the world guide in place of the screen-composition advice.
-const worldSystem = S.worldLanguage(language, worldGuide)
+const worldSystem = worldLanguage(language, worldGuide)
 assert.ok(worldSystem.includes('ui.World(') && worldSystem.includes('scene.die(') && worldSystem.includes('scene.Event'))
 assert.ok(worldSystem.includes('3D WORLD APPS') && worldSystem.includes('Clock -- time.') && worldSystem.includes('Syntax rules:'))
 assert.ok(!worldSystem.includes('ui.Surface(style') && !worldSystem.includes('gfx.polygon(') && !worldSystem.includes('ui.Hero('),
@@ -153,14 +156,14 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
   let host = mockHost({brief, code: ['```vera\n' + example + '\n```']})
   const game = request('a game where I catch falling stars')
   let outcome
-  if (route.prepareScreen) {
-    const prepared = await route.prepareScreen(game, host)
+  if (prepareScreen) {
+    const prepared = await prepareScreen(game, host)
     assert.equal(prepared.phase, 'surface')
     assert.equal(prepared.agent, null)
     assert.equal(host.calls.code.length, 0)
-    outcome = await route.resumeScreen(prepared, host)
+    outcome = await resumeScreen(prepared, host)
   } else {
-    outcome = await route.buildScreen(game, host)
+    outcome = await route.initialProgramWorkflow.run(game, host)
   }
   assert.equal(outcome.kind, route.OUTCOME_AGENT, 'the game is served')
   assert.equal(outcome.agent.source, example)
@@ -174,14 +177,14 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
   const broken = example.replace('let dt: number = math.min(elapsedMs, 50) / 1000;', 'let dt: number = math.min(elapsedMs, 50) / 1000 + nope;')
   const edit = '<<<<<<< SEARCH\n  let dt: number = math.min(elapsedMs, 50) / 1000 + nope;\n=======\n  let dt: number = math.min(elapsedMs, 50) / 1000;\n>>>>>>> REPLACE'
   host = mockHost({brief, code: [broken, edit]})
-  outcome = await route.buildScreen(request('a game where I catch falling stars'), host)
+  outcome = await route.initialProgramWorkflow.run(request('a game where I catch falling stars'), host)
   assert.equal(outcome.kind, route.OUTCOME_AGENT, 'the repaired game is served')
   assert.equal(outcome.agent.source, example)
   assert.match(outcome.agent.note, /1 repair round/)
 
   // Nothing that plays: written twice (the second with thinking), then not built, and the agent is not asked.
   host = mockHost({brief, code: [still, 'no edits', 'no edits', still, 'no edits', 'no edits']})
-  outcome = await route.buildScreen(request('a game where I catch falling stars'), host)
+  outcome = await route.initialProgramWorkflow.run(request('a game where I catch falling stars'), host)
   assert.equal(outcome.kind, route.OUTCOME_NOT_BUILT)
   assert.match(outcome.reason, /not built \(.*\) in 2 attempt/)
   assert.deepEqual(host.calls.code.filter(c => !c.repair).map(c => c.think), [false, true], 'the second program is written with thinking on')
@@ -190,40 +193,40 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
   // The model says it is not a game: the agent builds it, as before.
   host = mockHost({brief: JSON.stringify({surface: false, title: '', design: ''}), code: []})
   const told = request('score keeper for a board game')
-  outcome = await route.buildScreen(told, host)
+  outcome = await route.initialProgramWorkflow.run(told, host)
   assert.equal(told.agent.sceneAllowed, false, 'a "no" keeps the plan from making a scene')
   assert.deepEqual(host.calls.plan.slice(0, 2), ['surface', 'needs'], 'a "no" goes on to the agent\'s plan')
   assert.ok(host.calls.code.every(c => !c.system.includes('FULL-CANVAS APPS')), 'and the game writer is not asked')
 
   // Part of the screen is drawn: the agent builds it, and its plan is told of the scene.
   host = mockHost({brief: JSON.stringify({surface: 'part', title: '', design: '', scene: 'a roulette wheel the ball lands on'}), code: []})
-  outcome = await route.buildScreen(request('virtual casino roulette: bets and the bank are forms, with the wheel and ball animated'), host)
+  outcome = await route.initialProgramWorkflow.run(request('virtual casino roulette: bets and the bank are forms, with the wheel and ball animated'), host)
   assert.deepEqual(host.calls.plan.slice(0, 2), ['surface', 'needs'], 'a part goes on to the agent\'s plan')
   assert.match(host.calls.needsUser, /need of type scene: a roulette wheel the ball lands on/)
   assert.ok(host.calls.code.every(c => !c.system.includes('FULL-CANVAS APPS')), 'and the game writer is not asked')
 
   // No game words: not even asked. No guide on the host, or switched off: not asked either.
   host = mockHost({brief, code: []})
-  await route.buildScreen(request('a to-do list'), host)
+  await route.initialProgramWorkflow.run(request('a to-do list'), host)
   assert.equal(host.calls.plan[0], 'needs')
   host = mockHost({brief, code: []}); host.surfaceGuide = ''
-  await route.buildScreen(request('tank battle'), host)
+  await route.initialProgramWorkflow.run(request('tank battle'), host)
   assert.equal(host.calls.plan[0], 'needs')
   S.setSurfaceRouteEnabled(false)
   host = mockHost({brief, code: []})
-  await route.buildScreen(request('tank battle'), host)
+  await route.initialProgramWorkflow.run(request('tank battle'), host)
   assert.equal(host.calls.plan[0], 'needs')
   S.setSurfaceRouteEnabled(true)
 
   // A chat widget is never a game screen.
   host = mockHost({brief, code: []})
-  await route.buildScreen(Object.assign(new route.RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt: 'tank battle', widget: true})}), host)
+  await route.initialProgramWorkflow.run(Object.assign(new route.RouteRequest(), {agent: Object.assign(new AgentRequest(), {prompt: 'tank battle', widget: true})}), host)
   assert.equal(host.calls.plan[0], 'needs')
 
   // A 3D request: designed with engine world, written on a ui.World from the world guide, played on the host's physics, served.
   const worldBrief = JSON.stringify({surface: 'whole', engine: 'world', title: 'Dice', design: 'Two dice thrown on a table; the total shows.'})
   host = mockHost({brief: worldBrief, code: ['```vera\n' + worldDice + '\n```']})
-  outcome = await route.buildScreen(request('3D dice game'), host)
+  outcome = await route.initialProgramWorkflow.run(request('3D dice game'), host)
   assert.equal(outcome.kind, route.OUTCOME_AGENT, 'the 3D app is served')
   assert.equal(outcome.agent.source, worldDice.trim())
   assert.ok(outcome.agent.vbc2.length > 0)
@@ -240,7 +243,7 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
   assert.match(S.checkWorldProgram(unread), /^\d+:1 P0007 /)
   const fix = '<<<<<<< SEARCH\n  return state;\n}\n\nfunction view\n=======\n  return {throws: state.throws, read: state.throws, total: total, faces: faces};\n}\n\nfunction view\n>>>>>>> REPLACE'
   host = mockHost({brief: worldBrief, code: [unread, fix]})
-  outcome = await route.buildScreen(request('3D dice game'), host)
+  outcome = await route.initialProgramWorkflow.run(request('3D dice game'), host)
   assert.equal(outcome.kind, route.OUTCOME_AGENT, 'the repaired 3D app is served')
   assert.equal(outcome.agent.source, worldDice.trim())
   assert.match(outcome.agent.note, /1 repair round/)
@@ -248,18 +251,18 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
 
   // A flat game written for a 3D brief does not pass: a 3D program must show a ui.World.
   host = mockHost({brief: worldBrief, code: [example, 'no edits', 'no edits', example, 'no edits', 'no edits']})
-  outcome = await route.buildScreen(request('3D dice game'), host)
+  outcome = await route.initialProgramWorkflow.run(request('3D dice game'), host)
   assert.equal(outcome.kind, route.OUTCOME_NOT_BUILT)
   assert.match(outcome.reason, /^world "Dice": not built/)
 
   // Without "3D" in the request, a world brief is written flat: dice, planets or a tower may well be wanted in 2D. The
   // classifier is told which, and the host holds to it whatever it answers.
   for (const p of ['3D dice game', 'a 3d solar system', 'three-dimensional tower', '三维骰子', '3D骰子', 'dice in 3 d', 'a 3-dimensional cube I can spin',
-    '3 dimensional maze', 'threedimensional planets', 'a 3D game with a 3D-printed look']) assert.ok(S.asksFor3D(p), p + ' asks for 3D')
+    '3 dimensional maze', 'threedimensional planets', 'a 3D game with a 3D-printed look']) assert.ok(asksFor3D(p), p + ' asks for 3D')
   for (const p of ['dice game', 'solar system', 'knock down the tower', 'roll five dice', '3Dish', 'a d3 roller', 'roll 3d6 for my stats', 'roll 3 d20', '3D6 damage',
-    'track my 3D-printer filament', 'log my 3D printing jobs', 'a list of 3D printed parts', 'a 13-dimensional table']) assert.ok(!S.asksFor3D(p), p + ' does not')
+    'track my 3D-printer filament', 'log my 3D printing jobs', 'a list of 3D printed parts', 'a 13-dimensional table']) assert.ok(!asksFor3D(p), p + ' does not')
   host = mockHost({brief: worldBrief, code: ['```vera\n' + example + '\n```']})
-  outcome = await route.buildScreen(request('dice game'), host)
+  outcome = await route.initialProgramWorkflow.run(request('dice game'), host)
   assert.equal(outcome.kind, route.OUTCOME_AGENT)
   assert.ok(host.calls.code[0].system.includes('FULL-CANVAS APPS'), 'no 3D asked: written on a surface')
   assert.match(host.calls.surfaceUser, /does not ask for 3D: engine is "flat"/)
@@ -267,7 +270,7 @@ const brief = JSON.stringify({surface: true, title: 'Star Catch', design: 'Catch
 
   // No world guide on the host: the 3D brief is written flat, from the surface guide.
   host = mockHost({brief: worldBrief, code: ['```vera\n' + example + '\n```'], worldGuide: ''})
-  outcome = await route.buildScreen(request('3D dice game'), host)
+  outcome = await route.initialProgramWorkflow.run(request('3D dice game'), host)
   assert.equal(outcome.kind, route.OUTCOME_AGENT)
   assert.ok(host.calls.code[0].system.includes('FULL-CANVAS APPS'))
   assert.match(outcome.agent.note, /^surface "Dice"/)

@@ -31,13 +31,11 @@ Each request has a case ID and one production operation input.
 
 ```json
 [
-  {"id":"counter","input":{"entry":"buildScreen","prompt":"Make a counter."}},
-  {"id":"draw","input":{"entry":"program","prompt":"draw","program":{"language":"vera","maxOutputTokens":100}}}
+  {"id":"counter","input":{"entry":"buildScreen","prompt":"Make a counter."}}
 ]
 ```
 
-For `legacy-program`, supply only `input.generation.userPrompt`. The manifest
-indexes checkpoints by ID and digest. Each checkpoint stores the operation controls
+The manifest indexes checkpoints by ID and digest. Each checkpoint stores the operation controls
 from capture. The device receives them with the checkpoint in `/job`. Both targets
 reject different controls before replay and leave application settings unchanged.
 Replay checks request fingerprints, including planner instructions and selector
@@ -52,8 +50,7 @@ stay relative so identical copies have the same identity. Device builds require
 the loader and app project to use the same ETS root. Neither lock freezes
 follow-up model replies.
 
-Direct operation fixtures can exercise other real production entry points; a direct
-program response alone is not an accepted application.
+Operation fixtures can exercise other typed production workflows.
 
 ## Running
 
@@ -75,8 +72,12 @@ Capture can call live preparation services. Runs can call inference and response
 planning/Jev dependencies. They require explicit authorization/credentials; offline
 checks below do neither. Never put credentials into writer profiles or logs.
 
-Writer profiles select `pipelines` (`default`, `replacement-program`, `trained-model`, or illustration-only `compact-section`) independently from
-inference execution configuration. The default composition uses the same source decoder as the cloud application for code operations; conversation turns remain raw. The shared ETS `BenchmarkWriters.ets` selects actual application pipeline slots for both targets; `pipeline-runner.js` is only the host journal adapter. Tests may supply
+Writer profiles select `pipelines` (`default`, `trained-model`, or illustration-only `compact-section`) independently from
+inference execution configuration. The default composition uses the same source
+decoder as the cloud application. Each inference event records the prompt and
+options the executor actually received and links back to the typed request.
+The shared ETS `BenchmarkWriters.ets` selects application pipeline slots for both
+targets; `pipeline-runner.js` is only the host journal adapter. Tests may supply
 explicit typed slots and a fake server; there is no benchmark pipeline DSL.
 
 `writer.js` implements inference execution only (`prompt`, `options` → `suffix`).
@@ -84,8 +85,7 @@ All pipelines supply ordered messages and optional assistant prefill, with no tr
 mode or model control tokens. The supplied chat endpoint executor preserves ordered
 tool messages and per-call budgets/temperature/thinking, and explicitly rejects
 unsupported assistant prefill/constrained sampler controls. Other HTTP/native executors
-may support these without changing pipeline rendering. The replacement composition
-is an edit/repair output strategy, not an execution protocol. No implicit rewriting,
+may support these without changing pipeline rendering. No implicit rewriting,
 flattening, dropped prefill or fallback.
 The generic local chat transport reserves the full output allowance and rejects overflow. The trained llama-server executor rejects an input that fills context and caps generation to the remaining context, matching the upstream trained execution policy.
 No automatic retries, allowance multiplication or backend switching occur.
@@ -153,10 +153,10 @@ adapter choices are explicit inference controls. No hidden cloud fallback.
 - `writers/device-local-model.json`: actual native execution on the phone through
   upstream's queued llama.cpp implementation. The configured release must already
   be installed. All inference events are journaled via the relay; it does not infer.
-- `writers/host-local-model.json`: host llama-server using the same Qwen renderer and
-  explicit per-request LoRA scales. Configure the server with the release's base,
-  refine and repair files, context and alias; adapter IDs must match the profile.
-  The runner checks the model alias, context, single slot, and loaded adapter names.
+- `writers/host-local-model.json`: host llama-server using the same Qwen renderer.
+  Configure it with the installed release's base file, context and alias. The current
+  VERA v4 release has no adapters; for a release with adapters, their IDs must
+  match the profile. The runner checks the alias, context, slot count and adapters.
   Profiles do not download weights or switch global adapter scales.
 
 The `writers/host-default.json` profile instead runs the default prompt strategy against a small host model. These profiles are examples, not measured model baselines.

@@ -3,12 +3,12 @@
 const {AsyncLocalStorage} = require('node:async_hooks')
 const {loadVera} = require('./source-loader')
 const {CodeRequestRouter, codeScenario, codeRequestKind} = loadVera('codewriter/routing/CodeRequestRouter')
-const {promptCodeRequestPipelines} = loadVera('codewriter/routing/implementations/DefaultCodeRequestRouter')
+const {promptCodeWritingStages} = loadVera('codewriter/routing/implementations/DefaultCodeRequestRouter')
 const {FunctionBodiesRequest} = loadVera('codewriter/routing/CodeRequestRouter');const {FunctionBodiesRepairRequest} = loadVera('codewriter/routing/CodeRequestRouter')
-function observedCodewriter({id, server, log, temperature, pipelines = promptCodeRequestPipelines(), cancellation}) {
+function observedCodewriter({id, server, log, temperature, pipelines = promptCodeWritingStages(), cancellation}) {
   const scope = new AsyncLocalStorage()
   // Snapshot/wrap each named slot without a second request-dispatch registry in the observer.
-  const observedPipelines = Object.assign(new (loadVera('codewriter/routing/CodeRequestRouter').CodeRequestPipelines)(), pipelines)
+  const observedPipelines = Object.assign(new (loadVera('codewriter/routing/CodeRequestRouter').CodeWritingStages)(), pipelines)
   for (const slot of Object.keys(observedPipelines)) {
     const pipeline = observedPipelines[slot]
     if (!pipeline) continue

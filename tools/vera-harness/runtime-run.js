@@ -24,7 +24,7 @@ tap.install()
 const {loadVera} = require('./source-loader')
 const {settings} = loadVera('SettingsStore')
 Object.assign(settings, {hasExaKey: () => Boolean(process.env.EXA_API_KEY), getExaKey: () => process.env.EXA_API_KEY || '', hasApiKey: () => true,
-  getApiKey: () => process.env.ARKESTR_API_KEY || '', getBaseUrl: () => 'https://api.deepseek.com', getModel: () => 'deepseek-flash'})
+  getApiKey: () => process.env.ARKESTR_API_KEY || '', getBaseUrl: () => 'https://api.deepseek.com', getCloudModel: () => 'deepseek-flash'})
 const {findSource} = loadVera('VeraSourceFind')
 const {appSourceCalls} = loadVera('SourceAppCalls')
 const {liveNeed} = loadVera('LiveBlock')

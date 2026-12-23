@@ -28,6 +28,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { localJev } from './LocalJev'
 import { LOCAL_MODEL } from './LocalModelConfig'
+import { CloudCompletionSettings, CloudThinkingDialect } from './CloudChatCompletions'
 
 export const DEFAULT_DEEPSEEK_BASE_URL: string = 'https://api.deepseek.com'
 export const DEFAULT_DEEPSEEK_MODEL: string = 'deepseek-flash'
@@ -193,7 +194,7 @@ export class SettingsStore {
   /** Whether the cloud can be asked: a new screen's plan always is, whatever answers the rest. */
   hasCloudKey(): boolean { return this.getApiKey().length > 0 }
 
-  /** Every model request but a new screen's plan (DeepSeekEngine's CLOUD_ONLY) goes to the model on the phone (LocalModel.ets). */
+  /** Every model request but a new screen's plan (AppModelCalls) goes to the model on the phone (LocalModel.ets). */
   useLocalModel(): boolean {
     if (!this.loaded) { this.load() }
     return this.localModel === '1'
@@ -423,3 +424,10 @@ function maskKey(key: string): string {
 }
 
 export const settings: SettingsStore = new SettingsStore()
+
+export function cloudCompletionSettings(connectTimeout: number = 15000, readTimeout: number = 300000,
+    otherThinking: CloudThinkingDialect = 'compatible'): CloudCompletionSettings {
+  return new CloudCompletionSettings(settings.getBaseUrl(), settings.getApiKey(), settings.getCloudModel(),
+    settings.cloudProviderLabel(), settings.getReasoningEffort(), settings.cloudIsDeepSeek() ? 'deepseek' : otherThinking,
+    connectTimeout, readTimeout)
+}

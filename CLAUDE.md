@@ -147,9 +147,9 @@ template, `nCtx`, `requestsV2` with the `requestIndex` it was trained with, `for
 download. `LocalModelConfig.ets` reads it and refuses it whole, naming the field, for a template or adapter the code does
 not know or any value missing or malformed; the phone then has no on-device model and says why. Three in four
 of Qwen3.5's layers are recurrent, so a shared prompt beginning is kept only up to a checkpoint of their state, taken
-every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. The pipeline does not change, only the transport: `LocalModel.ets` takes the
-chat-completions payload DeepSeekEngine, VeraChat, VeraAsk and VeraLive already build, renders it in the model's chat
-template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's) and hands back SSE lines or a response body. A new screen still needs the cloud key for its plan;
+every 512 tokens (`llama_chat.h`, at most 12 of ~19 MB). The plan of needs stays with the cloud model. `CloudChatCompletions.ets` owns cloud requests;
+local callers use `LocalModel.ets`, which renders the model's chat template (`QwenTemplate.ets`: Qwen2.5's and Qwen3.5's).
+A new screen still needs the cloud key for its plan;
 JevProxy still asks the cloud (it reads logprobs), Jev and Exa are not model calls. `VERA-LOCAL` in hilog.
 
 What the local model is sent differs from the cloud's on the way out, and only there (the cloud's requests do not change):
@@ -227,14 +227,11 @@ What it exposes, and what it does not:
 
 ## Checking things without a device
 
-The ArkTS build leaves plain TypeScript in
-`entry/build/default/cache/default/default@CompileArkTS/esmodule/release/entry/src/main/ets/vera/`,
-so the compiler, the VM, the UI decoder and the theme all run under node on the
-host. That is the fast way to check a change: seconds, no install, no
-generation. Two things to know — imports come out as
-`"@normalized:N&&&entry/src/main/ets/vera/X&"` and must be rewritten to
-`"./X.js"`, and `compileVeraSource` **throws** `CompileError` carrying
-`.diagnostics` rather than returning them.
+The [Node harness](tools/vera-harness/README.md) runs the compiler, VM, UI
+decoder and theme by transpiling the current `.ets` sources in memory. It
+needs no ArkTS build, device install, or model generation for local checks.
+`compileVeraSource` **throws** `CompileError` carrying `.diagnostics` rather
+than returning them.
 
 For anything visual, render a proof sheet rather than waiting on a generated app
 to happen to contain the thing you changed: a hand-built node tree in the
@@ -255,7 +252,7 @@ minute-long generations does not converge — that mistake has been made here.
 | `docs/demo-prompts.md` | the prompts this is demonstrated with, and what to check in the output |
 | `docs/prompts/intent-coverage.md` | 59 prompts that between them reach 596 of the 640 intents this phone has, each with the addresses it should pull in and a table to record what the phone actually did. Its notes on wording measure the keyword selection that has been removed; intents are found by embeddings now |
 | `docs/prompts/block-composition.md` | prompts for the composed blocks (record_log and the readers that take their data from its ports), the layout and blocks each should give, and a column for what the phone did. Blocks, ports, layouts, holes and the composition record are in `VeraTemplates.ets`, `VeraLayouts.ets`, `VeraHoles.ets`, `VeraComposition.ets`; host checks are `tools/vera-harness/{ledger,itinerary,timer,reminders,composition,hole,port-bind}-check.js` |
-| `docs/agent.md` | how a new screen is built now: the route (`vera/agent/VeraBuildRoute.ets`: the agent, then the whole screen as one hole), the agent (`vera/agent/VeraAgent.ets`, which draws the plan of needs the model writes knowing neither parts nor catalogue, `NeedsPlan.ets`, then chooses the composer's parts and the catalogue's sections for each need, `NeedsChoose.ets`, `chooseSections` in `VeraCompose.ets`, `agent/AgentAlign.ets`), the plan format (`vera/ScreenPlan.ets`), holes the model writes (`vera/agent/AgentHole.ets`, `AgentCustom.ets`), the terms, the measured results and the switches. Host checks `tools/vera-harness/{agent,plan,parts,compose,merge,needs-plan,needs-choose,length-feeders}-check.js` (they need `VERA_TYPESCRIPT_PATH`); live runs `tools/vera-harness/agent-run.js` |
+| `docs/agent.md` | how a new screen is built now: the route (`vera/workflows/InitialProgramWorkflow.ets`: the agent, then the whole screen as one hole), the agent (`vera/agent/VeraAgent.ets`, which draws the plan of needs the model writes knowing neither parts nor catalogue, `NeedsPlan.ets`, then chooses the composer's parts and the catalogue's sections for each need, `NeedsChoose.ets`, `chooseSections` in `VeraCompose.ets`, `agent/AgentAlign.ets`), the plan format (`vera/ScreenPlan.ets`), holes the model writes (`vera/agent/AgentHole.ets`, `AgentCustom.ets`), the terms, the measured results and the switches. Host checks `tools/vera-harness/{agent,plan,parts,compose,merge,needs-plan,needs-choose,length-feeders}-check.js` (they need `VERA_TYPESCRIPT_PATH`); live runs `tools/vera-harness/agent-run.js` |
 | `docs/prompts/needs-plan-25.md` | 25 fixed short prompts and the first phone run of the old path against the plan of needs, with a verdict for each. The list is fixed: do not reword or add to it after a run, and do not tune a threshold on it |
 | `docs/examples/shanghai-layover.vera` | a program the model actually wrote, kept verbatim |
 | `usb-net.sh`, `entry/src/main/ets/usbnetability/UsbNetAbility.ets`, `entry/src/main/ets/vera/UsbNet.ets`, `entry/src/main/cpp/{napi_usbnet.cpp,usbnet_tunnel.h,usbnet_packets.h}`, `tools/usbnet-*-test.cpp` | USB network: the phone's whole traffic through the computer (see "Internet through the computer" above) |

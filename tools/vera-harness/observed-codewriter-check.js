@@ -4,7 +4,7 @@ const {loadVera} = require('./source-loader')
 const {observedCodewriter} = require('./observed-codewriter')
 const {CodeResponse} = loadVera('codewriter/routing/CodeRequestRouter');const {SectionInitialRequest, SectionInitialResponse} = loadVera('codewriter/routing/CodeRequestRouter')
 const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
-const {CodeRequestPipelines} = loadVera('codewriter/routing/CodeRequestRouter')
+const {CodeWritingStages} = loadVera('codewriter/routing/CodeRequestRouter')
 const {inferencePrompt: chatPrefix, InferenceOptions} = loadVera('codewriter/inference/InferenceServer')
 const {OperationController} = loadVera('OperationCancellation')
 const {unpackPrepared} = loadVera('PreparedData')
@@ -17,7 +17,7 @@ const {unpackPrepared} = loadVera('PreparedData')
     await new Promise(resolve => setImmediate(resolve))
     return {text: prefix.messages[1].content + ' suffix', finishReason: 'stop', inputTokens: 7}
   }}
-  const pipelines = new CodeRequestPipelines()
+  const pipelines = new CodeWritingStages()
   pipelines.sectionInitial = {handle: async (request, inference, owner) => {
     const a = await inference.complete(chatPrefix('first', request.section.prompt), new InferenceOptions(50), owner)
     const b = await inference.complete(chatPrefix('second', a.text), new InferenceOptions(100), owner)

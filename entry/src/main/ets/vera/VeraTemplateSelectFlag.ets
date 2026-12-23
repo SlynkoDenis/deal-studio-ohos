@@ -1,7 +1,7 @@
 /**
  * Whether Jev answers a refine of a composed screen as a structural edit (add, remove, replace or move a block:
  * VeraComposition.ets) before the model is asked. A new screen is not behind it: that goes through the route
- * (agent/VeraBuildRoute.ets).
+ * (workflows/InitialProgramWorkflow.ets).
  *
  * On by default, and it needs a selector -- a TypeSafe key (settings.hasSelectorKey())
  * or the on-device cloud proxy (settings.useJevProxy()), which answers the same

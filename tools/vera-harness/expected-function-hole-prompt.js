@@ -1,6 +1,6 @@
 'use strict'
 const {loadVera}=require('./source-loader')
-const {SYSTEM_PROMPT,SYSTEM_PROMPT_SDK,usesSdk,describeHoles}=loadVera('codewriter/pipelines/function/FunctionBodyFormat')
+const {SYSTEM_PROMPT,SYSTEM_PROMPT_SDK,usesSdk,describeHoles}=loadVera('codewriter/stages/function/FunctionBodyFormat')
 // Expected historical messages for harness fixtures.
 function buildFunctionHolePrompt(request) {
     let holes = request

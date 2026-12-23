@@ -1,28 +1,7 @@
-import type { InferenceServer, InferenceSuffix } from '../inference/InferenceServer'
+import type { InferenceServer } from '../inference/InferenceServer'
 import { OperationCancellation, throwIfCancelled } from '../../OperationCancellation'
 import type { NeedsPlan } from '../../NeedsPlan'
-
-/** Execution/provenance information, separate from operation-specific output fields.
- * Multi-call implementations explicitly define their totals; the router never copies a last call implicitly. */
-export class CodeResponseMetadata {
-  inputTokens: number = 0
-  outputTokens: number = 0
-  cacheHitTokens: number = 0
-  prefillMs: number = 0
-  thinkMs: number = 0
-  provider: string = ''
-  template: string = ''
-  outputContract: string = ''
-}
-
-/** Copy metrics from one inference; multi-call totals remain explicit in the pipeline. */
-export function copyInferenceMetrics(metadata: CodeResponseMetadata, suffix: InferenceSuffix): void {
-  metadata.inputTokens = suffix.inputTokens
-  metadata.outputTokens = suffix.outputTokens
-  metadata.cacheHitTokens = suffix.cacheHitTokens
-  metadata.prefillMs = suffix.prefillMs
-  metadata.thinkMs = suffix.thinkMs
-}
+import { CodeResponseMetadata } from '../CodeResponseMetadata'
 
 /** Workflow execution policy. Concrete operations add only their own input data. */
 export abstract class CodeRequest<R extends CodeResponse = CodeResponse> {
@@ -41,11 +20,11 @@ export abstract class CodeRequest<R extends CodeResponse = CodeResponse> {
 /** Operation output. Inference usage, templates and provider identities are not operation results. */
 export class CodeResponse {
   text: string | null = null
-  /** Workflow acceptance may need to distinguish a truncated candidate. Pipelines define this for their final output. */
+  /** Workflow acceptance may need to distinguish a truncated candidate. Stages define this for their final output. */
   finishReason: string = ''
   metadata: CodeResponseMetadata = new CodeResponseMetadata()
 }
-/** Public operation data. Pipelines consume these requests and produce the paired responses. */
+/** Public operation data. Stages consume these requests and produce the paired responses. */
 
 /** Section-specific input carried by CodeRequest.section, not a separate provider boundary. */
 export class SectionWriterRequest {
@@ -201,17 +180,6 @@ export class FunctionBodiesRepairResponse extends CodeResponse {
 }
 
 // Whole-program operations.
-export class ProgramInitialRequest extends CodeRequest<ProgramInitialResponse> {
-  language: string = ''
-  prompt: string = ''
-  sampling: ProgramSampling = new ProgramSampling()
-}
-
-/** A complete candidate program. Compilation and acceptance belong to the workflow. */
-export class ProgramInitialResponse extends CodeResponse {
-  private operationResponse?: void
-}
-
 export class ProgramEditRequest extends CodeRequest<ProgramEditResponse> {
   language: string = ''
   guide: string = ''
@@ -231,7 +199,7 @@ export class ProgramEditResponse extends CodeResponse {
   private operationResponse?: void
   /** `edits-or-program` preserves historical replies; `program` is a replacement candidate. */
   format: string = 'edits-or-program'
-  /** Candidate reconstruction diagnostics, when a pipeline applies model-relative edits. */
+  /** Candidate reconstruction diagnostics, when a stage applies model-relative edits. */
   applicationError: string = ''
   editsApplied: number = 0
 }
@@ -253,7 +221,7 @@ export class ProgramRepairResponse extends CodeResponse {
   private operationResponse?: void
   /** The prompt implementation requests edits; other implementations may return a replacement. */
   format: string = 'edits'
-  /** Candidate reconstruction diagnostics, when a pipeline applies model-relative edits. */
+  /** Candidate reconstruction diagnostics, when a stage applies model-relative edits. */
   applicationError: string = ''
   editsApplied: number = 0
 }
@@ -310,98 +278,68 @@ export class WidgetRepairResponse extends CodeResponse {
   private operationResponse?: void
 }
 
-// Conversation and tool turns.
-export class CodeConversation {
-  messages: Record<string, Object>[] = []
-  /** Original code language, kept separate from ordered turns for deterministic trained preprocessing. */
-  language: string = ''
-  temperature: number = 0.2
-  tools: string = 'off'
-  uiTool: boolean = false
-  searchTool: boolean = false
-  round: number = 1
-}
-export class ConversationTurnRequest extends CodeRequest<ConversationTurnResponse> { conversation: CodeConversation = new CodeConversation() }
-
-export class ConversationToolCall { id: string = ''; name: string = ''; arguments: string = '' }
-
-/** Operation-specific result. */
-export class ConversationTurnResponse extends CodeResponse {
-  /** Nominal, type-only identity: cannot substitute another operation response. */
-  private operationResponse?: void
-
-  reasoning: string = ''
-  toolCalls: ConversationToolCall[] = []
-}
-
 export type CodeRequestHandler = <R extends CodeResponse>(request: CodeRequest<R>) => Promise<R>
 
-/** Operation contracts. Pipelines own rendering, inference and response decoding. */
-export interface Pipeline<Q extends CodeRequest<R>, R extends CodeResponse> {
+/** Operation contracts. Stages own rendering, inference and response decoding. */
+export interface Stage<Q extends CodeRequest<R>, R extends CodeResponse> {
   handle(request: Q, inference: InferenceServer, cancellation?: OperationCancellation): Promise<R>
 }
 
-export type SectionInitialPipeline = Pipeline<SectionInitialRequest, SectionInitialResponse>
-export type SectionEditPipeline = Pipeline<SectionEditRequest, SectionEditResponse>
-export type SectionRewritePipeline = Pipeline<SectionRewriteRequest, SectionRewriteResponse>
-export type FunctionBodiesPipeline = Pipeline<FunctionBodiesRequest, FunctionBodiesResponse>
-export type FunctionBodiesRepairPipeline = Pipeline<FunctionBodiesRepairRequest, FunctionBodiesRepairResponse>
-export type ProgramInitialPipeline = Pipeline<ProgramInitialRequest, ProgramInitialResponse>
-export type ProgramEditPipeline = Pipeline<ProgramEditRequest, ProgramEditResponse>
-export type ProgramRepairPipeline = Pipeline<ProgramRepairRequest, ProgramRepairResponse>
-export type ProgramRewritePipeline = Pipeline<ProgramRewriteRequest, ProgramRewriteResponse>
-export type SurfacePipeline = Pipeline<SurfaceRequest, SurfaceResponse>
-export type WidgetInitialPipeline = Pipeline<WidgetInitialRequest, WidgetInitialResponse>
-export type WidgetRepairPipeline = Pipeline<WidgetRepairRequest, WidgetRepairResponse>
-export type ConversationTurnPipeline = Pipeline<ConversationTurnRequest, ConversationTurnResponse>
+export type SectionInitialStage = Stage<SectionInitialRequest, SectionInitialResponse>
+export type SectionEditStage = Stage<SectionEditRequest, SectionEditResponse>
+export type SectionRewriteStage = Stage<SectionRewriteRequest, SectionRewriteResponse>
+export type FunctionBodiesStage = Stage<FunctionBodiesRequest, FunctionBodiesResponse>
+export type FunctionBodiesRepairStage = Stage<FunctionBodiesRepairRequest, FunctionBodiesRepairResponse>
+export type ProgramEditStage = Stage<ProgramEditRequest, ProgramEditResponse>
+export type ProgramRepairStage = Stage<ProgramRepairRequest, ProgramRepairResponse>
+export type ProgramRewriteStage = Stage<ProgramRewriteRequest, ProgramRewriteResponse>
+export type SurfaceStage = Stage<SurfaceRequest, SurfaceResponse>
+export type WidgetInitialStage = Stage<WidgetInitialRequest, WidgetInitialResponse>
+export type WidgetRepairStage = Stage<WidgetRepairRequest, WidgetRepairResponse>
 
 /** Configuration selects implementations only. Null means unsupported; no implicit substitution. */
-export class CodeRequestPipelines {
-  sectionInitial: SectionInitialPipeline | null = null
-  sectionEdit: SectionEditPipeline | null = null
-  sectionRewrite: SectionRewritePipeline | null = null
-  functionBodies: FunctionBodiesPipeline | null = null
-  functionBodiesRepair: FunctionBodiesRepairPipeline | null = null
-  programRepair: ProgramRepairPipeline | null = null
-  surface: SurfacePipeline | null = null
-  programEdit: ProgramEditPipeline | null = null
-  programRewrite: ProgramRewritePipeline | null = null
-  widgetInitial: WidgetInitialPipeline | null = null
-  widgetRepair: WidgetRepairPipeline | null = null
-  conversationTurn: ConversationTurnPipeline | null = null
-  programInitial: ProgramInitialPipeline | null = null
+export class CodeWritingStages {
+  sectionInitial: SectionInitialStage | null = null
+  sectionEdit: SectionEditStage | null = null
+  sectionRewrite: SectionRewriteStage | null = null
+  functionBodies: FunctionBodiesStage | null = null
+  functionBodiesRepair: FunctionBodiesRepairStage | null = null
+  programRepair: ProgramRepairStage | null = null
+  surface: SurfaceStage | null = null
+  programEdit: ProgramEditStage | null = null
+  programRewrite: ProgramRewriteStage | null = null
+  widgetInitial: WidgetInitialStage | null = null
+  widgetRepair: WidgetRepairStage | null = null
 }
 
-type PipelineHandle<Q extends CodeRequest<R>, R extends CodeResponse> =
+type OperationHandle<Q extends CodeRequest<R>, R extends CodeResponse> =
   (request: Q, inference: InferenceServer, cancellation?: OperationCancellation) => Promise<R>
 
 /** Capture the exact implementation and receiver when the router is constructed. */
-function snapshotPipeline<Q extends CodeRequest<R>, R extends CodeResponse>(pipeline: Pipeline<Q, R> | null): PipelineHandle<Q, R> | null {
-  return pipeline === null ? null : pipeline.handle.bind(pipeline)
+function snapshotStage<Q extends CodeRequest<R>, R extends CodeResponse>(stage: Stage<Q, R> | null): OperationHandle<Q, R> | null {
+  return stage === null ? null : stage.handle.bind(stage)
 }
 
 /**
- * Concrete router composed from exact pipeline implementations. Bind once so
+ * Concrete router composed from exact operation implementations. Bind once so
  * mutating a slot or method later cannot change an in-flight operation.
- * Pipeline configurations remain separate; dispatch never selects a provider or retries.
+ * Dispatch never selects a provider or retries.
  */
 export class CodeRequestRouter {
   readonly handleCodeRequest: CodeRequestHandler
-  constructor(server: InferenceServer, pipelines: CodeRequestPipelines, cancellation?: OperationCancellation) {
+  constructor(server: InferenceServer, stages: CodeWritingStages, cancellation?: OperationCancellation) {
     // Snapshot bindings and receivers: editing a configuration cannot change an operation in flight.
-    let sectionInitialHandle = snapshotPipeline<SectionInitialRequest, SectionInitialResponse>(pipelines.sectionInitial)
-    let sectionEditHandle = snapshotPipeline<SectionEditRequest, SectionEditResponse>(pipelines.sectionEdit)
-    let sectionRewriteHandle = snapshotPipeline<SectionRewriteRequest, SectionRewriteResponse>(pipelines.sectionRewrite)
-    let functionBodiesHandle = snapshotPipeline<FunctionBodiesRequest, FunctionBodiesResponse>(pipelines.functionBodies)
-    let functionBodiesRepairHandle = snapshotPipeline<FunctionBodiesRepairRequest, FunctionBodiesRepairResponse>(pipelines.functionBodiesRepair)
-    let programRepairHandle = snapshotPipeline<ProgramRepairRequest, ProgramRepairResponse>(pipelines.programRepair)
-    let surfaceHandle = snapshotPipeline<SurfaceRequest, SurfaceResponse>(pipelines.surface)
-    let programEditHandle = snapshotPipeline<ProgramEditRequest, ProgramEditResponse>(pipelines.programEdit)
-    let programRewriteHandle = snapshotPipeline<ProgramRewriteRequest, ProgramRewriteResponse>(pipelines.programRewrite)
-    let widgetInitialHandle = snapshotPipeline<WidgetInitialRequest, WidgetInitialResponse>(pipelines.widgetInitial)
-    let widgetRepairHandle = snapshotPipeline<WidgetRepairRequest, WidgetRepairResponse>(pipelines.widgetRepair)
-    let conversationTurnHandle = snapshotPipeline<ConversationTurnRequest, ConversationTurnResponse>(pipelines.conversationTurn)
-    let programInitialHandle = snapshotPipeline<ProgramInitialRequest, ProgramInitialResponse>(pipelines.programInitial)
+    let sectionInitialHandle = snapshotStage<SectionInitialRequest, SectionInitialResponse>(stages.sectionInitial)
+    let sectionEditHandle = snapshotStage<SectionEditRequest, SectionEditResponse>(stages.sectionEdit)
+    let sectionRewriteHandle = snapshotStage<SectionRewriteRequest, SectionRewriteResponse>(stages.sectionRewrite)
+    let functionBodiesHandle = snapshotStage<FunctionBodiesRequest, FunctionBodiesResponse>(stages.functionBodies)
+    let functionBodiesRepairHandle = snapshotStage<FunctionBodiesRepairRequest, FunctionBodiesRepairResponse>(stages.functionBodiesRepair)
+    let programRepairHandle = snapshotStage<ProgramRepairRequest, ProgramRepairResponse>(stages.programRepair)
+    let surfaceHandle = snapshotStage<SurfaceRequest, SurfaceResponse>(stages.surface)
+    let programEditHandle = snapshotStage<ProgramEditRequest, ProgramEditResponse>(stages.programEdit)
+    let programRewriteHandle = snapshotStage<ProgramRewriteRequest, ProgramRewriteResponse>(stages.programRewrite)
+    let widgetInitialHandle = snapshotStage<WidgetInitialRequest, WidgetInitialResponse>(stages.widgetInitial)
+    let widgetRepairHandle = snapshotStage<WidgetRepairRequest, WidgetRepairResponse>(stages.widgetRepair)
     let dispatch = async (request: CodeRequest): Promise<CodeResponse> => {
       throwIfCancelled(cancellation)
       if (!(request instanceof CodeRequest)) { throw new Error('Expected code request instance') }
@@ -440,12 +378,6 @@ export class CodeRequestRouter {
       } else if (request instanceof WidgetRepairRequest) {
         if (widgetRepairHandle === null) { throw new Error('Unsupported code request slot: widgetRepair') }
         answer = await widgetRepairHandle(request, server, cancellation)
-      } else if (request instanceof ConversationTurnRequest) {
-        if (conversationTurnHandle === null) { throw new Error('Unsupported code request slot: conversationTurn') }
-        answer = await conversationTurnHandle(request, server, cancellation)
-      } else if (request instanceof ProgramInitialRequest) {
-        if (programInitialHandle === null) { throw new Error('Unsupported code request slot: programInitial') }
-        answer = await programInitialHandle(request, server, cancellation)
       } else { throw new Error('Unsupported code request class') }
       throwIfCancelled(cancellation)
       return answer
@@ -455,7 +387,7 @@ export class CodeRequestRouter {
   }
 }
 
-/** Diagnostic classification belongs with request dispatch. Never selects a pipeline or changes execution. */
+/** Diagnostic classification belongs with request dispatch. Never selects an implementation or changes execution. */
 export function codeScenario(request: CodeRequest): string {
   if (request.scenario.length > 0) { return request.scenario }
   if (request instanceof SectionRequest) {
@@ -467,8 +399,6 @@ export function codeScenario(request: CodeRequest): string {
   if (request instanceof ProgramEditRequest) { return request.world ? 'world-edit' : (request.plain ? 'program-edit' : 'surface-edit') }
   if (request instanceof ProgramRewriteRequest) { return 'program-rewrite' }
   if (request instanceof WidgetRequest) { return 'widget' }
-  if (request instanceof ConversationTurnRequest) { return 'conversation-turn' }
-  if (request instanceof ProgramInitialRequest) { return 'program-initial' }
   throw new Error('Unsupported code request class')
 }
 
@@ -485,8 +415,6 @@ export function codeRequestKind(request: CodeRequest): string {
   if (request instanceof ProgramRewriteRequest) { return 'programRewrite' }
   if (request instanceof WidgetInitialRequest) { return 'widgetInitial' }
   if (request instanceof WidgetRepairRequest) { return 'widgetRepair' }
-  if (request instanceof ConversationTurnRequest) { return 'conversationTurn' }
-  if (request instanceof ProgramInitialRequest) { return 'programInitial' }
   throw new Error('Unsupported code request class')
 }
 
@@ -498,16 +426,9 @@ function validateCodeRequest(request: CodeRequest): void {
   if ((request instanceof FunctionBodiesRequest || request instanceof FunctionBodiesRepairRequest) && request.functionHoles === null) {
     throw new Error('Missing request field: functionHoles')
   }
-  if (request instanceof ProgramInitialRequest || request instanceof ProgramEditRequest || request instanceof ProgramRepairRequest) {
+  if (request instanceof ProgramEditRequest || request instanceof ProgramRepairRequest) {
     let sampling = request.sampling
     if (sampling === null || (sampling.topP !== null && (typeof sampling.topP !== 'number' || !Number.isFinite(sampling.topP) || sampling.topP <= 0 || sampling.topP > 1)) ||
         (sampling.seed !== null && !Number.isSafeInteger(sampling.seed))) { throw new Error('Invalid program sampling controls') }
-  }
-  if (request instanceof ConversationTurnRequest) {
-    for (let message of request.conversation.messages) {
-      if (message === null || typeof message !== 'object' || Array.isArray(message) || typeof message['role'] !== 'string') {
-        throw new Error('Invalid ordered conversation message')
-      }
-    }
   }
 }

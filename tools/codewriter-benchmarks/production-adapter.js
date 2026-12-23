@@ -11,7 +11,8 @@ async function execute({mode,task,workflowLock,checkpoint,writer,directory,signa
   determinism(workflowLock.settings)
   const environment=new CodewriterBenchmarkEnvironment()
   environment.cancelled=()=>Boolean(signal?.aborted)
-  environment.language=fs.readFileSync(path.join(repo,'entry/src/main/resources/rawfile/vera-skill.txt'),'utf8').replace('{{UI_CATALOG}}',loadVera('VeraUiCatalog').describeCatalogForPrompt()).replace('{{UI_TOOL_NOTE}}\n','')
+  const {GenerationResources}=loadVera('agent/GenerationResources')
+  environment.language=new GenerationResources(fs.readFileSync(path.join(repo,'entry/src/main/resources/rawfile/vera-skill.txt'),'utf8')).language
   environment.surfaceGuide=fs.readFileSync(path.join(repo,'entry/src/main/resources/rawfile/vera-surface-skill.txt'),'utf8')
   environment.worldGuide=fs.readFileSync(path.join(repo,'entry/src/main/resources/rawfile/vera-world-skill.txt'),'utf8')
   environment.dependency=async(role,input)=>{

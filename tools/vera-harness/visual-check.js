@@ -940,9 +940,9 @@ now=end
          assert.equal((code.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Chat field host syntax')
          const requests=[], builds=[], snapshots=[], events=[], chat=loadVera('VeraChat')
          let capabilities=async()=>{}, reply='<<app: '+JSON.stringify({description:'Updated fields',mode:'refine',targetMessageId:2})+'>>'
-         const mocks={...chat,...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),VeraPreviewController:previewController().constructor,
+         const mocks={...chat,...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),VeraPreviewController:previewController().constructor,AppModelCalls:loadVera('harness/AppModelCalls').AppModelCalls,
           ensureCapabilities:()=>capabilities(),logMark(){},logStep(){},console:{info(){}},RouteRequest:class {},OUTCOME_AGENT:'agent',OUTCOME_NOT_BUILT:'not-built',
-          appAgentHost:()=>({}),buildScreen:async()=>({kind:'fallback',agent:null}),buildMiniApp:async(_skill,context)=>{
+          appAgentHost:()=>({}),initialProgramWorkflow:{run:async()=>({kind:'fallback',agent:null})},buildMiniApp:async(_skill,_widgetInstructions,context)=>{
            builds.push({...context});return Object.assign(new chat.MiniApp(),{source:'fresh source',vbc2:fieldBytecode,error:''})
           },chatReply:async(turns,onText,_status,_stats,_verified,run)=>{requests.push({turns,run});onText(reply);return reply}}
          const {Host,Bubble,ChatMessage}=new Function(...Object.keys(mocks),code.outputText+';return {Host,Bubble,ChatMessage}')(...Object.values(mocks)), host=new Host()

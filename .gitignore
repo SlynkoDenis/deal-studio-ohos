@@ -39,8 +39,7 @@ entry/src/main/cpp/build-host/
 # VeraEmbeddings.ets), never committed.
 *.gguf
 
-# tsc's own output for the host harness (tools/vera-harness) -- regenerate with
-# `tsc -p tools/vera-harness/tsconfig.json`, per tools/vera-harness/README.md.
+# Leftover output from older versions of the host harness.
 tools/vera-harness/out/
 .deepseekkey
 .jevkey

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const ts = require(process.env.VERA_TYPESCRIPT_PATH || 'typescript')
+const {AppModelCalls} = require('./source-loader').loadVera('harness/AppModelCalls')
 const sourceRoot = path.resolve(process.env.VERA_SOURCE_ROOT || path.join(__dirname, '../../entry/src/main/ets'))
 const sources = Object.fromEntries(['GeneratePage', 'ChatPage'].map(name =>
   [name, fs.readFileSync(path.join(sourceRoot, 'pages', name + '.ets'), 'utf8')]))
@@ -74,7 +75,7 @@ const runClass = sources.ChatPage.slice(runAt, sources.ChatPage.indexOf('@Compon
 const Chat = load('ChatPage', ['isPageActive', 'isRunActive', 'createRun', 'releaseRunIfIdle', 'cancelActiveRuns',
   'stopChat', 'aboutToDisappear', 'flushReferenceFields', 'referenceSnapshots', 'send'], {
   APP_READY: 'ready', APP_DESCRIBING: 'describing', APP_BUILDING: 'building', APP_FAILED: 'failed', APP_NONE: 'none',
-  WidgetReference: Data, ChatMessage: Data, WidgetBuildContext: Data, ReplyStats: Data, SearchedTurn: Data,
+  AppModelCalls, WidgetReference: Data, ChatMessage: Data, WidgetBuildContext: Data, ReplyStats: Data, SearchedTurn: Data,
   recentWidgetConversation: () => '', earlierSearchResults: () => [],
   ensureCapabilities: async context => { context.calls.capabilities++ }, logStep() {}, logMark() {},
   chatReply: async turns => { turns.calls.model++; return 'reply' },

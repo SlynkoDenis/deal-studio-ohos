@@ -9,11 +9,12 @@ const M = loadVera('SelectorMetrics'), H = loadVera('ServiceHealth'), S = loadVe
 const {askSelector} = loadVera('VeraSelector')
 const {localJev} = loadVera('LocalJev')
 const {resetLogprobsProbe} = loadVera('JevProxy')
+const {decodeBufferedCompletion} = loadVera('codewriter/inference/implementations/ChatCompletionsProtocol')
 const body = JSON.stringify({questions:{part:{type:'choice',criteria:{a:'checklist',b:'timer'}},unit:{type:'choice',criteria:{a:'minutes',b:'seconds'}}}})
 const answer = {answers:{part:{choice:'a'},unit:{choice:'a'}}}
-let queue = [], requests = 0, release
+let queue = [], requests = 0, release, lastRequest
 function httpReply(responseCode, result) { return {responseCode,result:JSON.stringify(result)} }
-globalThis.__veraHttp = () => ({on(){},destroy(){},async request(){requests++;if(release)await release;assert(queue.length,'unexpected HTTP request');const next=queue.shift();if(next instanceof Error)throw next;return next}})
+globalThis.__veraHttp = () => ({on(){},destroy(){},async request(url, options){requests++;lastRequest={url,options};if(release)await release;assert(queue.length,'unexpected HTTP request');const next=queue.shift();if(next instanceof Error)throw next;return next}})
 const cloud = usage => httpReply(200,{choices:[{message:{content:'A'}}],usage})
 const usage = {prompt_tokens:100,prompt_cache_hit_tokens:60,completion_tokens:1}
 const near = (actual, expected) => assert(Math.abs(actual-expected)<1e-12,`${actual} != ${expected}`)
@@ -78,28 +79,56 @@ const near = (actual, expected) => assert(Math.abs(actual-expected)<1e-12,`${act
   assert.equal(r.partial,true,'retry with unknown usage leaves explicit partial estimate')
   assert.equal(r.ok,true)
   assert(H.serviceNotes().some(n=>n.service==='Cloud LLM Jev approximation'))
+
+  // The rejected probe counts as a request but does not spend either 429 retry.
+  resetLogprobsProbe()
+  const rateLimit={...httpReply(429,{error:{message:'Too many requests'},usage}),header:{'Retry-After':'0'}}
+  const rejectedProbe=httpReply(400,{error:'logprobs unsupported',usage})
+  queue.push(rejectedProbe,rateLimit,rateLimit,rateLimit)
+  const exhausted=new OperationController(), beforeExhaustion=requests
+  const oneQuestion=JSON.stringify({questions:{part:{type:'choice',criteria:{a:'a'}}}})
+  assert.deepEqual(JSON.parse(await askSelector(oneQuestion,'',exhausted)).answers,{})
+  assert.equal(requests-beforeExhaustion,4,'two retries and one downgrade, no reset of the retry budget')
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,undefined)
+  r=M.selectorCalls(exhausted)[0]
+  assert.deepEqual([r.ok,r.answered,r.requests,r.inputTokens,r.cacheHitTokens,r.outputTokens,r.partial], [false,0,4,400,240,4,true])
+
+  resetLogprobsProbe()
+  queue.push(httpReply(200,{usage,choices:[{message:{content:'B'},logprobs:{content:[
+    {top_logprobs:[{token:' A',logprob:Math.log(0.75)},{token:'B',logprob:Math.log(0.25)}]},
+    {top_logprobs:[{token:'B',logprob:0}]}
+  ]}}]}),cloud(usage))
+  const calibrated=JSON.parse(await askSelector(body,'',new OperationController()))
+  assert.equal(calibrated.answers.part.choice,'a','first-position logprobs take precedence over reply text')
+  near(calibrated.answers.part.confidence,0.75)
+  assert.equal(calibrated.answers.unit.confidence,1,'missing logprobs fall back to reply text')
+
+  const measured=decodeBufferedCompletion(JSON.stringify({usage})).reportedUsage
   const direct=M.beginSelectorCall('llm','deepseek-flash','{}')
-  M.selectorUsage(direct,JSON.stringify({usage}),200,'https://api.deepseek.com','deepseek-flash',Date.parse('2026-11-22T12:00:00Z'))
+  M.selectorCloudUsage(direct,measured,200,'https://api.deepseek.com','deepseek-flash',Date.parse('2026-11-22T12:00:00Z'))
   near(direct.estimatedUsd,(40*.15+60*.003+1*.60)/1e6)
   const peak=M.beginSelectorCall('llm','deepseek-flash','{}')
-  M.selectorUsage(peak,JSON.stringify({usage}),200,'https://api.deepseek.com','deepseek-flash',Date.parse('2026-11-23T02:00:00Z'))
+  M.selectorCloudUsage(peak,measured,200,'https://api.deepseek.com','deepseek-flash',Date.parse('2026-11-23T02:00:00Z'))
   near(peak.estimatedUsd,direct.estimatedUsd*2)
   const unknown=M.beginSelectorCall('llm','another','{}')
-  M.selectorUsage(unknown,JSON.stringify({usage}),200,'https://other.invalid','another')
+  M.selectorCloudUsage(unknown,measured,200,'https://other.invalid','another')
   assert.equal(unknown.estimatedUsd,-1);assert.equal(unknown.partial,true)
   const detailed=M.beginSelectorCall('llm','another','{}')
-  M.selectorUsage(detailed,JSON.stringify({usage:{prompt_tokens:10,prompt_tokens_details:{cached_tokens:4},completion_tokens:2}}),200)
+  const details=decodeBufferedCompletion('{"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens":2}}')
+  M.selectorCloudUsage(detailed,details.reportedUsage,200,'https://other.invalid','another')
   assert.equal(detailed.cacheHitTokens,4)
 
   // Failed noul must not become a successful, fully confident no.
-  queue.push(httpReply(500,{error:'failed'}))
+  queue.push(httpReply(500,{error:'failed',usage}))
   const badNoul=new OperationController()
   await askSelector(JSON.stringify({questions:{live:{type:'noul',instructions:'Is this live?'}}}),'',badNoul)
-  assert.equal(M.selectorCalls(badNoul)[0].ok,false)
-  assert.equal(M.selectorCalls(badNoul)[0].answered,0)
+  const failedNoul=M.selectorCalls(badNoul)[0]
+  assert.equal(failedNoul.ok,false)
+  assert.equal(failedNoul.answered,0)
+  assert.deepEqual([failedNoul.requests,failedNoul.inputTokens,failedNoul.cacheHitTokens,failedNoul.outputTokens], [1,100,60,1])
+  assert.equal(failedNoul.partial,true,'HTTP errors still account for known usage but the call is partial')
   // Late transport completion stays with the cancelled owner, not a subsequent run.
   const oldOwner=new OperationController()
-  const oneQuestion=JSON.stringify({questions:{part:{type:'choice',criteria:{a:'a'}}}})
   queue.push(cloud(usage))
   await askSelector(oneQuestion,'',oldOwner)
   let resolve;release=new Promise(r=>{resolve=r})
@@ -122,6 +151,50 @@ const near = (actual, expected) => assert(Math.abs(actual-expected)<1e-12,`${act
   assert.match(page,/fields\['initialJevMs'\] = composed.jevMs/)
   assert.match(page,/rec.selectorHttpRequests = selectors.requests/)
   assert.match(page,/this.selectorMetrics.length > 0\) \{ this.selectorPanel\(\)/)
+  const {AppModelCalls}=loadVera('harness/AppModelCalls')
+  const {appAgentHost}=loadVera('agent/AgentAppHost')
+  const ownerBeforeChange=new OperationController()
+  const beforeChange=new AppModelCalls()
+  const host=appAgentHost(()=>{},()=>{},()=>false,'','',ownerBeforeChange,undefined,beforeChange)
+  resetLogprobsProbe()
+  queue.push(httpReply(400,{error:'logprobs unsupported'}),cloud(usage),cloud(usage))
+  release=new Promise(r=>{resolve=r})
+  const oldProbe=host.askJev(oneQuestion)
+  await new Promise(r=>setImmediate(r))
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,true)
+  settings.setBaseUrl('https://new.example.test/v1');settings.setModel('new-model');settings.setApiKey('new-fixture-key')
+  resetLogprobsProbe()
+  const ownerAfterChange=new OperationController()
+  const afterChange=new AppModelCalls()
+  resolve();release=null
+  assert.equal(JSON.parse(await oldProbe).answers.part.choice,'a')
+  assert.equal(lastRequest.url,'https://api.deepseek.com/chat/completions')
+  assert.equal(lastRequest.options.header.Authorization,'Bearer fixture-only')
+  assert.equal(JSON.parse(lastRequest.options.extraData).model,'deepseek-flash')
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,undefined,'the rejected probe retries without logprobs')
+  assert.equal(M.selectorCalls(ownerBeforeChange)[0].model,'deepseek-flash')
+  assert.equal(M.selectorCalls(ownerBeforeChange)[0].requests,2)
+  assert.equal(JSON.parse(await afterChange.askSelector(oneQuestion,ownerAfterChange)).answers.part.choice,'a')
+  assert.equal(lastRequest.url,'https://new.example.test/v1/chat/completions')
+  assert.equal(lastRequest.options.header.Authorization,'Bearer new-fixture-key')
+  assert.equal(JSON.parse(lastRequest.options.extraData).model,'new-model')
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,true,'a late rejection from the old model cannot disable the new model’s probe')
+  assert.equal(M.selectorCalls(ownerAfterChange)[0].model,'new-model')
+  assert.deepEqual(beforeChange.measurements(),[],'Jev usage stays in selector accounting')
+
+  // Rejections are reused for the same endpoint/model, but not for either neighbor.
+  queue.push(httpReply(400,{error:'logprobs unsupported'}),cloud(usage),cloud(usage),cloud(usage),cloud(usage))
+  await afterChange.askSelector(oneQuestion,ownerAfterChange)
+  const afterRejection=requests
+  await afterChange.askSelector(oneQuestion,ownerAfterChange)
+  assert.equal(requests,afterRejection+1)
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,undefined)
+  settings.setModel('another-model')
+  await new AppModelCalls().askSelector(oneQuestion)
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,true,'a different model on the same endpoint can probe')
+  settings.setModel('new-model');settings.setBaseUrl('https://other.example.test/v1')
+  await new AppModelCalls().askSelector(oneQuestion)
+  assert.equal(JSON.parse(lastRequest.options.extraData).logprobs,true,'the same model on a different endpoint can probe')
   assert.equal(queue.length,0)
   console.log('selector-metrics-check: local/TypeSafe/proxy, all phases, fast stages, usage/rates/retries, failures, ownership and cancellation passed')
 })().catch(e=>{console.error(e);process.exitCode=1})

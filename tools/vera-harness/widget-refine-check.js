@@ -527,7 +527,8 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
   const {WIDGET_ASK} = loadVera('agent/AgentWidget')
   const pageSource = readText(path.join(sourceRoot, 'pages/GeneratePage.ets'), 'utf8')
   const {OperationController, throwIfCancelled} = loadVera('OperationCancellation')
-  const {GenerateRequest, GenerateResult} = loadVera('LlamaEngine')
+  const {GENERATION_MAX_TOKENS, GenerationResult, generateProgramCandidate} = loadVera('harness/AppGeneration')
+  const {InferenceOptions} = loadVera('codewriter/inference/InferenceServer')
   const names = ['aboutToAppear', 'loadWidgetState', 'isSaved', 'makeWidgetAlone', 'commitSave', 'widgetSaveState', 'checkWidgetSave', 'hasResult', 'versionCount',
     'modelRequestHistory', 'prepareRequest', 'confirmScreenRemovals', 'markMetricsPartial', 'countModelCall', 'acceptRequest', 'doRefine', 'refineWithModel', 'startAttemptOne', 'runAttempt', 'markMetricsPartial', 'callModel']
   const methods = names.map(name => {
@@ -535,7 +536,7 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
     assert(match, 'GeneratePage.' + name + ' must exist')
     return match[0]
   })
-  const declarations = ['class AttemptMetrics', 'class RunTotals', 'class SourceDelta', 'function diffLines'].map(name => {
+  const declarations = ['class AttemptMetrics', 'class RunTotals', 'class SourceDelta', 'function diffLines', 'class GenerateOperation'].map(name => {
     const match = pageSource.match(new RegExp('^' + name + '\\b[\\s\\S]*?^\\}', 'm'))
     assert(match, name + ' must exist')
     return match[0]
@@ -569,9 +570,9 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
       compileVeraSource, spliceWidget, smokeRun, widgetRefinementPrompt, Curve: {EaseInOut: 'ease-in-out'},
       ...loadVera('VeraAppRefine'),
       withoutWidgetRequests, WIDGET_ASK, TAB_WIDGET: 'widget', TAB_PREVIEW: 'preview', KeyboardAvoidMode: {RESIZE: 'resize'},
-      settings: {init() {}, getModel: () => 'test', getCloudModel: () => 'test', useLocalModel: () => false, useJevProxy: () => false,
-        getBaseUrl: () => 'https://fixture.invalid'},
-      MAX_RETRIES: 3, GenerateRequest, GenerateResult, throwIfCancelled,
+      settings: {init() {}, getModel: () => 'test', useJevProxy: () => false},
+      AppModelCalls: class { model = 'test'; provider = 'fixture'; useLocal = false; cloudPriced = false },
+      MAX_RETRIES: 3, OperationController, GenerationResult, GENERATION_MAX_TOKENS, generateProgramCandidate, InferenceOptions, throwIfCancelled,
       CompileError: loadVera('VeraCompiler').CompileError, widgetRepairNote,
       logStep() {}, logMark() {}, traceCompile() {},
       initTrace() {}, trace() {}, refreshProjectListForms() {}, appAgentHost: () => ({}),
@@ -587,9 +588,9 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
         return {source, vbc2, failed: '', attempts: 1, ms: 0, written}
       }
     }
-    const prototype = new Function(...Object.keys(dependencies), transpiled.outputText + '\nreturn GeneratePage.prototype;')
+    const {GeneratePage, GenerateOperation} = new Function(...Object.keys(dependencies), transpiled.outputText + '\nreturn {GeneratePage, GenerateOperation};')
       (...Object.values(dependencies))
-    const page = Object.assign(Object.create(prototype), {
+    const page = Object.assign(Object.create(GeneratePage.prototype), {
       params: {projectId: 'project', baseVersionId: 'v1', makeWidget: '1', widgetFresh: fresh ? '1' : ''},
       widgetBase: '', widgetFresh: false, disposed: false, generating: false, runId: 0, baseError: '',
       requestLabel: '', liveState: '', metricTotals: {}, runMetrics: {}, promptTemplate: '',
@@ -600,11 +601,11 @@ console.log('PASS widget refinement: additive preservation, signature, catalogue
       getUIContext: () => ({setKeyboardAvoidMode() {}, animateTo(options, work) { work() },
         getPromptAction: () => ({showToast() {}})}),
       loadResources: async () => {}, currentBase: () => ({}), ratePerMillion: () => 0,
-      modeLabel: () => 'fixture', originLabel: () => '', copyMetrics: metrics => metrics,
-      beginOperation: () => new OperationController(), resetRunMetrics() { this.attempt = 1; this.attempts = [] },
+      originLabel: () => '', copyMetrics: metrics => metrics,
+      beginOperation: () => new GenerateOperation(), resetRunMetrics() { this.attempt = 1; this.attempts = [] },
       beginMetricAttempt() {}, recordMetricResult() {}, markMetricsPartial() {}, countModelCall() {},
       addToProgram() {}, traceEnd() {}, currentRun: () => null,
-      closeRun() {}, skillText: '',
+      closeRun() {},
       metricWork: (run, work) => work(), finishMetrics() {}, startRun() {}
     })
     page.aboutToAppear()

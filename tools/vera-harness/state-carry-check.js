@@ -2011,7 +2011,7 @@ function externalGraphChecks() {
     ['vera/ProjectStore.ets', "import type { RuntimeValue } from './VeraInterpreter'"],
     ['vera/agent/AgentAppContract.ets', "import { BytecodeModule } from '../VeraInterpreter'"],
     ['vera/agent/AgentCustom.ets', "import { deserializeVbc2 } from '../VeraInterpreter'"],
-    ['vera/agent/AgentRepair.ets', "import { deserializeVbc2 } from '../VeraInterpreter'"],
+    ['vera/workflows/ProgramValidation.ets', "import { deserializeVbc2 } from '../VeraInterpreter'"],
     ['vera/VeraAppRefine.ets', "import { deserializeVbc2 } from './VeraInterpreter'"],
     ['vera/VeraReachability.ets', "import { VirtualMachine, deserializeVbc2, RuntimeValue, VeraNumberValue, VeraStringValue, VeraBooleanValue, VeraArrayValue, VeraObjectValue, encodeRuntimeValue, decodeRuntimeValue } from './VeraInterpreter'"],
     ['vera/VeraBudget.ets', "import { BytecodeModule } from './VeraInterpreter'"],

@@ -1,16 +1,13 @@
-import { CodeRequestPipelines } from '../codewriter/routing/CodeRequestRouter'
-import { promptCodeRequestPipelines } from '../codewriter/routing/implementations/DefaultCodeRequestRouter'
-import { replacementProgramPipelines } from '../codewriter/routing/implementations/ReplacementProgramRouter'
-import { installedTrainedModelPipelines } from '../codewriter/routing/implementations/InstalledTrainedModelRouter'
+import { CodeWritingStages } from '../codewriter/routing/CodeRequestRouter'
+import { promptCodeWritingStages } from '../codewriter/routing/implementations/DefaultCodeRequestRouter'
+import { installedTrainedModelStages } from '../codewriter/routing/implementations/InstalledTrainedModelRouter'
+import { compactSectionStages } from '../codewriter/routing/implementations/CompactSectionRouter'
 
-import { compactSectionPipelines } from '../codewriter/routing/implementations/CompactSectionRouter'
-
-export function writerPipelines(composition: string): CodeRequestPipelines {
+export function writerStages(composition: string): CodeWritingStages {
   switch (composition) {
-    case 'compact-section': return compactSectionPipelines()
-    case 'default': return promptCodeRequestPipelines(true)
-    case 'replacement-program': return replacementProgramPipelines()
-    case 'trained-model': return installedTrainedModelPipelines(true)
+    case 'compact-section': return compactSectionStages()
+    case 'default': return promptCodeWritingStages(true)
+    case 'trained-model': return installedTrainedModelStages(true)
     default: throw new Error('Unsupported pipeline composition: ' + composition)
   }
 }

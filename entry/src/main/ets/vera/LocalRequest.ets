@@ -8,7 +8,9 @@
 import { localMessages } from './LocalPrompt'
 import { withSignatures } from './LocalSignatures'
 
-export function localRequest(messages: Record<string, Object>[], requestsV2: boolean, formOnly: boolean = false): Record<string, Object>[] {
-  let cut = localMessages(messages, undefined, formOnly)
+// TODO(dslynko): remove the file and define the function in a proper place
+export function localRequest(messages: Record<string, Object>[], requestsV2: boolean, formOnly: boolean = false,
+    languages?: string[]): Record<string, Object>[] {
+  let cut = localMessages(messages, languages, formOnly)
   return requestsV2 ? withSignatures(cut) : cut
 }
