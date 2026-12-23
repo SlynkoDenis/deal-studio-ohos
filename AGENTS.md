@@ -16,6 +16,10 @@ pre-commit install
 pre-commit run --all-files
 ```
 
+The Gitleaks hook checks only staged changes, even with `--all-files`.
+To scan the checked-out files, install the standalone `gitleaks` CLI and run
+`gitleaks dir --redact .` from the repository root.
+
 The hooks check JSON/TOML/YAML syntax, merge conflicts, executable shebangs,
 private keys and secrets (gitleaks), trailing whitespace and final newlines,
 large files (assets already over the limit are excluded), ShellCheck, and GitHub
