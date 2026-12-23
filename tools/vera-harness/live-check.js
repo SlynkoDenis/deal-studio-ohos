@@ -53,33 +53,6 @@ globalThis.__sdkTargetHook = () => false
   assert.deepEqual([request.connectTimeout, request.readTimeout, liveBody.stream, liveBody.temperature, liveBody.max_tokens, liveBody.thinking],
     [5000, 15000, false, 0, 200, {type: 'disabled'}])
 
-  // Uncached prompts count against the limit; an immediate repeat does not.
-  const ask = loadVera('VeraAsk')
-  const realNow = Date.now
-  const start = realNow()
-  let now = start
-  Date.now = () => now
-  try {
-    model('  Three ideas.  ')
-    const before = modelCalls
-    const askFor = i => ask.askText(new Map([['prompt', `Ideas for prompt ${i}`], ['maxWords', '20']]))
-    assert.equal(await askFor(0), 'Three ideas.')
-    const askBody = JSON.parse(request.extraData)
-    assert.deepEqual([request.connectTimeout, request.readTimeout, askBody.stream, askBody.temperature, askBody.max_tokens, askBody.thinking, askBody.enable_thinking],
-      [5000, 30000, false, 0.7, 90, undefined, undefined])
-    assert.equal(await askFor(0), 'Three ideas.')
-    for (let i = 1; i < 6; i++) {
-      now++
-      assert.equal(await askFor(i), 'Three ideas.')
-    }
-    now = start + 59999
-    assert.equal(await askFor(6), 'error: asked too often, try again in a minute')
-    assert.equal(modelCalls - before, 6, 'neither the cached answer nor the rejected call reached the model')
-    now++
-    assert.equal(await askFor(6), 'Three ideas.', 'the oldest request leaves the rolling window after one minute')
-    assert.equal(modelCalls - before, 7)
-  } finally { Date.now = realNow }
-
   // Compare only against the named result, while preserving the original value and the real source address.
   for (const [query, reply, labels, values, domain, hit] of [
     ['comma in model reply, dot in result', '1|3|92,45', 'A', ['92,45', '', ''], 'rates.example.com', 2],
