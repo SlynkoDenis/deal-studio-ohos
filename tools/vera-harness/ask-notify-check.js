@@ -26,6 +26,42 @@ assert.ok(isSdkTargetImplemented(ask.ASK_TARGET))
   assert.equal(await ask.askText(new Map([['prompt', '']])), 'error: nothing was asked')
   assert.equal(await ask.askText(new Map([['prompt', 'two dinners']])), 'error: no model key on this phone')
 
+  // Uncached prompts count against the limit; an immediate repeat does not.
+  const {settings} = loadVera('SettingsStore')
+  settings.hasApiKey = () => true
+  settings.getApiKey = () => 'k'
+  settings.getBaseUrl = () => 'https://m'
+  settings.getCloudModel = () => 'm'
+  let request
+  let modelCalls = 0
+  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async (_url, options) => {
+    modelCalls++
+    request = options
+    return {responseCode: 200, result: JSON.stringify({choices: [{message: {content: '  Three ideas.  '}}]})}
+  }})
+  const realNow = Date.now
+  const start = realNow()
+  let now = start
+  Date.now = () => now
+  try {
+    const askFor = i => ask.askText(new Map([['prompt', `Ideas for prompt ${i}`], ['maxWords', '20']]))
+    assert.equal(await askFor(0), 'Three ideas.')
+    const askBody = JSON.parse(request.extraData)
+    assert.deepEqual([request.connectTimeout, request.readTimeout, askBody.stream, askBody.temperature, askBody.max_tokens, askBody.thinking, askBody.enable_thinking],
+      [5000, 30000, false, 0.7, 90, undefined, undefined])
+    assert.equal(await askFor(0), 'Three ideas.')
+    for (let i = 1; i < 6; i++) {
+      now++
+      assert.equal(await askFor(i), 'Three ideas.')
+    }
+    now = start + 59999
+    assert.equal(await askFor(6), 'error: asked too often, try again in a minute')
+    assert.equal(modelCalls, 6, 'neither the cached answer nor the rejected call reached the model')
+    now++
+    assert.equal(await askFor(6), 'Three ideas.', 'the oldest request leaves the rolling window after one minute')
+    assert.equal(modelCalls, 7)
+  } finally { Date.now = realNow }
+
   // The notification functions have contracts find_sdk_function shows, with a complete call to copy.
   for (const target of ['NotificationKit.notificationManager.publish',
     'NotificationKit.notificationManager.requestEnableNotification']) {
