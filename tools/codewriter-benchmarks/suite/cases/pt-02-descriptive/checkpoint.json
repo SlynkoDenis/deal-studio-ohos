@@ -34,11 +34,6 @@
       "role": "selector",
       "key": "4170:-179c7f7b:6c41c56d",
       "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"technical\",\"confidence\":0.46,\"probabilities\":{\"clean\":0.41,\"soft\":0.02,\"expressive\":0,\"technical\":0.57,\"playful\":0}},\"asked.value.rankedTasks\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.88,\"probabilities\":{\"asked\":0.94,\"added\":0.06}},\"written.rankedTasks\":{\"type\":\"choice\",\"choice\":\"wrong\",\"confidence\":1,\"probabilities\":{\"right\":0,\"wrong\":1}},\"expr.rankedTasks\":{\"type\":\"choice\",\"choice\":\"unavailable\",\"confidence\":0.93,\"probabilities\":{\"copy:entryCount:\":0,\"copy:entryTotal:\":0,\"multiply:entryCount:entryCount\":0,\"multiply:entryCount:entryTotal\":0,\"multiply:entryTotal:entryTotal\":0,\"divide:entryCount:entryTotal\":0,\"divide:entryTotal:entryCount\":0.06,\"unavailable\":0.94}},\"steps.rankedTasks\":{\"type\":\"choice\",\"choice\":\"more\",\"confidence\":0.9,\"probabilities\":{\"one\":0.05,\"more\":0.95}},\"show.rankedTasks\":{\"type\":\"choice\",\"choice\":\"stat\",\"confidence\":0.88,\"probabilities\":{\"stat\":0.92,\"hero\":0.04,\"progress\":0.04}},\"asked.field.taskName\":{\"type\":\"choice\",\"choice\":\"added\",\"confidence\":0.14,\"probabilities\":{\"asked\":0.43,\"added\":0.57}},\"asked.field.benefit\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.56,\"probabilities\":{\"asked\":0.78,\"added\":0.22}},\"asked.field.minutes\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.74,\"probabilities\":{\"asked\":0.87,\"added\":0.13}}},\"usage\":{\"input_tokens\":1482,\"output_tokens\":443}}"
-    },
-    {
-      "role": "lookup",
-      "key": "204:-2d98ff80:6b3edce4",
-      "value": ""
     }
   ]
 }

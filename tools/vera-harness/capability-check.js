@@ -15,6 +15,8 @@ function fixture(options = {}) {
   const rawfiles = {'sdk-index.json':JSON.stringify(sdk),'celia-intent-index.json':'[]','intent-summaries.json':'{}'}
   const stubs = {
     '@kit.PerformanceAnalysisKit': {hilog:{info(){},warn(){}}},
+    '@kit.NetworkKit': {connection:{getAddressesByName:async()=>[]},http:{RequestMethod:{POST:'POST',GET:'GET'},HttpProtocol:{HTTP1_1:'http1.1'},HttpDataType:{STRING:0,OBJECT:1},createHttp(){return {on(){},destroy(){},request(){return Promise.reject(Object.assign(Error('network is not available in the host harness'),{code:2300028}))}}}}},
+    '@kit.BackgroundTasksKit': {backgroundTaskManager:{}},
     '@kit.CoreFileKit':{fileIo:{mkdirSync(){},unlinkSync(){throw Error('absent')},renameSync(from,to){events.push('rename');assert.equal(from,to+'.part');exists=true}}},
     '@kit.AbilityKit': {common:{},insightIntentDriver:{GetInsightIntentFlag:{GET_FULL_INSIGHT_INTENT:1}, async getAllInsightIntentInfo(){events.push('registry');if(options.delayed)await gate;if(state.indexFails||options.registryFails){events.push('registry-refused');throw Object.assign(Error('not a system app'),{code:202})}events.push('registry-done');return []}}},
     // The download: progress, then success, or a failure for the first `failDownloads` tries; `finishedEarly` a task that

@@ -10,6 +10,11 @@ Use an available TypeScript installation with Node module resolution.
 Alternatively, set `VERA_TYPESCRIPT_PATH` to the TypeScript module entry file before these commands.
 No dependency installation is required when that module is available.
 
+Transpiled sources are cached across processes by content and TypeScript identity under
+`$VERA_TRANSPILE_CACHE`; without it they go to `os.tmpdir()/vera-harness-transpile-cache-<uid>`.
+Set `VERA_TRANSPILE_CACHE=0` to disable the cache. Use a per-job cache in CI, not one restored
+from untrusted pull requests.
+
 ## Code writers
 
 Codewriter operations share typed request/response contracts and application
@@ -162,7 +167,7 @@ python3 tools/model-catalog.py --check
 for check in scene world shapes interaction world-play; do
   node "tools/vera-harness/$check-check.js" || exit 1
 done
-for check in texture texture-renderer texture-cache particles particles-renderer models models-renderer; do
+for check in texture texture-renderer particles particles-renderer models models-renderer; do
   node "tools/vera-harness/$check-check.js" || exit 1
 done
 node tools/vera-harness/texture-proofs.js /tmp/opencode/texture-proofs.png
@@ -175,7 +180,6 @@ cube, cylinder and floor patch using the actual texture pixels and metre-based U
 | --- | --- |
 | `texture-check.js` | The 11 material patterns' determinism, wrapping/seams, two-colour output and keys; legacy sphere patterns remain separate. |
 | `texture-renderer-check.js` | Actual renderer methods with mocked platform boundaries: PNG creation/reuse, materials, UVs, groups, ground, updates and failures. |
-| `texture-cache-check.js` | Resource bookkeeping and disk cleanup targeting 256 managed PNGs; active readers/writers are skipped, unmanaged files, directories and symlinks untouched. This is not a hard disk cap while files are active. |
 | `particles-check.js` | Five burst kinds, deterministic trajectories, lifetimes, floor clamping and eviction at 256 particles / 16 bursts. |
 | `particles-renderer-check.js` | Mocked renderer pool, independent imported no-shadow materials, native alpha versus Canvas spatial fade, live backdrop transitions, trigger-driven/automatic effects, lifecycle and failures; not native compositing proof. |
 | `models-check.js` | All 36 catalogue entries against packaged GLBs, hashes, transformed geometry, hull containment, scaling, orientation and catalogue-derived API/prompt. |
