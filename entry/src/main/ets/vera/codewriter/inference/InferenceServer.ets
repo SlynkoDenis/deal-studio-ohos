@@ -52,6 +52,21 @@ export class InferenceOptions {
   }
 }
 
+/** Copy call controls before a session or model policy sets its own values. */
+export function copyInferenceOptions(options: InferenceOptions): InferenceOptions {
+  let out = new InferenceOptions(options.maxOutputTokens, options.thinking)
+  out.temperature = options.temperature
+  out.grammar = options.grammar
+  out.topP = options.topP
+  out.seed = options.seed
+  out.modelAdapter = options.modelAdapter
+  out.tools = options.tools.slice()
+  out.toolChoice = options.toolChoice
+  out.observation.label = options.observation.label
+  out.observation.index = options.observation.index
+  return out
+}
+
 export class InferenceObservation {
   label: string = ''
   index: number = 1
@@ -61,6 +76,20 @@ export class InferenceToolCall {
   id: string = ''
   name: string = ''
   arguments: string = ''
+}
+
+/** Reported counts: -1 is unknown, not zero. */
+export class CompletionUsage {
+  inputTokens: number = -1
+  cachedTokens: number = -1
+  outputTokens: number = -1
+  reasoningTokens: number = -1
+}
+
+export class TokenLogprob {
+  token: string
+  logprob: number
+  constructor(token: string, logprob: number) { this.token = token; this.logprob = logprob }
 }
 
 /** Raw generated suffix and execution metadata. No code parsing, assembly or workflow validation. */
@@ -74,6 +103,10 @@ export class InferenceSuffix {
   cacheHitTokens: number = 0
   prefillMs: number = 0
   thinkMs: number = 0
+  /** Populated when an executor can report raw usage or token alternatives. */
+  // TODO(dslynko): filter out this field
+  reportedUsage?: CompletionUsage
+  tokenProbs?: TokenLogprob[]
 }
 
 /** Execution failure, distinct from pipeline input/rendering/decoding errors. Cancellation is not wrapped. */

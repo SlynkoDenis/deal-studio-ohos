@@ -4,6 +4,7 @@ import { OperationCancellation, throwIfCancelled } from './OperationCancellation
 import { requestWithCancellation } from './VeraWebSearch'
 import { noteService, httpFailure } from './ServiceHealth'
 import { settings } from './SettingsStore'
+import { CloudCompletionSettings } from './CloudChatCompletions'
 import { askJevViaCloud } from './JevProxy'
 import { localJev } from './LocalJev'
 import { trace } from './VeraTiming'
@@ -11,14 +12,31 @@ import { SelectorCall, beginSelectorCall, finishSelectorCall, selectorUsage, sel
 
 const JEV_ENDPOINT: string = 'https://api.typesafe.ai/v1/systemone'
 
-export async function askSelector(body: string, apiKey: string, cancellation?: OperationCancellation): Promise<string> {
+function selectorBackend(): string {
+  return settings.useLocalSelector() ? 'local-experimental' : (settings.useJevProxy() ? 'llm' : 'typesafe')
+}
+
+export type SelectorAsk = (body: string, cancellation?: OperationCancellation) => Promise<string>
+
+export function bindSelector(cloud: CloudCompletionSettings): SelectorAsk {
+  let backend = selectorBackend()
+  let key = settings.getSelectorKey()
+  return (body: string, cancellation?: OperationCancellation): Promise<string> =>
+    askWithBackend(body, key, backend, cancellation, cloud)
+}
+
+export function askSelector(body: string, apiKey: string, cancellation?: OperationCancellation): Promise<string> {
+  return askWithBackend(body, apiKey, selectorBackend(), cancellation)
+}
+
+async function askWithBackend(body: string, apiKey: string, backend: string, cancellation?: OperationCancellation,
+    cloud?: CloudCompletionSettings): Promise<string> {
   throwIfCancelled(cancellation)
-  let backend = settings.useLocalSelector() ? 'local-experimental' : (settings.useJevProxy() ? 'llm' : 'typesafe')
-  let call = beginSelectorCall(backend, backend === 'llm' ? settings.getCloudModel() :
+  let call = beginSelectorCall(backend, backend === 'llm' ? (cloud?.model ?? settings.getCloudModel()) :
     (backend === 'typesafe' ? 'jev-latest' : localJev.identity()), body, cancellation)
   let started = Date.now()
   try {
-    let reply = await sendSelector(body, apiKey, call, cancellation)
+    let reply = await sendSelector(body, apiKey, call, cancellation, cloud)
     throwIfCancelled(cancellation)
     finishSelectorCall(call, reply)
     return reply
@@ -35,7 +53,7 @@ export async function askSelector(body: string, apiKey: string, cancellation?: O
 }
 
 async function sendSelector(body: string, apiKey: string, call: SelectorCall,
-    cancellation?: OperationCancellation): Promise<string> {
+    cancellation?: OperationCancellation, cloud?: CloudCompletionSettings): Promise<string> {
   if (call.backend === 'local-experimental') {
     let started = Date.now()
     let reply = await localJev.ask(body, cancellation)
@@ -49,7 +67,7 @@ async function sendSelector(body: string, apiKey: string, call: SelectorCall,
     trace('selector', fields)
     return reply
   }
-  if (call.backend === 'llm') { return askJevViaCloud(body, cancellation, call) }
+  if (call.backend === 'llm') { return askJevViaCloud(body, cancellation, call, cloud) }
   if (apiKey.length === 0) { return '' }
   try {
     let headers: Record<string, string> = {}
