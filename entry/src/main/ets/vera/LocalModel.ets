@@ -64,7 +64,7 @@ let lastStatus: string = ''
 /** Called once from EntryAbility, before any request. */
 export function initLocalModel(filesDir: string): void { filesDirectory = filesDir }
 
-export function localModelPath(): string { return filesDirectory + '/models/' + LOCAL_MODEL.file }
+function localModelPath(): string { return filesDirectory + '/models/' + LOCAL_MODEL.file }
 
 function adapterPath(a: LocalModelAdapter): string { return filesDirectory + '/models/' + a.file }
 

@@ -36,7 +36,7 @@ const {OperationController} = loadVera('OperationCancellation')
     FunctionBodies: 'function/bodies', FunctionBodiesRepair: 'function/repair',
     ProgramRepair: 'program/repair', Surface: 'program/surface', ProgramEdit: 'program/edit',
     ProgramRewrite: 'program/rewrite', WidgetInitial: 'widget/initial', WidgetRepair: 'widget/repair',
-    ConversationTurn: 'conversation/turn', ProgramInitial: 'program/initial'
+    ConversationTurn: 'conversation/turn'
   }
   for (const [operation, directory] of Object.entries(operationPaths)) {
     const pipelineRoot = path.join(root, 'pipelines', directory)
@@ -132,7 +132,7 @@ const {OperationController} = loadVera('OperationCancellation')
   for (const file of fs.readdirSync(configurations)) {
     const source = fs.readFileSync(path.join(configurations, file), 'utf8')
     assert.doesNotMatch(source, /instanceof|\.complete\(|async |await |catch\s*\(|validateCodeRequest|metadata\.|handleCodeRequest\s*=/, 'router configuration selects pipelines only: ' + file)
-    if (file === 'DefaultCodeRequestRouter.ets' || file === 'ReplacementProgramRouter.ets') assert.match(source, /CodeRequestRouter\(/)
+    if (file === 'DefaultCodeRequestRouter.ets') assert.match(source, /CodeRequestRouter\(/)
   }
   assert.deepEqual(Object.keys(new CodeResponse()).sort(), ['finishReason', 'metadata', 'text'])
   const options = new InferenceOptions(100)

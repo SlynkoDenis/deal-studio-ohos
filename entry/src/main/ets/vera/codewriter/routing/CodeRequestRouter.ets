@@ -201,17 +201,6 @@ export class FunctionBodiesRepairResponse extends CodeResponse {
 }
 
 // Whole-program operations.
-export class ProgramInitialRequest extends CodeRequest<ProgramInitialResponse> {
-  language: string = ''
-  prompt: string = ''
-  sampling: ProgramSampling = new ProgramSampling()
-}
-
-/** A complete candidate program. Compilation and acceptance belong to the workflow. */
-export class ProgramInitialResponse extends CodeResponse {
-  private operationResponse?: void
-}
-
 export class ProgramEditRequest extends CodeRequest<ProgramEditResponse> {
   language: string = ''
   guide: string = ''
@@ -346,7 +335,6 @@ export type SectionEditPipeline = Pipeline<SectionEditRequest, SectionEditRespon
 export type SectionRewritePipeline = Pipeline<SectionRewriteRequest, SectionRewriteResponse>
 export type FunctionBodiesPipeline = Pipeline<FunctionBodiesRequest, FunctionBodiesResponse>
 export type FunctionBodiesRepairPipeline = Pipeline<FunctionBodiesRepairRequest, FunctionBodiesRepairResponse>
-export type ProgramInitialPipeline = Pipeline<ProgramInitialRequest, ProgramInitialResponse>
 export type ProgramEditPipeline = Pipeline<ProgramEditRequest, ProgramEditResponse>
 export type ProgramRepairPipeline = Pipeline<ProgramRepairRequest, ProgramRepairResponse>
 export type ProgramRewritePipeline = Pipeline<ProgramRewriteRequest, ProgramRewriteResponse>
@@ -369,7 +357,6 @@ export class CodeRequestPipelines {
   widgetInitial: WidgetInitialPipeline | null = null
   widgetRepair: WidgetRepairPipeline | null = null
   conversationTurn: ConversationTurnPipeline | null = null
-  programInitial: ProgramInitialPipeline | null = null
 }
 
 type PipelineHandle<Q extends CodeRequest<R>, R extends CodeResponse> =
@@ -401,7 +388,6 @@ export class CodeRequestRouter {
     let widgetInitialHandle = snapshotPipeline<WidgetInitialRequest, WidgetInitialResponse>(pipelines.widgetInitial)
     let widgetRepairHandle = snapshotPipeline<WidgetRepairRequest, WidgetRepairResponse>(pipelines.widgetRepair)
     let conversationTurnHandle = snapshotPipeline<ConversationTurnRequest, ConversationTurnResponse>(pipelines.conversationTurn)
-    let programInitialHandle = snapshotPipeline<ProgramInitialRequest, ProgramInitialResponse>(pipelines.programInitial)
     let dispatch = async (request: CodeRequest): Promise<CodeResponse> => {
       throwIfCancelled(cancellation)
       if (!(request instanceof CodeRequest)) { throw new Error('Expected code request instance') }
@@ -443,9 +429,6 @@ export class CodeRequestRouter {
       } else if (request instanceof ConversationTurnRequest) {
         if (conversationTurnHandle === null) { throw new Error('Unsupported code request slot: conversationTurn') }
         answer = await conversationTurnHandle(request, server, cancellation)
-      } else if (request instanceof ProgramInitialRequest) {
-        if (programInitialHandle === null) { throw new Error('Unsupported code request slot: programInitial') }
-        answer = await programInitialHandle(request, server, cancellation)
       } else { throw new Error('Unsupported code request class') }
       throwIfCancelled(cancellation)
       return answer
@@ -468,7 +451,6 @@ export function codeScenario(request: CodeRequest): string {
   if (request instanceof ProgramRewriteRequest) { return 'program-rewrite' }
   if (request instanceof WidgetRequest) { return 'widget' }
   if (request instanceof ConversationTurnRequest) { return 'conversation-turn' }
-  if (request instanceof ProgramInitialRequest) { return 'program-initial' }
   throw new Error('Unsupported code request class')
 }
 
@@ -486,7 +468,6 @@ export function codeRequestKind(request: CodeRequest): string {
   if (request instanceof WidgetInitialRequest) { return 'widgetInitial' }
   if (request instanceof WidgetRepairRequest) { return 'widgetRepair' }
   if (request instanceof ConversationTurnRequest) { return 'conversationTurn' }
-  if (request instanceof ProgramInitialRequest) { return 'programInitial' }
   throw new Error('Unsupported code request class')
 }
 
@@ -498,7 +479,7 @@ function validateCodeRequest(request: CodeRequest): void {
   if ((request instanceof FunctionBodiesRequest || request instanceof FunctionBodiesRepairRequest) && request.functionHoles === null) {
     throw new Error('Missing request field: functionHoles')
   }
-  if (request instanceof ProgramInitialRequest || request instanceof ProgramEditRequest || request instanceof ProgramRepairRequest) {
+  if (request instanceof ProgramEditRequest || request instanceof ProgramRepairRequest) {
     let sampling = request.sampling
     if (sampling === null || (sampling.topP !== null && (typeof sampling.topP !== 'number' || !Number.isFinite(sampling.topP) || sampling.topP <= 0 || sampling.topP > 1)) ||
         (sampling.seed !== null && !Number.isSafeInteger(sampling.seed))) { throw new Error('Invalid program sampling controls') }

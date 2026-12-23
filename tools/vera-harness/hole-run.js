@@ -23,7 +23,7 @@ const {createCodeRequestHandler} = loadVera('codewriter/CodeRequestHandlers')
 const {HttpInferenceServer} = loadVera('codewriter/inference/implementations/HttpInferenceServer')
 const {VirtualMachine, deserializeVbc2, decodeRuntimeValue} = loadVera('VeraInterpreter')
 const {UiHostEnvironment, decodeVeraUi} = loadVera('VeraUi')
-const {foundTargets} = loadVera('agent/AgentCustom')
+const {foundTargets} = loadVera('codewriter/pipelines/section/SectionRules')
 
 const args = process.argv.slice(2)
 const option = (flag, fallback) => { const i = args.indexOf(flag); if (i < 0) return fallback; const v = args[i + 1]; args.splice(i, 2); return v }

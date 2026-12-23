@@ -22,10 +22,6 @@ import { playSurface } from '../VeraSurfacePlay'
 import { playWorld, TRAVEL_KINDS } from '../VeraWorldPlay'
 import { asksFor3D } from '../Asks3D'
 
-export { surfaceLanguage, worldLanguage, WORLD_COMPONENTS } from '../codewriter/pipelines/program/ProgramLanguage'
-export { languageWith } from '../codewriter/pipelines/CatalogueLanguage'
-export { asksFor3D } from '../Asks3D'
-
 /** Room for a whole game: its records, its frame, its fingers and its drawing. */
 export const SURFACE_TOKENS: number = 14000
 

@@ -13,7 +13,7 @@ const operations = {
   FunctionBodies: 'function/bodies', FunctionBodiesRepair: 'function/repair',
   ProgramRepair: 'program/repair', Surface: 'program/surface', ProgramEdit: 'program/edit',
   ProgramRewrite: 'program/rewrite', WidgetInitial: 'widget/initial', WidgetRepair: 'widget/repair',
-  ConversationTurn: 'conversation/turn', ProgramInitial: 'program/initial'
+  ConversationTurn: 'conversation/turn'
 }
 ;(async () => {
   const suffix = Object.assign(new InferenceSuffix(), {text: '{"holes":{}}', finishReason: 'stop',
@@ -56,5 +56,5 @@ const operations = {
   pipelines.sectionInitial = null
   await a.handleCodeRequest(new SectionInitialRequest(10)); await b.handleCodeRequest(new SectionInitialRequest(10))
   assert.deepEqual(selected, [server, other])
-  console.log('PASS 13 concrete response identities, operation-only fields, explicit metadata, typed failure outputs and exact server/configuration binding; no inference')
+  console.log('PASS 12 concrete response identities, operation-only fields, explicit metadata, typed failure outputs and exact server/configuration binding; no inference')
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -19,7 +19,7 @@ Application workflow
 
 `AgentHost.handleCodeRequest` and `BlockCalls.handleCodeRequest` are the injected
 writing boundary. The public `CodeRequestRouter` contract owns the request and paired response
-types for sections, function bodies, widgets, program generation/editing/repair
+types for sections, function bodies, widgets, program editing/repair
 and conversation turns. Pipeline interfaces consume these types; callers need
 not import any pipeline implementation. Each pipeline lives under the path of
 its expected contract (for example, `pipelines/section/initial/Default.ets`) and
@@ -35,8 +35,6 @@ operation and retains it through repairs.
 ## Router implementations and inference
 
 - **Default:** existing prompt, parser and editing policies.
-- **Replacement program:** whole-program initial, edit and repair operations.
-  Used by the legacy native prefix generation path.
 - **Trained model:** upstream VERA-trained prompt preparation, signature context,
   call hints, fixed non-thinking template and explicit LoRA adapter intent.
   Plain program editing and eligible repair collapse state only inside the
@@ -44,7 +42,6 @@ operation and retains it through repairs.
 
 The application's on-device model setting selects the trained composition with
 the queued llama.cpp chat executor. The cloud uses the default composition.
-The legacy native prefix path remains distinct from trained chat inference.
 
 HTTP and llama chat inference implementations consume logical
 messages and return suffixes, tool calls and execution measurements. A provider

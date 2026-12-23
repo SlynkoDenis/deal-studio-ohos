@@ -122,7 +122,7 @@ async function patched(changes, run) {
 async function networkCancellationChecks() {
   const search = networkSource('VeraWebSearch')
   const proxy = networkSource('JevProxy', {'./VeraWebSearch': search})
-  const compose = networkSource('VeraCompose', {'./VeraWebSearch': search, './JevProxy': proxy})
+  const {askSelector} = networkSource('VeraSelector', {'./VeraWebSearch': search, './JevProxy': proxy})
   const body = count => JSON.stringify({state: 'packing checklist', questions: Object.fromEntries(
     Array.from({length: count}, (_, i) => ['ready.' + i, {type: 'choice', criteria: {checklist: 'packing', note: 'prose'}}]))})
   const exaResponse = {responseCode: 200, result: JSON.stringify({results: [{title: 'Packing', url: 'https://example.test/packing', text: 'Bring water'}]})}
@@ -143,7 +143,7 @@ async function networkCancellationChecks() {
     for (const mode of ['exa', 'http', 'proxy']) {
       const invoke = cancellation => mode === 'exa'
         ? search.webSearch('packing checklist', 400, cancellation)
-        : compose.askJev(body(mode === 'proxy' ? 6 : 1), 'test-selector-key', cancellation)
+        : askSelector(body(mode === 'proxy' ? 6 : 1), 'test-selector-key', cancellation)
       const response = mode === 'exa' ? exaResponse : mode === 'http' ? jevResponse : cloudResponse
       await patched([[settings, 'useJevProxy', () => mode === 'proxy']], async () => {
         await test(mode + ' successful control', async () => {
@@ -233,7 +233,7 @@ async function networkCancellationChecks() {
           [globalThis, 'setTimeout', (callback, ms) => { const timer = {callback, ms, cleared: false}; timers.push(timer); return timer }],
           [globalThis, 'clearTimeout', timer => { timer.cleared = true }]
         ], async () => {
-          const pending = observe(compose.askJev(body(1), 'test-selector-key', cancellation))
+          const pending = observe(askSelector(body(1), 'test-selector-key', cancellation))
           for (const ms of [500, 1000, 2000]) {
             await drain()
             const timer = timers[timers.length - 1]

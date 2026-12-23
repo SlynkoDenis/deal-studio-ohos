@@ -37,7 +37,7 @@ const MAX_BLOCKS: number = 6
 const EDIT_ABOVE: number = 0.6
 
 /** The literal blocks an edit may point at: what the model wrote for the request, and the notice it left in place of what it could not. */
-export const WRITTEN_KINDS: string[] = ['custom', 'notice']
+const WRITTEN_KINDS: string[] = ['custom', 'notice']
 
 export const OP_NONE: string = 'none'
 export const OP_ADD: string = 'add_block'
@@ -331,7 +331,7 @@ function defaultValues(spec: FragmentSpec): Map<string, string> {
  * breaks is dropped back to the plain stack rather than refused: the person asked for the change, not
  * for the layout.
  */
-export function applyEdit(c: Composition, edit: CompositionEdit, values: Map<string, string> | null = null): Composition | null {
+function applyEdit(c: Composition, edit: CompositionEdit, values: Map<string, string> | null = null): Composition | null {
   let out = c.copy()
   let kinds = out.kinds()
   if (edit.op === OP_ADD) {
@@ -409,7 +409,7 @@ function readFromElsewhere(c: Composition, at: number): boolean {
   })
 }
 
-export function buildEditRequest(request: string, c: Composition): string {
+function buildEditRequest(request: string, c: Composition): string {
   let specs = fragments()
   let present: string[] = c.targetKinds()
   let kindCriteria: Record<string, Object> = {}
@@ -446,7 +446,7 @@ export function buildEditRequest(request: string, c: Composition): string {
 }
 
 /** Jev's answer as an edit; `none` whenever any part of it is missing, unsure or inconsistent with the screen. Never throws. */
-export function readEditAnswer(body: string, c: Composition): CompositionEdit {
+function readEditAnswer(body: string, c: Composition): CompositionEdit {
   let edit = new CompositionEdit()
   let answers: Record<string, Object> = {}
   try {
@@ -491,7 +491,7 @@ export async function selectEdit(request: string, c: Composition, apiKey: string
   return edit
 }
 
-export type EditSelector = (request: string, c: Composition, cancellation?: OperationCancellation) => Promise<CompositionEdit>
+type EditSelector = (request: string, c: Composition, cancellation?: OperationCancellation) => Promise<CompositionEdit>
 
 export class EditResult {
   /** True when the screen was rebuilt; false sends the request to the model's refine path. */

@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict')
 const {loadVera} = require('./source-loader')
 const {lookupText, recordLine, LOOKUP_CHARS, LOOKUP_MIN_INTENTS} = loadVera('agent/AgentHost')
-const {foundTargets} = loadVera('agent/AgentCustom')
+const {foundTargets} = loadVera('codewriter/pipelines/section/SectionRules')
 const {sdkCallExample, sdkCallShape, callShowsParams} = loadVera('SdkCallShape')
 
 // The call shape: the `>` of a function type's `=>` closes nothing, so an object type after it is one parameter, not split

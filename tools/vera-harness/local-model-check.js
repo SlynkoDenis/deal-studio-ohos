@@ -121,12 +121,6 @@ const run = async () => {
     assert.equal(result.metadata.provider,'local-code-v2')
     assert.equal(result.metadata.inputTokens,100)
     assert.equal(deepseek.getSideCalls().at(-1).onPhone,true)
-    const {ProgramInitialRequest}=loadVera('codewriter/routing/CodeRequestRouter')
-    const initial=new ProgramInitialRequest(300,true)
-    initial.prompt='The change asked for now: repair this error'
-    native.replies.push({text:'candidate'})
-    await deepseek.codeRequestHandler()(initial)
-    assert.equal(native.params.at(-1).adapter,'','typed initial operation does not select a LoRA from prompt wording')
     const {ConversationTurnRequest}=loadVera('codewriter/routing/CodeRequestRouter')
     const conversation=new ConversationTurnRequest(200)
     conversation.conversation.language='BASE LANGUAGE'
@@ -275,7 +269,7 @@ const run = async () => {
     const lp = loadVera('LocalPrompt')
     const {SECTION_FORMAT} = loadVera('agent/SectionFormat')
     const app = loadVera('agent/AppFormat')
-    const {languageWith} = loadVera('agent/AgentSurface')
+    const {languageWith} = loadVera('codewriter/pipelines/CatalogueLanguage')
     const refine = loadVera('VeraWidgetRefine')
     const custom = require('./codeask-test-loader').loadVera('agent/AgentCustom')  // writeSection with a text ask
     const L = 'LANG head\nUI constructors (all return ui.View):\n  ui.Column\nClock -- time.\nLANG tail'

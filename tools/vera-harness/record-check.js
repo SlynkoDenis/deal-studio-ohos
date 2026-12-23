@@ -11,6 +11,7 @@ const {AgentHost} = loadVera('agent/AgentHost')
 const {AgentRequest, runAgent} = loadVera('agent/VeraAgent')
 const {BlockCalls, fillSections} = loadVera('SectionFill')
 const rec = loadVera('VeraComposition')
+const selector = loadVera('VeraSelector')
 const {compileVeraSource} = loadVera('VeraCompiler')
 const {smokeRun} = loadVera('VeraSmoke')
 
@@ -27,6 +28,13 @@ function host(label) {
 }
 const serve = async label => runAgent(Object.assign(new AgentRequest(), {prompt: label}), host(label))
 const runs = source => smokeRun(compileVeraSource(source)) === ''
+const answer = (op, target = 'none', kind = 'none') => JSON.stringify({answers: {
+  'edit.op': {choice: op, confidence: 0.9}, 'edit.target': {choice: target, confidence: 0.9}, 'edit.kind': {choice: kind, confidence: 0.9}}})
+let selectorReply = ''
+let selectorBody = ''
+selector.askSelector = async body => { selectorBody = body; return selectorReply }
+const select = (...choice) => { selectorReply = answer(...choice); return (request, record, cancellation) => rec.selectEdit(request, record, '', cancellation) }
+const change = (request, record, ...choice) => rec.editComposition(request, record, select(...choice))
 
 ;(async () => {
   // Every plan the agent serves has a record that rebuilds exactly its program: parts only, parts and a section, a widget.
@@ -70,28 +78,35 @@ const runs = source => smokeRun(compileVeraSource(source)) === ''
   // Edits on it: a section is added beside the parts, the added block is the catalogue's and the program still runs.
   {
     const base = tipping.record
-    const added = rec.applyEdit(base, Object.assign(new rec.CompositionEdit(), {op: rec.OP_ADD, kind: 'note'}))
-    assert.notEqual(added, null)
-    assert.equal(added.blocks[added.blocks.length - 1].kind, 'note')
-    const source = rec.composeFrom(added)
-    assert.ok(runs(source), 'the program with a note added runs')
-    assert.ok(source.includes('function view('))
+    const added = await change('add a note', base, rec.OP_ADD, 'none', 'note')
+    assert.equal(added.applied, true, added.note)
+    assert.deepEqual(added.composition.kinds().slice(-1), ['note'])
+    assert.ok(runs(added.source), 'the program with a note added runs')
+    assert.ok(added.source.includes('function view('))
+    assert.ok(added.vbc2.length > 0)
     // The section is put on top of everything, parts included: the numbering of the others follows its place.
-    const top = rec.applyEdit(base, Object.assign(new rec.CompositionEdit(), {op: rec.OP_TOP, target: 'key_facts'}))
-    assert.equal(top.blocks[0].kind, 'key_facts')
-    assert.ok(runs(rec.composeFrom(top)), 'moved to the top, it still runs')
+    const top = await change('move key facts to the top', base, rec.OP_TOP, 'key_facts')
+    assert.equal(top.applied, true, top.note)
+    assert.equal(top.composition.blocks[0].kind, 'key_facts')
+    assert.ok(runs(top.source), 'moved to the top, it still runs')
     // Taking the section away leaves the parts.
-    const removed = rec.applyEdit(base, Object.assign(new rec.CompositionEdit(), {op: rec.OP_REMOVE, target: 'key_facts'}))
-    assert.ok(removed !== null && !removed.kinds().includes('key_facts') && runs(rec.composeFrom(removed)))
-    // The count of sections that may be added is the catalogue's, not the parts': the screen has more than six blocks already.
+    const removed = await change('remove key facts', base, rec.OP_REMOVE, 'key_facts')
+    assert.equal(removed.applied, true, removed.note)
+    assert.ok(!removed.composition.kinds().includes('key_facts') && runs(removed.source))
+    // The count of sections that may be added is the catalogue's, not the parts'.
     assert.ok(base.blocks.length >= 4)
-    let grown = base
-    for (const kind of ['note', 'rating', 'spotlight', 'actions', 'progress_goal']) {
-      grown = rec.applyEdit(grown, Object.assign(new rec.CompositionEdit(), {op: rec.OP_ADD, kind}))
-      assert.notEqual(grown, null, kind + ' was refused though the catalogue has fewer than six')
+    let grown = added.composition
+    for (const kind of ['rating', 'spotlight', 'actions', 'progress_goal']) {
+      const next = await change('add ' + kind, grown, rec.OP_ADD, 'none', kind)
+      assert.equal(next.applied, true, kind + ' was refused though the catalogue has fewer than six: ' + next.note)
+      grown = next.composition
     }
     assert.equal(grown.catalogueCount(), 6)
-    assert.equal(rec.applyEdit(grown, Object.assign(new rec.CompositionEdit(), {op: rec.OP_ADD, kind: 'metrics'})), null, 'a seventh section of the catalogue is too many')
+    const seventh = await change('add metrics', grown, rec.OP_ADD, 'none', 'metrics')
+    assert.equal(seventh.applied, false, 'a seventh section of the catalogue is too many')
+    assert.match(seventh.note, /cannot be applied/)
+    const none = await change('make it bigger', base, rec.OP_NONE)
+    assert.equal(none.applied, false)
   }
 
   // Jev may point at the written section and the notice, never at a part: a part named as the target is no edit.
@@ -102,24 +117,15 @@ const runs = source => smokeRun(compileVeraSource(source)) === ''
     written.literal = Object.assign(Object.create(Object.getPrototypeOf(written.literal)), written.literal, {kind: 'custom', criteria: 'a part written for this request that does: splits the bill'})
     c.blocks.push(written)
     assert.deepEqual(c.targetKinds(), ['key_facts', 'custom'])
-    const req = JSON.parse(rec.buildEditRequest('remove the part that splits the bill', c))
-    assert.equal(req.questions['edit.target'].criteria.custom, 'a part written for this request that does: splits the bill')
-    assert.ok(!('inputs' in req.questions['edit.target'].criteria) && !('figures' in req.questions['edit.target'].criteria))
-    const answer = (op, target, kind) => JSON.stringify({answers: {'edit.op': {choice: op, confidence: 0.9}, 'edit.target': {choice: target, confidence: 0.9}, 'edit.kind': {choice: kind, confidence: 0.9}}})
-    assert.equal(rec.readEditAnswer(answer('remove_block', 'custom', 'none'), c).target, 'custom')
-    assert.equal(rec.readEditAnswer(answer('remove_block', 'figures', 'none'), c).op, 'none', 'a part is not a target')
-  }
-
-  // End to end: the structural edit of a served screen, with no model, rebuilds and runs; the one it cannot do goes back to the model.
-  {
-    const select = async () => Object.assign(new rec.CompositionEdit(), {op: rec.OP_ADD, kind: 'note', note: 'edit=add_block kind=note'})
-    const done = await rec.editComposition('add a note', tipping.record, select)
-    assert.equal(done.applied, true, done.note)
-    assert.ok(done.source.includes('function view('))
-    assert.ok(done.vbc2.length > 0)
-    assert.deepEqual(done.composition.kinds().slice(-1), ['note'])
-    const none = await rec.editComposition('make it bigger', tipping.record, async () => new rec.CompositionEdit())
-    assert.equal(none.applied, false)
+    selectorReply = answer('remove_block', 'custom')
+    const edit = await rec.selectEdit('remove the part that splits the bill', c, '')
+    const criteria = JSON.parse(selectorBody).questions['edit.target'].criteria
+    assert.equal(criteria.custom, 'a part written for this request that does: splits the bill')
+    assert.ok(!('inputs' in criteria) && !('figures' in criteria))
+    assert.equal(edit.target, 'custom')
+    selectorReply = answer('remove_block', 'figures')
+    const figures = await rec.selectEdit('remove the figures', c, '')
+    assert.equal(figures.op, 'none', 'a part is not a target')
   }
 
   console.log('record-check: ok (' + served.length + ' served plans)')

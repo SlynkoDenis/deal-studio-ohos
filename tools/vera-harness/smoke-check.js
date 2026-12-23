@@ -9,7 +9,7 @@ const {smokeRun} = loadVera('VeraSmoke')
 const {VirtualMachine, deserializeVbc2, BytecodeModule, BytecodeFunction, Instruction, RuntimeTrap,
   VeraNumberValue, VeraArrayValue, VeraObjectValue, Cell, FunctionValue, HostEnvironment, EmptyHostEnvironment,
   freshArrayValue, freshObjectValue, decodeRuntimeValue, NULL_VALUE} = loadVera('VeraInterpreter')
-const {quoteDiagnostics} = loadVera('VeraRepair')
+const {repairPrompt} = loadVera('VeraRepair')
 
 const program = (handlers, rows) => `@jsonable
 class AppState {
@@ -52,7 +52,7 @@ ${rows}
   assert.ok(found.startsWith(`${loop + 1}:1 R0022 The program compiled, but stopped drawing the screen after setName, add: array length limit reached`), found)
   assert.ok(found.includes(`inside the loop at line ${loop}, which never stopped`), found)
   assert.ok(found.endsWith(`\n${loop}:1 R0022 the loop it was in`), found)
-  assert.match(quoteDiagnostics(source, found), new RegExp(`${loop} \\|   while \\(i >= 0\\) \\{`))
+  assert.ok(repairPrompt('Keep the list responsive.', found, true, source).includes(`\n    ${loop} |   while (i >= 0) {\n`))
 }
 
 // The same loop counting down runs; a handler that traps on the made-up value (an index the list lacks) is set aside.

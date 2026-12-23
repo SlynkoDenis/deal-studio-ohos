@@ -11,7 +11,7 @@ codewriter/
     section/{initial,edit,rewrite}/
     function/{bodies,repair}/
     widget/{initial,repair}/
-    program/{initial,edit,rewrite,repair,surface}/
+    program/{edit,rewrite,repair,surface}/
     conversation/turn/
   inference/
     InferenceServer.ets
@@ -25,12 +25,12 @@ codewriter/
 
 The public router contract owns all concrete requests, responses and their
 operation data. It also defines a generic pipeline interface and typed aliases for each operation.
-There are thirteen slots: section initial/edit/rewrite, function bodies/repair,
-widget initial/repair, program initial/edit/rewrite/repair/surface and
+There are twelve slots: section initial/edit/rewrite, function bodies/repair,
+widget initial/repair, program edit/rewrite/repair/surface and
 conversation turn. Shared prompt helpers live under their operation family;
 callers construct operation requests directly from
 `routing/CodeRequestRouter.ets`. Each operation directory identifies its typed
-contract; filenames identify concrete implementations (Default.ets, Trained.ets, Compact.ets, Replacement.ets).
+contract; filenames identify concrete implementations (Default.ets, Trained.ets, Compact.ets).
 Family-shared resources remain at the family level. No contract files or
 implementation-specific subdirectories are needed.
 
@@ -76,8 +76,6 @@ let result: FunctionBodiesResponse = await router.handleCodeRequest(
 Router implementations in `routing/implementations/` compose concrete pipeline slots:
 
 - `DefaultCodeRequestRouter.ets`: default prompt pipelines.
-- `ReplacementProgramRouter.ets`: initial generation and complete
-  replacement edit/repair.
 - `TrainedModelRouter.ets`: trained prompt/response strategy, independent
   of whether inference executes on host or phone.
 - `InstalledTrainedModelRouter.ets`: configures the trained strategy from

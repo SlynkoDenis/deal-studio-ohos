@@ -102,7 +102,7 @@ const SEARCH_NOTE: string =
   'line (for example "a card for the store with this photo: https://..."). Never write an image address that no result gave you.'
 
 /** The chat's system prompt; the search note only when there is a search tool to describe. */
-export function chatSystemPrompt(canSearch: boolean): string {
+function chatSystemPrompt(canSearch: boolean): string {
   return canSearch ? CHAT_SYSTEM_PROMPT + SEARCH_NOTE : CHAT_SYSTEM_PROMPT
 }
 
@@ -751,7 +751,7 @@ function progressStatus(doing: string, p: GenerateProgress): string {
  * results (this turn's, or those of the reply just before: VeraWidgetContext.earlierSearchResults), compose off or
  * no Jev key.
  */
-export function chatAgentSource(context: WidgetBuildContext): string {
+function chatAgentSource(context: WidgetBuildContext): string {
   if (context.source.length > 0 || context.verifiedSearchResults.length > 0 || !composeEnabled() || !settings.hasSelector()) { return '' }
   if (context.request.trim().length > 0) { return 'request' }
   if (context.brief.trim().length > 0) { return 'description' }

@@ -2,7 +2,7 @@ import { CodeRequest, CodeRequestHandler, CodeResponse } from '../codewriter/rou
 import { AgentHost, HoleRecord, checkAgent, agentCancellation, lookupText } from './AgentHost'
 import { BlockRequest, BlockFill, PreparedSections, fillSections, prepareSections, resumeSections } from '../SectionFill'
 import { appBlockCalls } from '../SectionFillApp'
-import { askJev } from '../VeraCompose'
+import { askSelector } from '../VeraSelector'
 import { deepseek, discoveryToolResult, SEARCH_MIN_SCORE_AGAIN } from '../DeepSeekEngine'
 import { isSdkTargetImplemented } from '../VeraSdkBackend'
 import { poolTargetsIfBuilt } from '../VeraIntentIndex'
@@ -34,7 +34,7 @@ export function appAgentHost(status: (text: string) => void, preview: (vbc2: str
   host.askJev = async (body: string): Promise<string> => {
     checkAgent(host)
     try {
-      return await askJev(body, settings.getSelectorKey(), operation)
+      return await askSelector(body, settings.getSelectorKey(), operation)
     } finally {
       checkAgent(host)
     }

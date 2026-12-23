@@ -9,45 +9,12 @@ const live = loadVera('VeraLive')
 const search = loadVera('VeraWebSearch')
 const {settings} = loadVera('SettingsStore')
 
-// ---- the pure parts -------------------------------------------------------------------------------------------------------------
-assert.equal(live.normalizeFigure('1 234,56 RUB'), '1234.56rub')
-assert.equal(live.foundIn('92,45', 'Rate: 92.45 RUB today'), true, 'comma and dot are the same mark')
-assert.equal(live.foundIn('92.45', 'rate 92,45'), true)
-assert.equal(live.foundIn('93.00', 'rate 92.45'), false)
-assert.equal(live.foundIn('-', 'a - b'), false)
-assert.equal(live.foundIn('', 'abc'), false)
-// a figure is found as a number of its own, not inside a longer one
-assert.equal(live.foundIn('5', 'in 2025 it rose'), false, '5 is not in 2025')
-assert.equal(live.foundIn('1.2', 'it was 11.25 then'), false, '1.2 is not in 11.25')
-assert.equal(live.foundIn('1,2', 'it was 11,25 then'), false, 'with the comma as the mark too')
-assert.equal(live.foundIn('25', 'in 2025 and 25 more'), true, 'a later occurrence may be the right one')
-assert.equal(live.foundIn('5', 'one, 5, and 6'), true, 'a comma between numbers in a list is not part of a number')
-assert.equal(live.foundIn('5', 'it cost 5.'), true, 'a full stop after it is a full stop')
-assert.equal(live.foundIn('92.45', 'USD 92,45 EUR'), true)
-assert.equal(live.foundIn('92.45 RUB', 'rate 92.45 RUB.'), true)
-assert.equal(live.foundIn('$5', 'costs $5 each'), true, 'a value that begins with a sign is matched on its number end only')
-assert.equal(live.domainOf('https://www.cbr.ru/currency_base/daily/?x=1'), 'cbr.ru')
-assert.equal(live.domainOf('http://rates.example.com'), 'rates.example.com')
-assert.equal(live.domainOf('example.org/path'), 'example.org')
-
 const HITS = [
-  {title: 'Bank of Russia official rates', url: 'https://www.cbr.ru/currency_base/daily/', snippet: 'USD 92,45 EUR 100,10 as of today'},
-  {title: 'Some blog', url: 'https://blog.example.com/fx', snippet: 'My guess: the dollar will reach 120 next year, 99.99 now'}
+  {title: 'Bank of Russia official rates', url: 'https://www.cbr.ru/currency_base/daily/?x=1', snippet: 'USD 92,45 EUR 100,10 as of today'},
+  {title: 'Some blog', url: 'https://blog.example.com/fx', snippet: 'My guess: the dollar will reach 120 next year, 99.99 now; in 2025 it rose'},
+  {title: 'Rates', url: 'http://rates.example.com', snippet: 'USD 1234.56 rub; rate 92.45 RUB.; costs $5 each'},
+  {title: 'History', url: 'example.org/path', snippet: 'In 2025 and 25 more; one, 5, and 6; it was 11.25 then, or 11,25; it cost 7.'}
 ]
-// the model names a result; the figure must be in that result, and the source is that result's own address
-let r = live.readExtraction('1|1|92,45\n2|1|100,10', [1, 2], HITS)
-assert.deepEqual(r.values, ['92,45', '100,10', '']); assert.equal(r.accepted, 2); assert.equal(r.source, 0); assert.equal(r.rejected, 0)
-r = live.readExtraction('1|1|93,00', [1], HITS)
-assert.equal(r.accepted, 0); assert.equal(r.rejected, 1, 'a figure not in the named result is dropped')
-r = live.readExtraction('1|2|92,45', [1], HITS)
-assert.equal(r.accepted, 0, 'right figure, wrong result: dropped')
-r = live.readExtraction('1|9|92,45\n2|-|-\nnonsense\n7|1|1', [1, 2], HITS)
-assert.equal(r.accepted, 0); assert.equal(r.rejected, 0, 'a result number that does not exist, a dash, junk and an unasked label are ignored')
-r = live.readExtraction('1|2|99.99\n1|1|92,45', [1], HITS)
-assert.equal(r.values[0], '99.99', 'the first answer for a label wins'); assert.equal(r.source, 1)
-assert.equal(live.formatAnswer(live.readExtraction('1|1|92,45', [1], HITS), HITS, '14:05'),
-  'ok\n92,45\n\n\nsource\tcbr.ru\thttps://www.cbr.ru/currency_base/daily/\nasof\t14:05')
-assert.match(live.formatAnswer(live.readExtraction('1|1|93,00', [1], HITS), HITS, '14:05'), /^error: the figures were not in the search results \(the model gave 1 that were not\)/)
 
 // ---- the compiler lets this one host address through even when the SDK index knows nothing of it, and still refuses another
 // "Vera." one; its parameters are written out, as Vera.Source.fetch's (E2114) ---------------------------------------------------
@@ -65,45 +32,108 @@ globalThis.__sdkTargetHook = () => false
 
 // ---- the host function end to end, with a canned search and a canned model ---------------------------------------------------------
 ;(async () => {
-  settings.hasExaKey = () => true; settings.hasApiKey = () => true; settings.getApiKey = () => 'k'; settings.getBaseUrl = () => 'https://m'; settings.getModel = () => 'm'
+  settings.hasExaKey = () => true; settings.hasApiKey = () => true; settings.getApiKey = () => 'k'; settings.getBaseUrl = () => 'https://m'; settings.getModel = () => 'm'; settings.getCloudModel = () => 'm'
   let searches = []
   search.webSearchHits = async q => { searches.push(q); return {hits: HITS, error: ''} }
-  const model = reply => { globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => ({responseCode: 200, result: JSON.stringify({choices: [{message: {content: reply}}]})})}) }
-  const fresh = async p => { live.resetLiveAnswers(); return live.liveFetch(p) }
-  const params = new Map([['query', 'usd rub today'], ['labels', 'USD/RUB||']])
-  model('1|1|92,45')
-  let answer = await fresh(params)
-  assert.match(answer, /^ok\n92,45\n\n\nsource\tcbr\.ru\thttps:\/\/www\.cbr\.ru\/currency_base\/daily\/\nasof\t\d\d:\d\d:\d\d$/); assert.deepEqual(searches, ['usd rub today'])
-  model('1|1|95,00')
-  assert.match(await fresh(params), /^error: the figures were not in the search results/)
-  model('1|2|99.99')
-  assert.match(await fresh(params), /^ok\n99\.99\n\n\nsource\tblog\.example\.com\thttps:\/\/blog\.example\.com\/fx/, 'the source is the result the figure was found in')
-  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => ({responseCode: 500, result: ''})})
-  assert.equal(await fresh(params), 'error: the model did not answer')
-  search.webSearchHits = async () => ({hits: [], error: 'no results'})
-  assert.equal(await fresh(params), 'error: no results')
-  search.webSearchHits = async () => ({hits: [], error: 'search answered HTTP 401'})
-  assert.equal(await fresh(params), 'error: search answered HTTP 401')
-  assert.equal(await fresh(new Map([['query', ''], ['labels', 'A||']])), 'error: nothing to look up')
-  assert.equal(await fresh(new Map([['query', 'x'], ['labels', '||']])), 'error: nothing to look up')
-  settings.hasExaKey = () => false
-  assert.match(await fresh(params), /^error: no search key/)
-  settings.hasExaKey = () => true; settings.hasApiKey = () => false
-  assert.match(await fresh(params), /^error: no model key/)
-  // The same query and labels asked again within LIVE_REUSE_MS are answered from what was read: no second search, no second model call.
-  settings.hasExaKey = () => true; settings.hasApiKey = () => true
-  live.resetLiveAnswers(); searches = []
+  let request
   let modelCalls = 0
+  const model = (reply, ...failures) => { globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async (_url, options) => {
+    modelCalls++
+    request = options
+    return failures.shift() || {responseCode: 200, result: JSON.stringify({choices: [{message: {content: reply}}]})}
+  }}) }
+  const params = (query, labels = 'USD/RUB||') => new Map([['query', query], ['labels', labels]])
+  model('1|1|92,45\n2|1|100,10')
+  const answer = await live.liveFetch(params('usd rub today', 'USD/RUB|EUR/RUB'))
+  const lines = answer.split('\n')
+  assert.deepEqual(lines.slice(0, -1), ['ok', '92,45', '100,10', '', `source\tcbr.ru\t${HITS[0].url}`])
+  assert.match(lines.at(-1), /^asof\t\d\d:\d\d:\d\d$/)
+  assert.deepEqual(searches, ['usd rub today'])
+  const liveBody = JSON.parse(request.extraData)
+  assert.deepEqual([request.connectTimeout, request.readTimeout, liveBody.stream, liveBody.temperature, liveBody.max_tokens, liveBody.thinking],
+    [5000, 15000, false, 0, 200, {type: 'disabled'}])
+
+  // Uncached prompts count against the limit; an immediate repeat does not.
+  const ask = loadVera('VeraAsk')
+  const realNow = Date.now
+  const start = realNow()
+  let now = start
+  Date.now = () => now
+  try {
+    model('  Three ideas.  ')
+    const before = modelCalls
+    const askFor = i => ask.askText(new Map([['prompt', `Ideas for prompt ${i}`], ['maxWords', '20']]))
+    assert.equal(await askFor(0), 'Three ideas.')
+    const askBody = JSON.parse(request.extraData)
+    assert.deepEqual([request.connectTimeout, request.readTimeout, askBody.stream, askBody.temperature, askBody.max_tokens, askBody.thinking, askBody.enable_thinking],
+      [5000, 30000, false, 0.7, 90, undefined, undefined])
+    assert.equal(await askFor(0), 'Three ideas.')
+    for (let i = 1; i < 6; i++) {
+      now++
+      assert.equal(await askFor(i), 'Three ideas.')
+    }
+    now = start + 59999
+    assert.equal(await askFor(6), 'error: asked too often, try again in a minute')
+    assert.equal(modelCalls - before, 6, 'neither the cached answer nor the rejected call reached the model')
+    now++
+    assert.equal(await askFor(6), 'Three ideas.', 'the oldest request leaves the rolling window after one minute')
+    assert.equal(modelCalls - before, 7)
+  } finally { Date.now = realNow }
+
+  // Compare only against the named result, while preserving the original value and the real source address.
+  for (const [query, reply, labels, values, domain, hit] of [
+    ['comma in model reply, dot in result', '1|3|92,45', 'A', ['92,45', '', ''], 'rates.example.com', 2],
+    ['dot in model reply, comma in result', '3|1|92.45', '||C', ['', '', '92.45'], 'cbr.ru', 0],
+    ['spaces, case, and currency units', '1|3|1 234,56 RUB\n2|3|92.45 RUB\n3|3|$5\n4|3|$5', 'A|B|C|D',
+      ['1 234,56 RUB', '92.45 RUB', '$5'], 'rates.example.com', 2],
+    ['later whole occurrence, list comma, full stop', '1|4|25\n2|4|5\n3|4|7', 'A|B|C', ['25', '5', '7'], 'example.org', 3],
+    ['first answer for a label wins', '1|2|99.99\n1|1|92,45', 'A', ['99.99', '', ''], 'blog.example.com', 1],
+  ]) {
+    model(reply)
+    const got = (await live.liveFetch(params(query, labels))).split('\n')
+    assert.deepEqual(got.slice(0, -1), ['ok', ...values, `source\t${domain}\t${HITS[hit].url}`], query)
+    assert.match(got.at(-1), /^asof\t\d\d:\d\d:\d\d$/, query)
+  }
+  const noFigures = 'error: the figures were not in the search results'
+  for (const [query, reply, error] of [
+    ['value missing from the result', '1|1|93.00', `${noFigures} (the model gave 1 that were not)`],
+    ['right value, wrong result', '1|2|92,45', `${noFigures} (the model gave 1 that were not)`],
+    ['partial numbers', '1|2|5\n2|4|1.2\n3|4|1,2', `${noFigures} (the model gave 3 that were not)`],
+    ['invalid result, dash, junk and unasked label', '1|9|92,45\n2|1|-\n2|1|\nnonsense\n4|1|92,45', noFigures],
+  ]) {
+    model(reply)
+    assert.equal(await live.liveFetch(params(query, 'A|B|C')), error, query)
+  }
+  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => ({responseCode: 500, result: ''})})
+  assert.equal(await live.liveFetch(params('http failure')), 'error: the model did not answer')
+  search.webSearchHits = async () => ({hits: [], error: 'no results'})
+  assert.equal(await live.liveFetch(params('no results')), 'error: no results')
+  search.webSearchHits = async () => ({hits: [], error: 'search answered HTTP 401'})
+  assert.equal(await live.liveFetch(params('search error')), 'error: search answered HTTP 401')
+  assert.equal(await live.liveFetch(params('', 'A||')), 'error: nothing to look up')
+  assert.equal(await live.liveFetch(params('no labels', '||')), 'error: nothing to look up')
+  settings.hasExaKey = () => false
+  assert.match(await live.liveFetch(params('missing search key')), /^error: no search key/)
+  settings.hasExaKey = () => true; settings.hasApiKey = () => false
+  assert.match(await live.liveFetch(params('missing model key')), /^error: no model key/)
+  // Repeating the same query and labels uses the cached answer without searching or asking the model again.
+  settings.hasApiKey = () => true
+  searches = []; modelCalls = 0
   search.webSearchHits = async q => { searches.push(q); return {hits: HITS, error: ''} }
-  globalThis.__veraHttp = () => ({on() {}, destroy() {}, request: async () => { modelCalls++; return {responseCode: 200, result: JSON.stringify({choices: [{message: {content: '1|1|92,45'}}]})} }})
-  const first = await live.liveFetch(params); const again = await live.liveFetch(params)
-  assert.equal(again, first); assert.equal(searches.length, 1); assert.equal(modelCalls, 1, 'the second call did not search or ask the model')
-  await live.liveFetch(new Map([['query', 'usd rub today'], ['labels', 'EUR/RUB||']]))
+  model('1|1|92,45')
+  const repeated = params('reuse')
+  const first = await live.liveFetch(repeated)
+  assert.match(first, /^ok\n/)
+  assert.equal(await live.liveFetch(repeated), first)
+  assert.equal(searches.length, 1); assert.equal(modelCalls, 1, 'the second call did not search or ask the model')
+  await live.liveFetch(params('reuse', 'EUR/RUB||'))
   assert.equal(searches.length, 2, 'other labels are another question')
   // An error is not kept: it is tried again.
-  live.resetLiveAnswers(); searches = []
+  searches = []
   search.webSearchHits = async q => { searches.push(q); return {hits: [], error: 'no results'} }
-  await live.liveFetch(params); await live.liveFetch(params)
+  const missing = params('no results again')
+  assert.equal(await live.liveFetch(missing), 'error: no results')
+  assert.equal(await live.liveFetch(missing), 'error: no results')
   assert.equal(searches.length, 2, 'an error is asked again')
   delete globalThis.__veraHttp
   console.log('live-check: ok')
