@@ -22,9 +22,7 @@ To scan the checked-out files, install the standalone `gitleaks` CLI and run
 
 The hooks check JSON/TOML/YAML syntax, merge conflicts, executable shebangs,
 private keys and secrets (gitleaks), trailing whitespace and final newlines,
-large files (assets already over the limit are excluded), ShellCheck, and GitHub
-Actions workflows (actionlint and zizmor, inactive until `.github/workflows`
-exists).
+large files (assets already over the limit are excluded), and shell scripts (ShellCheck).
 
 ## Before you build: find out what is missing, then ask
 
