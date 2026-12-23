@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Second pass over tools/intent-summaries.json: a reviewer model reads each
 summary next to the facts it was written from (and the other intents of the

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // The phone's function search is made ready once (VeraCapabilities.ets): shared reads, the first start's download and
 // its progress, failures that say why and are tried again, cancellation; then the renderer's state lifecycle.
 'use strict'

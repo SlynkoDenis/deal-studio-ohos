@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Precomputes EmbeddingGemma vectors for every intent in tools/intent-summaries.json,
 host-side, and writes the rawfile VeraIntentEmbeddingCache.ets reads first, so a

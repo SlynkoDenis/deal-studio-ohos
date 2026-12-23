@@ -76,16 +76,17 @@ GENERATE_BTN=${GENERATE_BTN:-"282 660"}
 PROMPT_FIELD=${PROMPT_FIELD:-"626 639"}
 RUN_BTN=${RUN_BTN:-"332 925"}
 
-tap() { hdc shell uinput -T -c $1 >/dev/null; sleep "${2:-3}"; }
+tap() { hdc shell "uinput -T -c $1" >/dev/null; sleep "${2:-3}"; }
 
 # True once the screen shows `text` (from the UI layout dump), false after
 # `secs` seconds. Fixed sleeps were not enough: when the app started slowly the
 # first tap fell on the splash, every later tap landed one screen early, and
 # the "prompt field" tap hit the project page's Run button.
 wait_for() {
-  local text=$1 secs=${2:-20} until=$(( $(date +%s) + ${2:-20} ))
+  local text=$1 until=$(( $(date +%s) + ${2:-20} ))
   while (( $(date +%s) < until )); do
-    local n=$(hdc shell "uitest dumpLayout -p /data/local/tmp/bench-layout.json >/dev/null; grep -c '$text' /data/local/tmp/bench-layout.json" | tr -dc '0-9')
+    local n
+    n=$(hdc shell "uitest dumpLayout -p /data/local/tmp/bench-layout.json >/dev/null; grep -c '$text' /data/local/tmp/bench-layout.json" | tr -dc '0-9')
     [ "${n:-0}" -gt 0 ] && return 0
     sleep 1
   done
@@ -106,7 +107,7 @@ start_generation() {
   hdc shell aa force-stop $BUNDLE >/dev/null
   hdc shell "rm -f $TRACE" >/dev/null
   hdc shell power-shell wakeup >/dev/null
-  hdc shell aa start -a EntryAbility -b $BUNDLE $LAUNCH_ARGS >/dev/null
+  hdc shell "aa start -a EntryAbility -b $BUNDLE $LAUNCH_ARGS" >/dev/null
   wait_for 'New Project' 30 || { echo "  project list did not appear" >&2; return 1; }
   tap "$PROJECT_ROW" 1
   wait_for '"Pin"' || { echo "  project page did not appear" >&2; return 1; }
@@ -118,7 +119,8 @@ start_generation() {
   tap "$RUN_BTN" 0
   for _ in $(seq 1 8); do
     sleep 5
-    local starts=$(hdc shell "grep -c gen-start $TRACE 2>/dev/null" | tr -dc '0-9')
+    local starts
+    starts=$(hdc shell "grep -c gen-start $TRACE 2>/dev/null" | tr -dc '0-9')
     [ "${starts:-0}" -gt 0 ] && return 0
   done
   return 1
@@ -133,7 +135,8 @@ run_one() {
   local label=$1 prompt=$2 dir=$3
   mkdir -p "$dir"
   printf '%s\n' "$prompt" > "$dir/prompt.txt"
-  local started=$(date +%s)
+  local started
+  started=$(date +%s)
   local status=timeout
   if ! start_generation "$prompt"; then
     screenshot "$dir/nav-failed-1.jpeg"
@@ -146,8 +149,9 @@ run_one() {
   fi
   while (( $(date +%s) - started < TIMEOUT )); do
     sleep 5
-    local ends=$(hdc shell "grep -c gen-end $TRACE 2>/dev/null" | tr -dc '0-9')
-    if [ "${ends:-0}" -gt 0 ]; then status=done; break; fi
+    local ends
+    ends=$(hdc shell "grep -c gen-end $TRACE 2>/dev/null" | tr -dc '0-9')
+    if [ "${ends:-0}" -gt 0 ]; then status='done'; break; fi
   done
   sleep 3   # let the first render land before the screenshot
   hdc file recv "$TRACE" "$dir/trace.jsonl" >/dev/null

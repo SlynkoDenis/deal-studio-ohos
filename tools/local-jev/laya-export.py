@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Export mixed quantization for the complete Laya decision architecture."""
 import argparse
 import hashlib

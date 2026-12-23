@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Repeatable proof matrix. SVGs approximate native measurements; sharp rasterizes them.
 'use strict'
 const fs=require('node:fs'), path=require('node:path'), cp=require('node:child_process'), crypto=require('node:crypto')

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Writes a one-to-two sentence plain-language summary for every SDK function, so
 search can match what a person wants ("make a beep") instead of what the

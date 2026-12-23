@@ -183,4 +183,3 @@ export function withoutRepeatedButtons(view: string, rest: string, functions: st
   }
   return out
 }
-

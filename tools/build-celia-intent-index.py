@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Writes the search-index entry for every intent celia's own tool catalogue
 names a concrete bundle for: a plain-language summary (DeepSeek, same prompt

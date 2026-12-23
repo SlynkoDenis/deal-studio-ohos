@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Approximate SVG proof from the real decoded tree and resolved ETS theme.
  * Text width uses a character estimate, not ArkUI or font measurement.

@@ -1,0 +1,42 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "provider-token"
+description = "Provider token"
+regex = '''\bsk-[A-Za-z0-9_-]{20,}'''
+
+[[allowlists]]
+description = "Source revisions are commit SHAs, not Sourcegraph access tokens"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''"sourceRevision"\s*:\s*"[0-9a-f]{40}"''']
+rules = ["sourcegraph-access-token"]
+
+[[allowlists]]
+description = "JSDoc comment in VeraIntentEmbeddingCache is not an API key"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*/\*\* key -> L2-normalized vector, bundled and embedded here together\. \*/\s*$''']
+rules = ["generic-api-key"]
+
+[[allowlists]]
+description = "Asset SHA-256 digest in the model manifest is not an API key"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*"tokenizer\.json":\s*"[0-9a-f]{64}",?\s*$''']
+rules = ["generic-api-key"]
+
+[[allowlists]]
+description = "Host check fixture identifier is not an API key"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''\bkey = 'private-key-[0-9a-f]+'''']
+rules = ["generic-api-key"]
+
+[[allowlists]]
+description = "Host check transcript token is not an API key"
+condition = "AND"
+regexTarget = "line"
+regexes = ['''^\s*VmTurnToken: '[0-9a-f]{64}',\s*$''']
+rules = ["generic-api-key"]

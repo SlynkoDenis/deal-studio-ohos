@@ -519,4 +519,3 @@ function paintOp(ctx: CanvasRenderingContext2D, o: GfxOp, t: ResolvedTheme, path
     ctx.fillText(o.text, o.x, o.y)
   }
 }
-

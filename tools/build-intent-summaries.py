@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Writes a one-to-two sentence plain-language summary for every intent the phone
 can call, so intent search can match what a person wants ("play some music",

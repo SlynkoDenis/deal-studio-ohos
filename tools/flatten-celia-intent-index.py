@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Flattens tools/celia-intent-index.json ({bundle/IntentName: {summary, params,
 ...}}) into the rawfile the app reads: entry/src/main/resources/rawfile/

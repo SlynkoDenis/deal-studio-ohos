@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Precomputes EmbeddingGemma vectors for every entry in tools/sdk-index.json,
 host-side, and writes them in the exact binary format

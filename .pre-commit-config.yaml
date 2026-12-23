@@ -1,0 +1,86 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+        exclude: |
+          (?x)^(
+            entry/src/main/resources/rawfile/models/LICENSE\.txt|
+            tools/vera-playground/models/mmbert-shared-state-q8/tokenizer\.json|
+            tools/vera-harness/fixtures/edit-request\.txt
+          )$
+      - id: trailing-whitespace
+        exclude: ^entry/src/main/resources/rawfile/models/LICENSE\.txt$
+      - id: check-added-large-files
+        args: [--maxkb=100]
+        exclude: |
+          (?x)^(
+            docs/visual-evidence/proofs\.tar\.gz|
+            docs/visual-evidence/sheet-baseline-dark-320\.png|
+            docs/visual-evidence/sheet-baseline-dark-360\.png|
+            docs/visual-evidence/sheet-baseline-dark-600\.png|
+            docs/visual-evidence/sheet-baseline-light-320\.png|
+            docs/visual-evidence/sheet-baseline-light-360\.png|
+            docs/visual-evidence/sheet-baseline-light-600\.png|
+            docs/visual-evidence/sheet-candidate-dark-320\.png|
+            docs/visual-evidence/sheet-candidate-dark-360\.png|
+            docs/visual-evidence/sheet-candidate-dark-600\.png|
+            docs/visual-evidence/sheet-candidate-light-320\.png|
+            docs/visual-evidence/sheet-candidate-light-360\.png|
+            docs/visual-evidence/sheet-candidate-light-600\.png|
+            entry/src/main/ets/components/VeraPreview\.ets|
+            entry/src/main/ets/components/VeraWorld3D\.ets|
+            entry/src/main/ets/pages/GeneratePage\.ets|
+            entry/src/main/ets/vera/VeraCompiler\.ets|
+            entry/src/main/ets/vera/VeraCompose\.ets|
+            entry/src/main/ets/vera/VeraSdkBackend\.ets|
+            entry/src/main/ets/vera/VeraTemplates\.ets|
+            entry/src/main/resources/rawfile/celia-intent-embeddings\.bin|
+            entry/src/main/resources/rawfile/celia-intent-index\.json|
+            entry/src/main/resources/rawfile/intent-embeddings\.json|
+            entry/src/main/resources/rawfile/intent-summaries\.json|
+            entry/src/main/resources/rawfile/local-requests\.json|
+            entry/src/main/resources/rawfile/models/models\.json|
+            entry/src/main/resources/rawfile/sdk-embeddings\.bin|
+            entry/src/main/resources/rawfile/sdk-index\.json|
+            eval/results/2026-10-16-coverage-baseline\.json|
+            tools/celia-intent-index\.json|
+            tools/intent-summaries\.json|
+            tools/local-jev/shared_q8/inputs/corpus-v3-calibration\.jsonl\.gz|
+            tools/local-jev/shared_q8/inputs/corpus-v3-test\.jsonl\.gz|
+            tools/local-jev/shared_q8/inputs/corpus-v3-train\.jsonl\.gz|
+            tools/local-jev/shared_q8/inputs/cycle3-train\.jsonl\.gz|
+            tools/sdk-backend-selected\.json|
+            tools/sdk-summaries\.json|
+            tools/vera-harness/app-actor-check\.js|
+            tools/vera-harness/fixtures/widget-frame-baseline\.json|
+            tools/vera-harness/host-effects-check\.js|
+            tools/vera-harness/in-process-host-check\.js|
+            tools/vera-harness/live-form-check\.js|
+            tools/vera-harness/preview-host-check\.js|
+            tools/vera-harness/smoke-check\.js|
+            tools/vera-harness/state-carry-check\.js|
+            tools/vera-harness/state-io-check\.js|
+            tools/vera-harness/state-manager-check\.js|
+            tools/vera-harness/visual-check\.js|
+            tools/vera-harness/world-check\.js|
+            tools/vera-playground/models/mmbert-shared-state-q8/embeddings\.q8|
+            tools/vera-playground/models/mmbert-shared-state-q8/ranker\.safetensors|
+            tools/vera-playground/models/mmbert-shared-state-q8/tokenizer\.json|
+            tools/vera-playground/models/vera-qwen-shared-q8-macos-arm64\.zip
+          )$
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        args: [-x, -P, SCRIPTDIR]

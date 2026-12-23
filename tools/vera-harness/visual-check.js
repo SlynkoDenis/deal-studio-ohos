@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Failure cases defined before production changes: lost state/handlers, absent or
 // malformed components, stale source copies, unreadable text, wrong typography,
 // widget oversizing, unmeasured/narrow columns, order loss, and lost live widths.

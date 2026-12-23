@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Scores find_sdk_function's rankings from a VERA-SDKEVAL device log against the
 gold grades in entry/src/main/resources/rawfile/sdk-selection-gold.json.

@@ -218,7 +218,7 @@
  },
  {
   "id": "x22",
-  "slug": "file-picker",    
+  "slug": "file-picker",
   "prompt": "Import a text file into my notes",
   "need": "let the user pick a file from storage",
   "gold": {
