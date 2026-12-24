@@ -607,7 +607,7 @@ export class DeepSeekEngine {
       if (worker.ownerCancellation !== undefined) {
         unsubscribeOwner = worker.ownerCancellation.onCancel((): void => { worker.operationCancellation.cancel() })
       }
-      
+
       let running = Promise.resolve().then((): Promise<T> => {
         throwIfCancelled(worker.operationCancellation)
         return operation()

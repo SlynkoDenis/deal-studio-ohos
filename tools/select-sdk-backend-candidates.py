@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Picks up to 500 sdk-index entries that tools/generate-sdk-backend.py can turn
 into a real VeraSdkBackend.ets adapter without a human reading each one's

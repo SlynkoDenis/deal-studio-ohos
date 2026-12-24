@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
 set -euo pipefail
 
 if [[ $# -ne 4 || $1 != --app || $3 != --out ]]; then

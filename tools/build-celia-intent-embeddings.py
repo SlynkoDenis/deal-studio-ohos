@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Precomputes EmbeddingGemma vectors for every entry in entry/src/main/
 resources/rawfile/celia-intent-index.json, host-side, and writes them in the

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 'use strict'
 // Named suite driver; explicit target, no accidental device probing/build/inference.
 const {args}=require('./lib'),options=args(process.argv.slice(2))

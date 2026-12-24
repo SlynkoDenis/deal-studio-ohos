@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Live-Jev precision check for the canned-template selector
 (a hand transcription of the two-template selector that VeraTemplateSelect.ets held until it was removed).

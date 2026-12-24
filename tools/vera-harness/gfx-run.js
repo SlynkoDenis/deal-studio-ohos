@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Play a program's ui.Surface on the host: init, view, then frames at a fixed step with scripted fingers, and
 // draw chosen frames to SVG with the phone's own painter (VeraGfx.paintGfx into gfx-svg.js's recorder).
 //

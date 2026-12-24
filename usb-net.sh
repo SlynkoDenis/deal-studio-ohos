@@ -26,6 +26,8 @@ fi
 
 java -jar "$JAR" relay -p "$PORT" &
 relay=$!
+# Invoked by the EXIT trap below.
+# shellcheck disable=SC2329
 cleanup() {
   kill "$relay" 2>/dev/null || true
   "$HDC" fport rm "tcp:$PHONE_PORT" "tcp:$PORT" >/dev/null 2>&1 || true

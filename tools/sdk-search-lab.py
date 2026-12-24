@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Host-side stand for the embedding half of find_sdk_function: ranks the gold
 queries against several ways of writing an entry's text, with no phone.

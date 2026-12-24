@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Host-only test of bench.sh's actual remote prompt command; no hdc or model calls."""
 import json
 from pathlib import Path

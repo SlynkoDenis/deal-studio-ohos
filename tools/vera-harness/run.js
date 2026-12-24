@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Host-side proof for std/ui, without a device or a build.
  *

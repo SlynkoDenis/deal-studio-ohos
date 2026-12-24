@@ -30,7 +30,7 @@ export const ICON_STROKE: string = '8px'
 
 /** The box the paths are drawn in, as the viewPort has to state it. */
 export const ICON_VIEWPORT: string = '100px'
-export const ICON_ORIGIN: string = '0px' 
+export const ICON_ORIGIN: string = '0px'
 
 /**
  * Name to path. The names are the vocabulary a generated program may use, so

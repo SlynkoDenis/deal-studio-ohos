@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Builds a flat, searchable index of the OpenHarmony system API surface, so a
 generated program can eventually reach it through one dispatcher the way it

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The prompts transformers renders for chat examples, for qwen-template-check.js to compare with QwenTemplate.ets.
 
     python qwen-template-render.py TEMPLATE IN.jsonl OUT.jsonl [LIMIT]

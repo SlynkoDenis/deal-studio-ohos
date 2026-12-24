@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Recall of the embedding search over a gold file, on the host, with the vectors
 the app ships (or any other cache with the same layout).

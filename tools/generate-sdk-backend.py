@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Turns tools/sdk-backend-selected.json (tools/select-sdk-backend-candidates.py's
 output) into real ADAPTERS entries in VeraSdkBackend.ets.

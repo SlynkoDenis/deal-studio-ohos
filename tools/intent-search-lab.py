@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Does the summary help intent search? Embeds every callable intent twice -- the
 text the app used before (address + "IntentName (bundle)") and the text it uses

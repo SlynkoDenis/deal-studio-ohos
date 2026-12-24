@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Flattens tools/intent-summaries.json ({key: {summary, source}}) into the
 rawfile the app reads: entry/src/main/resources/rawfile/intent-summaries.json,

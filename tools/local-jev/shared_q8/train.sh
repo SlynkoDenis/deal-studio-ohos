@@ -1,5 +1,7 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
 # Shared by the historical and fresh Q8 launchers.
+
+here=${here:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)}
 
 build_revision=e1d642655668a480752a9a7bb14d7c874cadca22
 guide_revision=403c9d592a6b13a79a1f6c709789d0adc0be0e7d
@@ -60,7 +62,7 @@ PY
     --out "$out/bundle"
 
   (
-    cd "$out"
+    cd "$out" || exit 1
     env -u JEV_BUNDLE_DIR -u LAYA_BUNDLE_DIR \
       CARGO_TARGET_DIR="$out/target" CARGO_PROFILE_RELEASE_LTO=true \
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 \

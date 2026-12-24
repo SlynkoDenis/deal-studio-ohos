@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Measure the archived 22-question request on one persistent Rust process."""
 
 from argparse import ArgumentParser

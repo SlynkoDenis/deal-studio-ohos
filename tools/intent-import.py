@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Turns the phone's own intent metadata into a worklist of catalogue candidates.
 

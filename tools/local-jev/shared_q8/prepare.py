@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Verify the archived sources and reproduce the historical split files."""
 
 from argparse import ArgumentParser

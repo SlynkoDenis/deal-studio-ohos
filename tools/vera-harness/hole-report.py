@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """What the agent's written holes were, grouped: the needs that recur across requests are the blocks the catalogue lacks.
 
     python3 tools/vera-harness/hole-report.py PATH [PATH ...] [--min N] [--code]
