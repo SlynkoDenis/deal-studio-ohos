@@ -5,7 +5,7 @@ const {observedCodewriter} = require('./observed-codewriter')
 const {CodeResponse} = loadVera('codewriter/routing/CodeRequestRouter');const {SectionInitialRequest, SectionInitialResponse} = loadVera('codewriter/routing/CodeRequestRouter')
 const {SectionWriterRequest} = loadVera('codewriter/routing/CodeRequestRouter')
 const {CodeRequestPipelines} = loadVera('codewriter/routing/CodeRequestRouter')
-const {inferencePrompt: chatPrefix, InferenceOptions} = loadVera('codewriter/inference/InferenceServer')
+const {InferencePrompt: InferencePromptClass, InferenceOptions} = loadVera('harness/model/Inference')
 const {OperationController} = loadVera('OperationCancellation')
 const {unpackPrepared} = loadVera('PreparedData')
 
@@ -19,8 +19,8 @@ const {unpackPrepared} = loadVera('PreparedData')
   }}
   const pipelines = new CodeRequestPipelines()
   pipelines.sectionInitial = {handle: async (request, inference, owner) => {
-    const a = await inference.complete(chatPrefix('first', request.section.prompt), new InferenceOptions(50), owner)
-    const b = await inference.complete(chatPrefix('second', a.text), new InferenceOptions(100), owner)
+    const a = await inference.complete(InferencePromptClass.withSystemUser('first', request.section.prompt), new InferenceOptions(50, false), owner)
+    const b = await inference.complete(InferencePromptClass.withSystemUser('second', a.text), new InferenceOptions(100, false), owner)
     return Object.assign(new SectionInitialResponse(), {text: b.text, finishReason: b.finishReason})
   }}
   const ask = observedCodewriter({id: 'test', server, log, pipelines, temperature: .3})

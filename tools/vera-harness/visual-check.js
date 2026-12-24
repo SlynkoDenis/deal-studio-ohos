@@ -887,19 +887,19 @@ now=end
        }
         function chatFieldHost() {
          const source=fs.readFileSync(path.join(sourceRoot,'pages/ChatPage.ets'),'utf8')
-         const methods=['isPageActive','isRunActive','createRun','releaseRunIfIdle','cancelActiveRuns','stopChat','flushReferenceFields','referenceSnapshots','history','apply','startWidget','queueBuild'].map(name=>declaration(source,'  private '+(name==='flushReferenceFields'?'async ':'')+name+'(').replace('  private ',''))
+         const methods=['isPageActive','isRunActive','createRun','releaseRunIfIdle','cancelActiveRuns','stopChat','flushReferenceFields','referenceSnapshots','history','showReplyText','handleWidgetProposal','queueBuild'].map(name=>declaration(source,'  private '+(name==='flushReferenceFields'?'async ':'')+name+'(').replace('  private ',''))
          methods.push(declaration(source,'  private async send(').replace('  private ',''),declaration(source,'  aboutToDisappear('))
          const constants=source.match(/^const APP_\w+:[^\n]+/gm).join('\n')
          const bubble=declaration(source,'  private snapshotHandler(').replace('  private ','')
          const code=ts.transpileModule(constants+'\n'+declaration(source,'class ChatMessage')+'\n'+declaration(source,'class ChatRunContext')+'\nclass Host { '+methods.join('\n')+' }\nclass Bubble { '+bubble+' }',{compilerOptions:{target:ts.ScriptTarget.ES2020},reportDiagnostics:true})
          assert.equal((code.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Chat field host syntax')
-         const requests=[], builds=[], snapshots=[], events=[], chat=loadVera('VeraChat')
-         let capabilities=async()=>{}, reply='<<app: '+JSON.stringify({description:'Updated fields',mode:'refine',targetMessageId:2})+'>>'
-         const mocks={...chat,...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),VeraPreviewController:previewController().constructor,
+         const requests=[], builds=[], snapshots=[], events=[], chat=loadVera('VeraChat'), chatHarnessMod=loadVera('harness/ChatHarness')
+         let capabilities=async()=>{}, reply='Here are the updated fields.'
+         const mocks={...chat,...chatHarnessMod,...loadVera('harness/tools/ProposeWidgetTool'),...loadVera('VeraChatStats'),...loadVera('VeraWidgetContext'),VeraPreviewController:previewController().constructor,
           ensureCapabilities:()=>capabilities(),logMark(){},logStep(){},console:{info(){}},RouteRequest:class {},OUTCOME_AGENT:'agent',OUTCOME_NOT_BUILT:'not-built',
-          appAgentHost:()=>({}),buildScreen:async()=>({kind:'fallback',agent:null}),buildMiniApp:async(_skill,context)=>{
-           builds.push({...context});return Object.assign(new chat.MiniApp(),{source:'fresh source',vbc2:fieldBytecode,error:''})
-          },chatReply:async(turns,onText,_status,_stats,_verified,run)=>{requests.push({turns,run});onText(reply);return reply}}
+          buildChatWidget:async(input)=>{
+           builds.push({...input.context});let out=new chat.ChatWidgetOutcome();out.kind=chat.CHAT_WIDGET_DIRECT;out.app=Object.assign(new chat.MiniApp(),{source:'fresh source',vbc2:fieldBytecode,error:''});return out
+          },ChatHarness:class{constructor(gateway,proposalTool){this.gateway=gateway;this.proposalTool=proposalTool}async run(turns,onText,_status,_stats,_verified,run){requests.push({turns,run});onText(reply);if(this.proposalTool)await this.proposalTool.run({name:'propose_widget',arguments:JSON.stringify({request:'update the fields',description:'Updated fields',mode:'refine',targetMessageId:2})},{round:1,status(){},waiting(){},stopLoop:false});return reply}}}
          const {Host,Bubble,ChatMessage}=new Function(...Object.keys(mocks),code.outputText+';return {Host,Bubble,ChatMessage}')(...Object.values(mocks)), host=new Host()
          Object.assign(host,{messages:[],draft:'  update the fields  ',busy:false,canStop:false,status:'idle',title:'',nextId:10,nextRunId:1,lifecycleGeneration:1,disposed:false,activeRuns:[],buildQueue:Promise.resolve(),resourcesLoaded:true,skillPrompt:'fixture',hostContext:()=>({}),scrollDown(){},persist(){},loadResources:async()=>{}})
          for(const name of ['createRun','referenceSnapshots']) {
@@ -2323,7 +2323,7 @@ const f=await fieldProbe(), {probe,first}=f
    }
   })
   try {
-   const L=platformModule('LlamaEngine',{'@kit.CoreFileKit':{fileIo:{}},'libllama.so':{},'@kit.ArkTS':{util:{TextDecoder:{create(encoding){assert.equal(encoding,'utf-8');return{decodeToString:bytes=>new TextDecoder(encoding).decode(bytes)}}}}}})
+   const L=platformModule('RawfileText',{'@kit.LocalizationKit':{resourceManager:{}},'@kit.ArkTS':{util:{TextDecoder:{create(encoding){assert.equal(encoding,'utf-8');return{decodeToString:bytes=>new TextDecoder(encoding).decode(bytes)}}}}}})
    for(const text of ['', 'plain ASCII', '你好 — café'])assert.equal(await L.loadRawfileText({getRawFileContent:async name=>{assert.equal(name,'fixture');return new Uint8Array(Buffer.from(text))}},'fixture'),text)
    for(const sync of [true,false]) {
     const error=new Error(sync?'SDK synchronous throw':'SDK rejection')
@@ -2343,7 +2343,7 @@ const f=await fieldProbe(), {probe,first}=f
   const selected=cat.describeCatalogForPrompt(new Set(['Hero','AdaptiveColumns'])); assert(selected.includes('Hero'));assert(selected.includes('AdaptiveColumns'))
   const skill=fs.readFileSync(path.join(sourceRoot,'../resources/rawfile/vera-skill.txt'),'utf8')
   const widget=fs.readFileSync(path.join(sourceRoot,'../resources/rawfile/vera-widget.txt'),'utf8')
-  const chat=fs.readFileSync(path.join(sourceRoot,'vera/VeraChat.ets'),'utf8')
+  const chat=fs.readFileSync(path.join(sourceRoot,'vera/harness/ChatHarness.ets'),'utf8')
   assert(/focal/i.test(skill)&&/hierarchy/i.test(skill)&&/density/i.test(skill)&&/grouping/i.test(skill))
   assert(/preserve.*visual|visual.*preserve/i.test(skill));assert(/repair/i.test(skill));assert(/Hero/.test(widget)&&/AdaptiveColumns/.test(widget));assert(/visual preferences|visual direction|style preferences/i.test(chat))
  })

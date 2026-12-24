@@ -10,6 +10,7 @@
  */
 
 import { agentCancellation, checkAgent, AgentHost } from './AgentHost'
+import { ModelCallSpend } from '../harness/model/Inference'
 import { BlockRequest, BlockFill } from '../SectionFill'
 import { CustomResult } from './AgentCustom'
 import { prepareHole, resumeHole, PreparedHole } from './AgentHole'
@@ -93,6 +94,8 @@ export class AgentResult {
   ms: number = 0
   /** Where the time went, in the order it happened (RunStages.ets); the person's waiting is a stage of its own. */
   stages: Stage[] = []
+  /** Model calls made by this agent run. */
+  spend: ModelCallSpend = new ModelCallSpend()
 
   /** Restore result methods while keeping the original shallow-copy references. */
   static fromSnapshot(source: AgentResult): AgentResult {
@@ -126,6 +129,7 @@ export class AgentResult {
     result.checkMs = source.checkMs
     result.ms = source.ms
     result.stages = source.stages
+    result.spend.copyFrom(source.spend)
     return result
   }
 
@@ -258,6 +262,7 @@ async function continueAgent(saved: PreparedAgent, host: AgentHost): Promise<Age
   let started = Date.now() - result.ms
   switch (saved.phase) {
     case 'done':
+      result.spend.merge(host.spend)
       return result
     case 'app':
       await writeApp(saved, host)
@@ -276,6 +281,7 @@ async function continueAgent(saved: PreparedAgent, host: AgentHost): Promise<Age
       throw new Error('Unsupported agent phase: ' + saved.phase)
   }
   result.ms = Date.now() - started
+  result.spend.merge(host.spend)
   return result
 }
 

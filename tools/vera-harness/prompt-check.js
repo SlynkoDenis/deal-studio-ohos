@@ -158,15 +158,53 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   return {view:errors(view),statements:errors(statements),brace:errors(brace)};
 });
 (async()=>{
-  const llama=load(path.join(base,'LlamaEngine.ets'));
-  const deep=load(path.join(base,'DeepSeekEngine.ets'));
+  const codegen=load(path.join(base,'harness/CodeGenHarness.ets'));
+  const {ToolLoopResult}=load(path.join(base,'harness/ToolContract.ets'));
   const chat=load(path.join(base,'VeraChat.ets'));
+  const chatHarnessMod=load(path.join(base,'harness/ChatHarness.ets'));
+  const widgetProposalMod=load(path.join(base,'harness/tools/ProposeWidgetTool.ets'));
+  const proposalStub=()=>new widgetProposalMod.ProposeWidgetTool(()=>{const out=new widgetProposalMod.WidgetProposalOutcome();out.accepted=false;out.result='Proposal rejected.';return out});
   const repairMod=load(path.join(base,'VeraRepair.ets'));
   const {settings}=load(path.join(base,'SettingsStore.ets'));
   const {OperationController,throwIfCancelled,cancellationError}=load(path.join(base,'OperationCancellation.ets'));
+  const {ModelGateway,SettingsModelView}=load(path.join(base,'harness/model/ModelGateway.ets'));
+  const {ModelCallSpend}=load(path.join(base,'harness/model/Inference.ets'));
+  const {CodeGenHarness}=load(path.join(base,'harness/CodeGenHarness.ets'));
+  const {InferencePrompt,InferenceOptions,InferenceSuffix}=load(path.join(base,'harness/model/Inference.ets'));
+  const {extractVeraSource}=load(path.join(base,'codewriter/pipelines/SourceText.ets'));
   settings.getApiKey=()=> 'host-test-key';settings.hasApiKey=()=>true;
-  settings.getModel=()=> 'test-model';settings.getBaseUrl=()=> 'https://host-test.invalid';settings.isDeepSeek=()=>true;
+  settings.getModel=()=> 'test-model';settings.getCloudModel=()=> 'test-model';
+  settings.getBaseUrl=()=> 'https://host-test.invalid';settings.isDeepSeek=()=>true;settings.cloudIsDeepSeek=()=>true;
+  settings.getReasoningEffort=()=> 'low';settings.hasExaKey=()=>false;
   settings.useLocalModel=()=>false;
+  const modelGateway=new ModelGateway(new SettingsModelView(settings));
+  const {WidgetBuildContext}=load(path.join(base,'VeraWidgetContext.ets'));
+  const buildWidget=(systemPrompt,description,personRequestOrStatus,baseSource='',legacyStatus=()=>{},onPreview=()=>{},cancellation)=>{
+    const ctx=typeof description==='string'?Object.assign(new WidgetBuildContext(),{brief:description,currentRequest:description}):description;
+    if(typeof description==='string'&&baseSource.length>0)ctx.source=baseSource;
+    if(typeof personRequestOrStatus==='string'&&personRequestOrStatus.length>0)ctx.currentRequest=personRequestOrStatus;
+    const input={gateway:modelGateway,systemPrompt,context:ctx,cancellation,cancelled:()=>false,
+      onStatus:typeof personRequestOrStatus==='function'?personRequestOrStatus:legacyStatus,onPreview,ask:null};
+    return chat.generateChatWidget(input);
+  };
+  const codeGeneration=new CodeGenHarness(modelGateway, true);
+  function conversationResult(fields){
+    const r=new ToolLoopResult();
+    if(fields.text!==undefined)r.text=fields.text;
+    if(fields.finishReason!==undefined)r.finishReason=fields.finishReason;
+    if(fields.inputTokens!==undefined)r.spend.usage.inputTokens=fields.inputTokens;
+    if(fields.outputTokens!==undefined)r.spend.usage.outputTokens=fields.outputTokens;
+    if(fields.cacheHitTokens!==undefined)r.spend.usage.cachedTokens=fields.cacheHitTokens;
+    if(fields.toolRounds!==undefined)r.toolRounds=fields.toolRounds;
+    r.spend.calls=fields.calls===undefined?1:fields.calls;r.spend.label='gen';r.spend.model=fields.model||'test-model';r.spend.onPhone=!!fields.onPhone;r.spend.ok=true;
+    const prefill=fields.prefillMs||0,think=fields.thinkMs||0;
+    r.spend.timings.sentAt=1000;r.spend.timings.firstByteAt=1000+prefill;r.spend.timings.firstContentAt=1000+prefill+think;r.spend.timings.endAt=r.spend.timings.firstContentAt;
+    return r;
+  }
+  const deep={deepseek:{
+    stop(){},
+    run(request,onToken,onProgress,cancellation){return codeGeneration.run(request,onToken,onProgress,cancellation)},
+  }};
   function assertUniform(sent=requests){
     assert(sent.length>0,'No generation request');
     for(const body of sent){
@@ -223,7 +261,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const controller=preview.statements.find(node=>ts.isClassDeclaration(node)&&node.name.text==='VeraPreviewController');
     assert(controller,'Preview controller class');
     const prefix=icons.slice(0,icons.indexOf('@Component')).replace(/^import .*$/gm,'').replace(/^export /gm,'')+'\n'+src.slice(0,src.indexOf('@Component')).replace(/^import .*$/gm,'');
-    const code=prefix+'\n'+controller.getText(preview).replace(/^export /,'')+'\nclass Controller { saveIcon = DEFAULT_APP_ICON; previewController = new VeraPreviewController(); '+['beginOperation','resetRunMetrics','startFresh','startNew','openWhole','setFullscreen','aboutToDisappear','hostContext','callModel','runAttempt','doRefine','traceEnd','closeRun','doGenerate','tryRoute','traceAgent','showAgent','settleQuestion','askPerson','startAttemptOne','tryStructuralEdit','confirmScreenRemovals','screensKept','refineWithModel','refineByEdits','stopGeneration','originLabel','measuredTotal','noteMetricModel','addMetricUsage','metricWork','collectMetricSideCalls','beginMetricAttempt','recordMetricResult','markMetricsPartial','writeRunLog','countModelCall','finishMetrics','acceptRequest','copyMetrics','modelRequestHistory','prepareRequest','currentBase','ratePerMillion','modeLabel','hasResult','doSave','confirmName','cancelName','afterSave','close','commitSave','keepWidget','versionCount','isSaved'].map(n=>method(src,n)).join('\n')+' } module.exports=Controller;';
+    const code=prefix+'\n'+controller.getText(preview).replace(/^export /,'')+'\nclass Controller { saveIcon = DEFAULT_APP_ICON; previewController = new VeraPreviewController(); '+['beginOperation','resetRunMetrics','startFresh','startNew','openWhole','setFullscreen','aboutToDisappear','hostContext','callModel','runAttempt','doRefine','traceEnd','closeRun','doGenerate','tryRoute','traceAgent','showAgent','settleQuestion','askPerson','startAttemptOne','tryStructuralEdit','confirmScreenRemovals','screensKept','refineWithModel','refineByEdits','stopGeneration','originLabel','measuredTotal','noteMetricModel','addMetricUsage','metricWork','beginMetricAttempt','recordMetricResult','recordSideSpend','addSpendToMetrics','markMetricsPartial','writeRunLog','finishMetrics','acceptRequest','copyMetrics','modelRequestHistory','prepareRequest','currentBase','ratePerMillion','modeLabel','hasResult','doSave','confirmName','cancelName','afterSave','close','commitSave','keepWidget','versionCount','isSaved'].map(n=>method(src,n)).join('\n')+' } module.exports=Controller;';
     const compiled=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},reportDiagnostics:true});
     assert.equal((compiled.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,'Extracted generation controller syntax');
     const versions=[],projects=[],toasts=[],scrollEdges=[];
@@ -239,15 +277,15 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       OperationController,throwIfCancelled,http,surfaceRouteEnabled:()=>false,refineEditEnabled:()=>false,drawsSurface:()=>false,
       composeEnabled:()=>side.compose,composePlanEnabled:()=>false,templateSelectEnabled:()=>true,
       buildScreen:(...a)=>tpl.build(...a),RouteRequest:route.RouteRequest,OUTCOME_AGENT:route.OUTCOME_AGENT,OUTCOME_CANCELLED:route.OUTCOME_CANCELLED,
-      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,deepseek:deep.deepseek,DEEPSEEK_GENERATION_MAX_TOKENS:deep.DEEPSEEK_GENERATION_MAX_TOKENS,
-      GenerateRequest:llama.GenerateRequest,GenerateResult:llama.GenerateResult,compileVeraSource:compiler.compileVeraSource,CompileError:compiler.CompileError,appUsesWidgetError:compiler.appUsesWidgetError,
+      AgentRequest:agent.AgentRequest,appAgentHost:(status,preview,cancelled,language,surfaceGuide,cancellation)=>Object.assign(new agentHost.AgentHost(),{status,preview,language,surfaceGuide,cancellation,cancelled:()=>cancelled()||cancellation.isCancelled(),askJev:body=>side.askJev(body,cancellation)}),traceCompile:()=>{},...(({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE})=>({addStage,appMs,yourMs,WHO_MODEL,WHO_PHONE}))(load(path.join(base,'RunStages.ets'))),...(({serviceNotes,serviceTrouble,resetServiceHealth})=>({serviceNotes,serviceTrouble,resetServiceHealth}))(load(path.join(base,'ServiceHealth.ets'))),...(({toolCalls,resetToolLog})=>({toolCalls,resetToolLog}))(load(path.join(base,'ToolLog.ets'))),settings,deepseek:deep.deepseek,
+      GenerationRequest:codegen.GenerationRequest,ToolLoopResult,ModelCallSpend,compileVeraSource:compiler.compileVeraSource,CompileError:compiler.CompileError,appUsesWidgetError:compiler.appUsesWidgetError,
       repairPrompt:repairMod.repairPrompt,applyRepair:repairMod.applyRepair,smokeRun:load(path.join(base,'VeraSmoke.ets')).smokeRun,
       spliceWidget:compiler.spliceWidget,carryWidget:compiler.carryWidget,widgetRepairNote:load(path.join(base,'VeraWidgetRefine.ets')).widgetRepairNote,validateWidgetOffMain:load(path.join(base,'agent/WidgetCheckTask.ets')).validateWidgetOffMain,
       selectUiForPrompt:(...a)=>side.selectUi(...a),describeCatalogForPrompt:()=>'',UI_TOOL_NOTE:'',
       compositionFromJson:j=>j.length>0?{}:null,compositionToJson:()=>'EDITED-RECORD',editComposition:(...a)=>side.edit(...a),selectEdit:()=>null,editProgram:(...a)=>side.editProgram(...a),
       VersionMetrics:class{constructor(){Object.assign(this,{provider:'',model:'',elapsedMs:0,runs:0,attempts:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false});}},
       ...(({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds})=>({appRefinementNote,refinementKept,removedAppScreens,smokeRefinement,sourceScreenIds}))(load(path.join(base,'VeraAppRefine.ets'))),
-      LOCAL_MODEL:{rewrites:false},rewriteProgram:async()=>{throw Error('No local rewrite expected')},
+      localModelConfig:{release:{rewrites:false}},rewriteProgram:async()=>{throw Error('No local rewrite expected')},
 
       ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
       ...load(path.join(base,'codewriter/routing/CodeRequestRouter.ets')),
@@ -260,7 +298,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     Object.assign(c,{resourcesLoaded:true,runOnOpen:false,projectId:'',baseVersionId:'',baseVersionNumber:0,nextVersionNumber:1,savedVbc2:'',naming:false,saveName:'',iconsOpen:false,leaveAfterSave:false,closing:false,pendingBase:null,acceptedBase:null,versions,projects,toasts,scrollEdges,scroller:{scrollEdge:edge=>scrollEdges.push(edge)},pathStack:{pop(){}},activeOperation:new OperationController(),pageLife:new OperationController(),skillText:'',promptTemplate:skill,surfaceGuide:'',liveState:'',stages:[],sideCalls:[],disposed:false,keyboardWindow:null,lastRequest:'',questionText:'',questionOptions:[],questionFallback:0,answerQuestion:null,attempt:1,systemPrompt:skill,uiSelected:[],previousSource:'',failedSource:'',
       attempts:[],compiledVbc2:'',cancelRequested:false,completionBase:'',completionBaseVbc2:'',completionComposition:'',compositionJson:'',templateKinds:[],modelWrote:false,runId:0,prompt:'',refinePrompt:'',repairByEdit:true,genStartTime:Date.now(),generatedSource:'',generating:true,
       snapshotRequestId:0,snapshotting:false,
-      runMetrics:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},runModelCalls:0,metricTotals:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},metricRunId:-1,metricModel:'',metricPriced:false,metricRates:[0,0,0],metricSeenSideCalls:new Set(),metricPendingRuns:new Set(),metricStaleRuns:new Set(),
+      runMetrics:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},runModelCalls:0,metricTotals:{runs:0,attempts:0,elapsedMs:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false},metricRunId:-1,metricModel:'',metricPriced:false,metricRates:[0,0,0],metricPendingRuns:new Set(),metricStaleRuns:new Set(),modelGateway,codeGeneration,
       requestHistory:'',pendingHistory:'',pendingRequest:'',acceptedRequest:'',acceptedComposition:'',acceptedOrigin:'',acceptedMetrics:null,compiledSource:'',totalMs:0,baseError:''});
     c.addToProgram=()=>{};c.currentRun=()=>null;c.startRun=()=>{};
     const runAttempt=c.runAttempt,callModel=c.callModel;
@@ -297,11 +335,11 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   }
   await runAsync('Generate resetRunMetrics clears snapshots and real logs idempotently without resetting cumulative or accepted state',async()=>{
     reset();const c=page();staleRunMetrics(c);staleAcceptedState(c);
-    c.metricRunId=17;c.metricSeenSideCalls.add(c.sideCalls[0]);c.metricPendingRuns.add(17);c.metricStaleRuns.add(16);
+    c.metricRunId=17;c.metricPendingRuns.add(17);c.metricStaleRuns.add(16);
     c.program={runs:2,attempts:4,ms:3456,llmMs:3000,compileMs:456,inputTokens:101,cacheHitTokens:61,outputTokens:23};c.runs=[{request:'Accepted run'}];
     const totals=c.metricTotals,accepted=structuredClone(acceptedState(c)),program=structuredClone(c.program),runs=structuredClone(c.runs);
     const tracked={metricRunId:c.metricRunId,metricModel:c.metricModel,metricPriced:c.metricPriced,metricRates:[...c.metricRates],
-      metricSeenSideCalls:[...c.metricSeenSideCalls],metricPendingRuns:[...c.metricPendingRuns],metricStaleRuns:[...c.metricStaleRuns]};
+      metricPendingRuns:[...c.metricPendingRuns],metricStaleRuns:[...c.metricStaleRuns]};
     const before=structuredClone(totals),owner=c.activeOperation,run=c.runId;
     for(let i=0;i<2;i++){
       c.resetRunMetrics();assertRunMetricsCleared(c);assert.equal(c.metricTotals,totals);assert.deepEqual(c.metricTotals,before);
@@ -317,7 +355,6 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
       generatedSource:'generated source',compositionJson:'composition',templateKinds:['chart'],modelWrote:true,previewVbc2:'preview bytecode',previewNote:'preview',compiled:true,
       compileErrors:'old errors',prompt:'old prompt',refinePrompt:'old refinement',lastRequest:'last request',status:'Old status',draft:'old draft',fullscreen:true,requestOpen:true,
       runs:[{request:'old run'}],program:{runs:2,attempts:4,ms:3456,inputTokens:101},metricRunId:17});
-    c.metricSeenSideCalls.add(c.sideCalls[0]);
     c.projects.push({id:'saved-project',name:'Saved app'});c.versions.push({id:'saved-version',projectId:'saved-project'});
     let starts=0,generations=0,transports=0,resets=0;
     const startNew=c.startNew,resetMetrics=c.resetRunMetrics,originalFactory=transportFactory,owner=c.activeOperation,run=c.runId;
@@ -335,7 +372,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
         assert.deepEqual(c.templateKinds,[]);assert.deepEqual(c.runs,[]);
         assert.deepEqual({...c.program},{runs:0,attempts:0,ms:0,llmMs:0,compileMs:0,inputTokens:0,cacheHitTokens:0,outputTokens:0});
         assert.deepEqual({...c.metricTotals},{provider:'',model:'',elapsedMs:0,runs:0,attempts:0,inputTokens:-1,cacheHitTokens:-1,outputTokens:-1,estimatedUsd:-1,partial:false});
-        assert.equal(c.metricRunId,-1);assert.equal(c.metricSeenSideCalls.size,0);assert.equal(c.baseVersionNumber,0);assert.equal(c.nextVersionNumber,1);assert.equal(c.tab,'preview');
+        assert.equal(c.metricRunId,-1);assert.equal(c.baseVersionNumber,0);assert.equal(c.nextVersionNumber,1);assert.equal(c.tab,'preview');
         assert.equal(c.activeOperation,owner);assert.equal(owner.isCancelled(),false);assert.equal(c.runId,run);
       }
       assert.equal(starts,2);assert.equal(resets,2);assert.deepEqual(c.scrollEdges,['top','top']);
@@ -371,12 +408,12 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     return {scenarios,commonResetCalls:scenarios,heldTransports:true,cumulativeAndAcceptedMetricsPreserved:true};
   });
   await runAsync('Shared generation token limit is 32768',async()=>{
-    assert.equal(deep.DEEPSEEK_GENERATION_MAX_TOKENS,32768);return {maxTokens:32768};
+    assert.equal(new codegen.GenerationRequest().maxTokens,32768);return {maxTokens:32768};
   });
   await runAsync('Generate screen uses scoped host context and reports its absence',async()=>{
     reset();const c=page();assert.equal(c.hostContext().filesDir,'/fixture');
     c.getUIContext=()=>({getHostContext:()=>undefined});
-    await assert.rejects(c.callModel(new llama.GenerateRequest(),()=>{}),/Generate host context is unavailable/);
+    await assert.rejects(c.callModel(new codegen.GenerationRequest(),()=>{}),/Generate host context is unavailable/);
     assert.equal(c.status,'Generate host context is unavailable');assert.equal(requests.length,0);
     return {scopedContext:true,missingContextReported:true,modelRequests:0};
   });
@@ -421,7 +458,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     const pending=c.runAttempt('first','');
     for(let i=0;i<5&&!finishOld;i++)await new Promise(resolve=>setTimeout(resolve,0));
     assert(finishOld,'Model call must have started');c.aboutToDisappear();
-    finishOld(Object.assign(new llama.GenerateResult(),{text:example}));await pending;
+    finishOld(conversationResult({text:example}));await pending;
     assert.notEqual(c.compiledSource,example);assert.equal(c.attempts.length,0);assert.equal(c.generating,false);
     return {staleResultIgnored:true};
   });
@@ -524,7 +561,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     reset();const c=page();let finishOld;
     c.callModel=()=>new Promise(r=>{finishOld=r;});
     const old=c.runAttempt('first','');stopThenGenerate(c);
-    finishOld(Object.assign(new llama.GenerateResult(),{text:example}));await old;
+    finishOld(conversationResult({text:example}));await old;
     assert.notEqual(c.compiledSource,example);assert.equal(c.attempts.length,0);assert.equal(c.generating,true);
     return {staleRunIgnored:true};
   });
@@ -532,7 +569,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     reset();const c=page();c.compositionJson='{"blocks":1}';let finishOld;
     side.edit=()=>new Promise(r=>{finishOld=r;});
     const old=c.tryStructuralEdit('add a chart');stopThenGenerate(c);
-    finishOld({applied:true,note:'n',source:'EDITED',vbc2:'v',composition:{kinds:()=>['chart']}});await old;
+    finishOld({applied:true,note:'n',source:'EDITED',vbc2:'v',composition:{kinds:()=>['chart']},spend:new ModelCallSpend()});await old;
     assert.notEqual(c.compiledSource,'EDITED');assert.equal(c.generating,true);
     return {staleRunIgnored:true};
   });
@@ -571,8 +608,8 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
           generation=observe(c.runAttempt('An editable amount log.',''));
           await until(()=>clients[0]?.body);
           conversation=observe(kind==='widget'?
-            chat.buildMiniApp(skill+widget,'An editable amount log.',()=>{},'',()=>{},()=>{},chatOwner):
-            chat.chatReply([{role:'assistant',text:'Continue.'}],()=>{},()=>{},new (load(path.join(base,'VeraChatStats.ets')).ReplyStats)(),()=>{},chatOwner));
+            buildWidget(skill+widget,'An editable amount log.',()=>{},'',()=>{},()=>{},chatOwner):
+            new chatHarnessMod.ChatHarness(modelGateway,proposalStub()).run([{role:'assistant',text:'Continue.'}],()=>{},()=>{},new (load(path.join(base,'VeraChatStats.ets')).ReplyStats)(),()=>{},chatOwner));
           await until(()=>clients[1]?.body);
           assert.equal(clients[0].body.thinking.type,'enabled');
           if(cancelGenerate){
@@ -586,12 +623,12 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
             assert.equal(c.status,'Stopped');assert.equal(c.compiledSource,'');assert.equal(c.attempts.length,0);
           }else{
             chatOwner.cancel();const result=await promptly(conversation);assert.equal(result.error?.name,'OperationCancelledError');
-            assert.equal(clients[1].destroyed,kind==='reply'?2:1);assert.equal(clients[0].destroyed,0);assert.equal(c.activeOperation.isCancelled(),false);
+            assert.equal(clients[1].destroyed,1);assert.equal(clients[0].destroyed,0);assert.equal(c.activeOperation.isCancelled(),false);
             clients[1].emit('stale Chat',true);clients[1].finish();clients[0].emit(example);clients[0].finish();await promptly(generation);
             assert.equal(c.compiled,true);assert.equal(c.compiledSource,example);assert.equal(c.attempts.length,1);
           }
           assert.equal(globalStops,0,'Controller cancellation must never call global deepseek.stop');
-          for(const [index,client] of clients.entries()){assert.equal(client.destroyed,index===1&&!cancelGenerate&&kind==='reply'?2:1);assert.equal(client.detached,1);}
+          for(const [index,client] of clients.entries()){assert.equal(client.destroyed,1);assert.equal(client.detached,1);}
           scenarios++;
         }finally{
           c.activeOperation.cancel();chatOwner.cancel();clients.forEach(client=>client.finish());
@@ -605,7 +642,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   await runAsync('Chat owner cancellation preserves independent Generate engine ownership',()=>ownership(false));
   await runAsync('Generate metadata uses per-result usage and timing despite different singleton metrics',async()=>{
     reset();const c=page();c.prepareRequest('An editable amount log.');c.runId++;
-    const result=Object.assign(new llama.GenerateResult(),{text:example,inputTokens:101,outputTokens:23,cacheHitTokens:61,finishReason:'stop',prefillMs:37,thinkMs:83,toolRounds:2});
+    const result=conversationResult({text:example,inputTokens:101,outputTokens:23,cacheHitTokens:61,finishReason:'stop',prefillMs:37,thinkMs:83,toolRounds:2});
     await patched(['lastCacheHitTokens','lastFinishReason','lastPrefillMs','lastThinkMs','lastToolRounds'].map(name=>[deep.deepseek,name,()=>{throw Error('Singleton metadata read: '+name);}]),async()=>{
       c.callModel=async()=>result;await c.runAttempt('An editable amount log.','');
     });
@@ -617,7 +654,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   await runAsync('Generate per-result finish reason length selects rewrite repair despite singleton stop',async()=>{
     for(const finish of ['length','stop']){
       reset();const c=page(),sent=[];const broken='function incomplete(';
-      c.callModel=async request=>{sent.push(request);return Object.assign(new llama.GenerateResult(),{text:sent.length===1?broken:example,finishReason:sent.length===1?finish:'stop'});};
+      c.callModel=async request=>{sent.push(request);return conversationResult({text:sent.length===1?broken:example,finishReason:sent.length===1?finish:'stop'});};
       await patched([[deep.deepseek,'lastFinishReason',()=>finish==='length'?'stop':'length']],()=>c.runAttempt('An editable amount log.',''));
       assert.equal(c.compiled,true);assert.equal(sent.length,2);assert.equal(sent[1].previousSource,broken);
       assert.equal(sent[1].repairByEdit,finish!=='length');assert.equal(sent[1].userPrompt.includes('<<<<<<< SEARCH'),finish!=='length');
@@ -626,22 +663,31 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     }
     return {lengthRewrites:true,stopEdits:true,singletonDisagrees:true};
   });
-  await runAsync('Generate controller metrics collect only owner scoped side-call metadata once',async()=>{
-    reset();deep.deepseek.clearSideCalls();const c=page(),independent=new OperationController();
-    c.prepareRequest('Owner metrics');c.runId++;
-    for(const [owner,input,cached,out] of [[c.activeOperation,17,7,5],[independent,91,81,51]]){
-      responses.push({content:'{"title":"ok"}',finish:'stop',usage:{prompt_tokens:input,prompt_cache_hit_tokens:cached,completion_tokens:out}});
-      await deep.deepseek.extractTemplateContent('system','template',100,'Text',false,owner);
-    }
-    c.collectMetricSideCalls(c.runId);c.collectMetricSideCalls(c.runId);c.closeRun(false,0);
+  await runAsync('Generate metrics count returned writer and side spending once',async()=>{
+    reset();const c=page();c.prepareRequest('Primary metrics');c.runId++;
+    const spend=new ModelCallSpend();spend.label='Holes';spend.model='test-model';spend.onPhone=true;spend.calls=1;
+    spend.usage.inputTokens=30;spend.usage.cachedTokens=5;spend.usage.outputTokens=7;
+    c.recordSideSpend(spend);
+    c.recordMetricResult(c.runId,conversationResult({inputTokens:100,cacheHitTokens:20,outputTokens:10}));
+    c.finishMetrics(c.runId);c.closeRun(false,0);
+    assert.equal(c.metricTotals.inputTokens,130,'writer result plus returned side spend once');
+    assert.equal(c.metricTotals.outputTokens,17,'writer result plus returned side spend once');
+    assert.equal(c.sideCalls.length,1);
+    return {side:1,totalInput:130};
+  });
+  await runAsync('Generate side metrics preserve repeated finish without re-adding returned spend',async()=>{
+    reset();const c=page();c.prepareRequest('Side metrics');c.runId++;
+    const spend=new ModelCallSpend();spend.label='Text for the blocks';spend.model='test-model';spend.calls=1;
+    spend.usage.inputTokens=17;spend.usage.cachedTokens=7;spend.usage.outputTokens=5;
+    c.recordSideSpend(spend);c.finishMetrics(c.runId);c.finishMetrics(c.runId);c.closeRun(false,0);
     assert.deepEqual([c.metricTotals.inputTokens,c.metricTotals.cacheHitTokens,c.metricTotals.outputTokens],[17,7,5]);
-    assert.equal(c.sideCalls.length,1);assert.equal(c.sideCalls[0].inputTokens,17);assert.equal(deep.deepseek.getSideCalls(independent).length,1);
-    return {ownerSideCalls:1,independentSideCalls:1,doubleCounted:false};
+    assert.equal(c.sideCalls.length,1);assert.equal(c.sideCalls[0].usage.inputTokens,17);
+    return {sideCalls:1,doubleCounted:false};
   });
   await runAsync('Generate selector metrics retain fast later phases, split counts and snapshot once per run',async()=>{
     const metrics=load(path.join(base,'SelectorMetrics.ets')),st=load(path.join(base,'RunStages.ets'));
-    reset();deep.deepseek.clearSideCalls();const c=page();c.prepareRequest('Selector metrics');c.runId++;
-    c.recordMetricResult(c.runId,Object.assign(new llama.GenerateResult(),{inputTokens:100,cacheHitTokens:40,outputTokens:10}));
+    reset();const c=page();c.prepareRequest('Selector metrics');c.runId++;
+    c.recordMetricResult(c.runId,conversationResult({inputTokens:100,cacheHitTokens:40,outputTokens:10}));
     c.runModelCalls=1;c.stages=[new st.Stage('coarse initial selection',st.WHO_JEV,500)];
     for(const ms of [8,17]){
       const call=metrics.beginSelectorCall('local-experimental','fixture',JSON.stringify({questions:{part:{}}}),c.activeOperation);
@@ -667,18 +713,17 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   // PR #70 review: a run that plans in the cloud and writes on the phone is priced, and named, per call.
   await runAsync('Generate metrics price a cloud plan in a run written on the phone, and call the run mixed',async()=>{
-    reset();deep.deepseek.clearSideCalls();const c=page();
+    reset();const c=page();
     await patched([[settings,'useLocalModel',()=>true],[settings,'getModel',()=>'vera-v2-qwen3.5-0.8b-base'],
       [settings,'getCloudModel',()=>'deepseek-flash'],[settings,'getBaseUrl',()=>'https://api.deepseek.com']],async()=>{
       c.ratePerMillion=kind=>kind==='cache'?0.02:kind==='fresh'?0.15:0.6;
       c.prepareRequest('Mixed run');c.runId++;
       assert.equal(c.runMetrics.model,'vera-v2-qwen3.5-0.8b-base');assert.equal(c.runMetrics.partial,false,'the phone\'s own turns cost nothing, which is known');
-      const owner=c.activeOperation;
-      for(const [purpose,model,onPhone,input,cached,out] of [['Plan of needs','deepseek-flash',false,1000000,0,1000000],['Holes','vera-v2-qwen3.5-0.8b-base',true,5000,2000,300]]){
-        const call=Object.assign(new deep.SideCall(),{purpose,model,onPhone,inputTokens:input,cachedTokens:cached,outputTokens:out,ok:true});
-        deep.deepseek.sideCalls.push(call);deep.deepseek.sideCallOwners.set(call,owner);
+      for(const [label,model,onPhone,input,cached,out] of [['Plan of needs','deepseek-flash',false,1000000,0,1000000],['Holes','vera-v2-qwen3.5-0.8b-base',true,5000,2000,300]]){
+        const call=new ModelCallSpend();call.label=label;call.model=model;call.onPhone=onPhone;call.calls=1;call.ok=true;
+        call.usage.inputTokens=input;call.usage.cachedTokens=cached;call.usage.outputTokens=out;c.recordSideSpend(call);
       }
-      c.recordMetricResult(c.runId,Object.assign(new llama.GenerateResult(),{inputTokens:4000,cacheHitTokens:1000,outputTokens:200}));
+      c.recordMetricResult(c.runId,conversationResult({inputTokens:4000,cacheHitTokens:1000,outputTokens:200,model:'vera-v2-qwen3.5-0.8b-base',onPhone:true}));
       c.finishMetrics(c.runId);
     });
     const rec=runLogs.at(-1);
@@ -751,13 +796,13 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     return {writerCalls:0,localSelectorCalls:1,modelCalls:1};
   });
   await runAsync('Widget first candidate compiles with uniform settings',async()=>{
-    reset();responses.push(example);const result=await chat.buildMiniApp(skill+widget,'An editable amount log.',()=>{});
+    reset();responses.push(example);const result=await buildWidget(skill+widget,'An editable amount log.',()=>{});
     assert.equal(result.error,'');assert.equal(result.attempts,1);assert.equal(result.source,example);assertUniform();
     return {attempts:1,thinking:requests[0].thinking.type,maxTokens:requests[0].max_tokens};
   });
   await runAsync('Widget all three compiler attempts use uniform settings',async()=>{
     reset();responses.push('function broken(','function broken(','function broken(');
-    const result=await chat.buildMiniApp(skill+widget,'An amount log.',()=>{});assert.equal(result.attempts,3);assert(result.error.length>0);assertUniform();
+    const result=await buildWidget(skill+widget,'An amount log.',()=>{});assert.equal(result.attempts,3);assert(result.error.length>0);assertUniform();
     return {attempts:3,terminalFailure:true};
   });
   const lookup={toolCalls:[{index:0,id:'lookup',type:'function',function:{name:'find_sdk_function',arguments:'{"need":"battery level"}'}}]};
@@ -772,7 +817,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Widget forced final tool round retains uniform settings',async()=>{
     reset();responses.push(lookup,lookup,lookup,lookup,example);
-    const result=await chat.buildMiniApp(skill+widget,'An editable amount log.',()=>{});assert.equal(result.error,'');assert.equal(result.attempts,1);
+    const result=await buildWidget(skill+widget,'An editable amount log.',()=>{});assert.equal(result.error,'');assert.equal(result.attempts,1);
     assert.equal(requests.length,5);assertUniform();
     // The final round keeps the tools defined but not callable, and says why.
     const last=requests.at(-1);assert(Array.isArray(last.tools)&&last.tools.length>0);assert.equal(last.tool_choice,'none');
@@ -780,15 +825,15 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     return {requests:5,finalToolChoice:'none'};
   });
   await runAsync('Cloud refinement transport preserves source and request',async()=>{
-    const request=new llama.GenerateRequest();request.systemPrompt=skill;request.previousSource=example;request.userPrompt='Change the amount to 30.';
-    responses.push(example);const result=await deep.deepseek.runCodeWorkflow(request,()=>{});
+    const request=new codegen.GenerationRequest();request.systemPrompt=skill;request.previousSource=example;request.userPrompt='Change the amount to 30.';
+    responses.push(example);const result=await deep.deepseek.run(request,()=>{});
     const sent=requests.at(-1).messages;
     assert.equal(sent[0].role,'system');assert.equal(sent[1].content,example);assert(sent[2].content.includes(request.userPrompt));
     assert.equal(result.text,example);return {sourcePreserved:true};
   });
   await runAsync('Widget compile-repair workflow uses failed source and original goal',async()=>{
     requests.length=0;responses.push('function broken(',example);
-    const result=await chat.buildMiniApp(skill+widget,'A log with an editable amount.',()=>{});
+    const result=await buildWidget(skill+widget,'A log with an editable amount.',()=>{});
     assert.equal(result.error,'');assert.equal(result.attempts,2);assert(result.vbc2.startsWith('["VBC2"'));assertUniform();
     const repair=requests[1].messages;
     assert.equal(repair[1].content,'function broken(');assert(repair[2].content.includes('A log with an editable amount.'));assert(repair[2].content.includes(compilerError('function broken(')));
@@ -797,7 +842,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Truncated widget generation repairs a complete replacement',async()=>{
     requests.length=0;responses.push({content:'function incomplete(',finish:'length'},example);
-    const result=await chat.buildMiniApp(skill+widget,'An editable amount log.',()=>{});
+    const result=await buildWidget(skill+widget,'An editable amount log.',()=>{});
     assert.equal(result.error,'');assert.equal(result.attempts,2);assertUniform();
     const repair=requests[1].messages.at(-1).content;
     assert(/cut off|truncat/i.test(repair));assert(repair.includes('An editable amount log.'));
@@ -810,7 +855,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   const fixEdit='<<<<<<< SEARCH\n'+exampleLine.replace('ui.numberToString(','ui.numberToStrin(').trim()+'\n=======\n'+exampleLine.trim()+'\n>>>>>>> REPLACE';
   await runAsync('Widget repair by edit applies SEARCH/REPLACE to the failed source',async()=>{
     requests.length=0;responses.push(brokenExample,fixEdit);
-    const result=await chat.buildMiniApp(skill+widget,'A log with an editable amount.',()=>{});
+    const result=await buildWidget(skill+widget,'A log with an editable amount.',()=>{});
     assert.equal(result.error,'');assert.equal(result.attempts,2);assert.equal(result.source,example.trim());assertUniform();
     assert.equal(requests[1].messages[1].content,brokenExample);assert(requests[1].messages.at(-1).content.includes('<<<<<<< SEARCH'));
     assert(requests[1].messages.at(-1).content.includes(' | '+exampleLine.replace('ui.numberToString(','ui.numberToStrin(')),'Diagnostic quotes its source line');
@@ -821,7 +866,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Widget edit that does not apply falls back to a full rewrite of the same failed source',async()=>{
     requests.length=0;responses.push(brokenExample,'<<<<<<< SEARCH\nlet nothing = 1\n=======\nlet nothing = 2\n>>>>>>> REPLACE',example);
-    const result=await chat.buildMiniApp(skill+widget,'A log with an editable amount.',()=>{});
+    const result=await buildWidget(skill+widget,'A log with an editable amount.',()=>{});
     assert.equal(result.error,'');assert.equal(result.attempts,3);assert.equal(result.stats[1].verdict,'edit not applied');
     const last=requests[2].messages;assert.equal(last[1].content,brokenExample);
     assert(/complete replacement/i.test(last.at(-1).content)&&!last.at(-1).content.includes('<<<<<<< SEARCH'));
@@ -829,7 +874,7 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
   });
   await runAsync('Truncated widget repair is a rewrite, not an edit',async()=>{
     requests.length=0;responses.push({content:'function incomplete(',finish:'length'},example);
-    await chat.buildMiniApp(skill+widget,'An editable amount log.',()=>{});
+    await buildWidget(skill+widget,'An editable amount log.',()=>{});
     const repair=requests[1].messages.at(-1).content;assert(!repair.includes('<<<<<<< SEARCH'));assert(/complete replacement/i.test(repair));
     return {rewrite:true};
   });
@@ -896,22 +941,23 @@ run('Parser recovery: every syntax error in one compile, without cascades',()=>{
     responses.push(two,example);const c=page();await c.runAttempt('An editable amount log.','');
     assert.equal(c.compiled,true);const tools=requests[1].messages.filter(m=>m.role==='tool').map(m=>m.tool_call_id);
     assert.deepEqual(tools,['first','second']);
-    const engine=read('entry/src/main/ets/vera/DeepSeekEngine.ets');assert(/Promise\.all\(pendingResults\)/.test(engine));
+    const engine=read('entry/src/main/ets/vera/harness/ToolLoop.ets','entry/src/main/ets/vera/harness/ChatHarness.ets');assert(/Promise\.all\(pending\)/.test(engine));
     return {order:tools};
   });
-  await runAsync('Chat marker streaming and description handoff',async()=>{
+  await runAsync('Chat propose_widget prompt and description handoff',async()=>{
     reset();const description='Use a calm soft theme with a violet accent. Split a bill of 187.40 with a 12% tip among four people; show currency and editable inputs. Show the verified image https://example.com/verified.jpg.';
-    const reply='Here is an editable split.\n<<app: '+description+'>>\nEach person pays 52.47.';
-    responses.push(reply);let streamed='';await chat.chatReply([{role:'user',text:'Split 187.40 plus 12% tip among four people.'}],text=>{streamed=text},()=>{},new (load(path.join(base,'VeraChatStats.ets')).ReplyStats)());
-    assert.equal(streamed,reply);
-    const parsed=chat.parseReply(reply);assert.equal(parsed.appDescription,description);assert(parsed.appDescription.includes('calm soft theme with a violet accent'));assert(parsed.appDescription.includes('https://example.com/verified.jpg'));
-    assert.equal(parsed.before,'Here is an editable split.');assert.equal(parsed.after,'Each person pays 52.47.');
-    const partial=chat.parseReply('Here is the split.\n<<app: '+description);assert.equal(partial.describing,true);assert.equal(partial.appDescription,'');
-    const sent=requests.at(-1).messages[0].content;
-    assert(sent.includes('<<app:'));assert(/visual preferences|visual direction|style preferences/i.test(sent));assert.equal(requests.at(-1).thinking.type,'disabled');assert.equal(requests.at(-1).max_tokens,4096);return {completeMarker:true,partialMarkerHeld:true};
+    const proposal=load(path.join(base,'harness/tools/ProposeWidgetTool.ets')),proposals=[];
+    const tool=new proposal.ProposeWidgetTool(p=>{proposals.push(p);const out=new proposal.WidgetProposalOutcome();out.accepted=true;out.result='queued';return out});
+    responses.push({toolCalls:[{index:0,id:'widget',type:'function',function:{name:'propose_widget',arguments:JSON.stringify({request:'Split a bill of 187.40 with a 12% tip among four people.',description,mode:'create'})}}]});
+    let streamed='';const result=await new chatHarnessMod.ChatHarness(modelGateway,tool).run([{role:'user',text:'Split 187.40 plus 12% tip among four people.'}],text=>{streamed=text},()=>{},new (load(path.join(base,'VeraChatStats.ets')).ReplyStats)());
+    assert.equal(result,'');assert.equal(streamed,'');assert.equal(proposals.length,1);assert.equal(proposals[0].description,description);assert.equal(proposals[0].mode,'create');
+    const request=requests.at(-1),sent=request.messages[0].content;
+    assert(/visual preferences|visual direction|style preferences/i.test(sent));assert.equal(request.thinking.type,'disabled');assert.equal(request.max_tokens,4096);
+    const declared=request.tools.find(t=>t.function&&t.function.name==='propose_widget');assert(declared);assert(/Propose one widget/.test(declared.function.description));assert.equal(request.tool_choice,undefined,'tools use auto choice');
+    return {toolOnlyProposal:true,descriptionExact:true};
   });
   const revision=cp.execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-  const scope=['entry/src/main/resources/rawfile/vera-skill.txt','entry/src/main/resources/rawfile/vera-widget.txt','entry/src/main/ets/vera/VeraChat.ets','entry/src/main/ets/vera/DeepSeekEngine.ets','entry/src/main/ets/pages/GeneratePage.ets','docs/prompt-evaluation.md'];
+  const scope=['entry/src/main/resources/rawfile/vera-skill.txt','entry/src/main/resources/rawfile/vera-widget.txt','entry/src/main/ets/vera/VeraChat.ets','entry/src/main/ets/vera/harness/ToolLoop.ets','entry/src/main/ets/vera/harness/ChatHarness.ets','entry/src/main/ets/vera/harness/tools/ProposeWidgetTool.ets','entry/src/main/ets/pages/GeneratePage.ets','docs/prompt-evaluation.md'];
   const hashes=Object.fromEntries(scope.map(p=>[p,crypto.createHash('sha256').update(read(p)).digest('hex')]));
   const diff=cp.execFileSync('git',['diff','HEAD','--',...scope],{cwd:root,encoding:'utf8'});
   const report={revision,harness_sha256:crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'),source_sha256:hashes,uncommitted_diff_sha256:crypto.createHash('sha256').update(diff).digest('hex'),command:'node '+__filename+' '+root+' '+output,inputs:'Checked-in prompt assets and deterministic mocked HTTP replies. Actual application compiler, VM, UI decoder and prompt transport execute on host.',expected:'All prompt and generation workflow checks PASS; DeepSeek application generation uses enabled reasoning and 32768 output tokens on every attempt.',observed:checks.some(c=>c.status==='FAIL')?'FAIL':'PASS',checks,limits:['HTTP and native imports are mocked. No real model or HarmonyOS device run. Generate screen methods execute from actual source with UI bookkeeping mocked. TypeScript transpilation is not an ArkTS SDK build.']};

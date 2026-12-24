@@ -71,14 +71,36 @@ function generate() {
 const runAt = sources.ChatPage.indexOf('class ChatRunContext')
 assert(runAt >= 0, 'ChatRunContext must exist')
 const runClass = sources.ChatPage.slice(runAt, sources.ChatPage.indexOf('@Component', runAt))
+class WidgetProposalOutcome { accepted = false; result = '' }
+class ProposeWidgetTool {
+  constructor(handler) { this.handler = handler }
+  async run(call, context) {
+    const args = JSON.parse(call.arguments)
+    const proposal = Object.assign(new Data(), args)
+    const outcome = this.handler(proposal)
+    if (outcome.accepted) context.stopLoop = true
+    return outcome.result
+  }
+}
 const Chat = load('ChatPage', ['isPageActive', 'isRunActive', 'createRun', 'releaseRunIfIdle', 'cancelActiveRuns',
-  'stopChat', 'aboutToDisappear', 'flushReferenceFields', 'referenceSnapshots', 'send'], {
+  'stopChat', 'aboutToDisappear', 'flushReferenceFields', 'referenceSnapshots', 'showReplyText', 'handleWidgetProposal', 'send'], {
   APP_READY: 'ready', APP_DESCRIBING: 'describing', APP_BUILDING: 'building', APP_FAILED: 'failed', APP_NONE: 'none',
   WidgetReference: Data, ChatMessage: Data, WidgetBuildContext: Data, ReplyStats: Data, SearchedTurn: Data,
+  ProposeWidgetTool, WidgetProposal: Data, WidgetProposalOutcome,
   recentWidgetConversation: () => '', earlierSearchResults: () => [],
   ensureCapabilities: async context => { context.calls.capabilities++ }, logStep() {}, logMark() {},
-  chatReply: async turns => { turns.calls.model++; return 'reply' },
-  parseReply: () => ({error: '', appDescription: 'card'}), console: {info() {}}
+  ChatHarness: class {
+    constructor(gateway, proposalTool) { this.proposalTool = proposalTool }
+    async run(turns) {
+      turns.calls.model++
+      if (this.proposalTool) {
+        await this.proposalTool.run({ name: 'propose_widget', arguments: JSON.stringify({request: 'card', description: 'card', mode: 'refine', targetMessageId: 4}) },
+          { round: 1, stopLoop: false })
+      }
+      return 'reply'
+    }
+  },
+  console: {info() {}}
 }, runClass)
 
 function chat() {
@@ -89,11 +111,13 @@ function chat() {
     originalRequest: 'original', appDescription: 'brief', before: '', after: '', searchResults: [],
     previewVbc2: '', answerQuestion: null
   }
+  const originalReferences = Chat.prototype.referenceSnapshots
   const page = Object.assign(new Chat(), {
     disposed: false, lifecycleGeneration: 1, nextRunId: 1, activeRuns: [], chatId: 'chat', messages: [msg],
     busy: false, canStop: false, status: 'Ready', draft: 'change', nextId: 5, title: 'chat', resourcesLoaded: true,
-    history: () => Object.assign([], {calls}), hostContext: () => ({calls}), scrollDown() {}, persist() {}, apply() {},
-    startWidget(reply, result, references) { calls.compile++; this.captured = references }
+    history: () => Object.assign([], {calls}), hostContext: () => ({calls}), scrollDown() {}, persist() {},
+    referenceSnapshots(...args) { const references = originalReferences.apply(this, args); this.captured = references; return references },
+    queueBuild() { calls.compile++ }
   })
   return {page, gate, calls, msg}
 }

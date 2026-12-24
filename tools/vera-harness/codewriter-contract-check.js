@@ -4,24 +4,22 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {loadVera} = require('./source-loader')
 const {CodeRequest, CodeResponse} = loadVera('codewriter/routing/CodeRequestRouter')
-const {InferenceOptions, InferenceSuffix, inferencePrompt: chatPrefix} = loadVera('codewriter/inference/InferenceServer')
+const {InferenceOptions, InferenceSuffix, InferencePrompt: InferencePromptClass} = loadVera('harness/model/Inference')
 const {CodeRequestPipelines} = loadVera('codewriter/routing/CodeRequestRouter')
 const {CodeRequestRouter, codeScenario} = loadVera('codewriter/routing/CodeRequestRouter')
 const {createApplicationCodeRequestHandler} = loadVera('codewriter/CodeRequestHandlers')
 const {SectionInitialRequest, SectionInitialResponse} = loadVera('codewriter/routing/CodeRequestRouter')
-const {HttpInferenceServer} = loadVera('codewriter/inference/implementations/HttpInferenceServer')
+const {FakeInferenceServer: HttpInferenceServer} = require('./source-loader')
 const {OperationController} = loadVera('OperationCancellation')
 ;(async () => {
   const root = path.resolve(__dirname, '../../entry/src/main/ets/vera/codewriter')
   assert.equal(fs.existsSync(path.join(root, 'contracts')), false)
-  assert.deepEqual(fs.readdirSync(path.join(root, 'inference')).sort(), ['InferenceServer.ets', 'implementations'])
-  assert.deepEqual(fs.readdirSync(path.join(root, 'inference/implementations')).sort(), ['ChatCompletionsProtocol.ets', 'HttpInferenceServer.ets', 'LlamaChatInferenceServer.ets'])
-  for (const name of ['routing/CodeRequestRouter.ets', 'inference/InferenceServer.ets']) {
-    const source = fs.readFileSync(path.join(root, name), 'utf8')
-    assert.doesNotMatch(source, /PreparedData|ProductionRequest|LlamaEngine|NativeInferenceOptions|uiSelected|repairByEdit/)
-    if (name.startsWith('inference/')) assert.doesNotMatch(source, /NeedsPlan|uiTool|searchTool/)
-  }
-  const inferenceContract = fs.readFileSync(path.join(root, 'inference/InferenceServer.ets'), 'utf8')
+  assert.equal(fs.existsSync(path.join(root, 'inference')), false)
+  const routerContract = fs.readFileSync(path.join(root, 'routing/CodeRequestRouter.ets'), 'utf8')
+  assert.doesNotMatch(routerContract, /PreparedData|ProductionRequest|LlamaEngine|NativeInferenceOptions|uiSelected|repairByEdit/)
+  const modelContract = fs.readFileSync(path.resolve(__dirname, '../../entry/src/main/ets/vera/harness/model/Inference.ets'), 'utf8')
+  assert.doesNotMatch(modelContract, /NeedsPlan|uiTool|searchTool/)
+  const inferenceContract = fs.readFileSync(path.resolve(__dirname, '../../entry/src/main/ets/vera/harness/model/Inference.ets'), 'utf8')
   assert.match(inferenceContract, /assistantPrefill: string \| null/)
   assert.doesNotMatch(inferenceContract, /class InferencePrefix|kind: string|text: string =/)
   for (const file of fs.readdirSync(path.join(root, 'pipelines'), {recursive: true}).filter(f => f.endsWith('.ets'))) {
@@ -35,8 +33,7 @@ const {OperationController} = loadVera('OperationCancellation')
     SectionInitial: 'section/initial', SectionEdit: 'section/edit', SectionRewrite: 'section/rewrite',
     FunctionBodies: 'function/bodies', FunctionBodiesRepair: 'function/repair',
     ProgramRepair: 'program/repair', Surface: 'program/surface', ProgramEdit: 'program/edit',
-    ProgramRewrite: 'program/rewrite', WidgetInitial: 'widget/initial', WidgetRepair: 'widget/repair',
-    ConversationTurn: 'conversation/turn'
+    ProgramRewrite: 'program/rewrite', WidgetInitial: 'widget/initial', WidgetRepair: 'widget/repair'
   }
   for (const [operation, directory] of Object.entries(operationPaths)) {
     const pipelineRoot = path.join(root, 'pipelines', directory)
@@ -47,8 +44,6 @@ const {OperationController} = loadVera('OperationCancellation')
     const Response = loadVera('codewriter/routing/CodeRequestRouter')[operation + 'Response']
     const response = new Response()
     assert.equal('holeBodies' in response, operation.startsWith('FunctionBodies'))
-    assert.equal('toolCalls' in response, operation === 'ConversationTurn')
-    assert.equal('reasoning' in response, operation === 'ConversationTurn')
     assert.equal('provider' in response, false)
     assert.equal('inputTokens' in response, false)
     const implementation = fs.readFileSync(path.join(pipelineRoot, 'Default.ets'), 'utf8')
@@ -66,8 +61,8 @@ const {OperationController} = loadVera('OperationCancellation')
   }
   assert.equal(fs.existsSync(path.join(root, 'prompt')), false)
   const pipelineRoot = path.join(root, 'pipelines')
-  assert.deepEqual(fs.readdirSync(pipelineRoot,{withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>e.name).sort(), ['conversation','function','program','section','widget'])
-  for (const family of ['conversation','function','program','section','widget']) {
+  assert.deepEqual(fs.readdirSync(pipelineRoot,{withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>e.name).sort(), ['function','program','section','widget'])
+  for (const family of ['function','program','section','widget']) {
     assert.deepEqual(fs.readdirSync(path.join(pipelineRoot,family),{withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>e.name).sort(), Object.values(operationPaths).filter(p=>p.startsWith(family+'/')).map(p=>p.split('/')[1]).sort())
   }
   const sectionPolicy = fs.readFileSync(path.join(root, 'pipelines/section/SectionRules.ets'), 'utf8')
@@ -107,10 +102,11 @@ const {OperationController} = loadVera('OperationCancellation')
   }
   assert.doesNotMatch(routerSource, /ComposedCodeRequestRouter|bindPipelineDispatch/)
   for (const line of routerSource.split('\n').filter(line => line.startsWith('import '))) {
-    assert.ok(line.startsWith('import type ') || line.includes("from '../../OperationCancellation'"), 'router has no runtime dependency on pipelines')
+    assert.ok(line.startsWith('import type ') || line.includes("from '../../OperationCancellation'") ||
+      line.includes("from '../../harness/model/Inference'"), 'router has no runtime dependency on pipelines')
   }
   // Fresh module graphs: loading a pipeline implementation before the public router must not create a cycle.
-  for (const operation of ['section/SectionInitial', 'conversation/ConversationTurn']) {
+  for (const operation of ['section/SectionInitial', 'program/ProgramEdit']) {
     require('node:child_process').execFileSync(process.execPath, ['-e', `
       const {loadVera} = require('./tools/vera-harness/source-loader')
       loadVera('codewriter/pipelines/${operationPaths[operation.split('/').at(-1)]}/Default')
@@ -135,7 +131,7 @@ const {OperationController} = loadVera('OperationCancellation')
     if (file === 'DefaultCodeRequestRouter.ets') assert.match(source, /CodeRequestRouter\(/)
   }
   assert.deepEqual(Object.keys(new CodeResponse()).sort(), ['finishReason', 'metadata', 'text'])
-  const options = new InferenceOptions(100)
+  const options = new InferenceOptions(100,false)
   for (const removed of ['native', 'uiTool', 'searchTool', 'round', 'purpose', 'previousSource']) assert.equal(removed in options, false)
   assert.equal('toolRounds' in new InferenceSuffix(), false)
 
@@ -147,8 +143,8 @@ const {OperationController} = loadVera('OperationCancellation')
   const pipelines = new CodeRequestPipelines()
   pipelines.sectionInitial = {handle: async (initial, server, cancellation) => {
       assert.equal(initial.section.prompt, 'task'); assert.strictEqual(cancellation, owner)
-      await server.complete(chatPrefix('stage one', initial.section.prompt), new InferenceOptions(10), cancellation)
-      await server.complete(chatPrefix('stage two', 'intermediate'), new InferenceOptions(20), cancellation)
+      await server.complete(InferencePromptClass.withSystemUser('stage one', initial.section.prompt), new InferenceOptions(10,false), cancellation)
+      await server.complete(InferencePromptClass.withSystemUser('stage two', 'intermediate'), new InferenceOptions(20,false), cancellation)
       return response
     }}
   const handler = new CodeRequestRouter(inference, pipelines, owner).handleCodeRequest
@@ -171,7 +167,7 @@ const {OperationController} = loadVera('OperationCancellation')
 
   const request = new SectionInitialRequest(100)
   const failing = new HttpInferenceServer(async () => { throw Error('offline') })
-  await assert.rejects(failing.complete(chatPrefix('s', 'u'), options), /offline/)
+  await assert.rejects(failing.complete(InferencePromptClass.withSystemUser('s', 'u'), options), /offline/)
   assert.equal((await createApplicationCodeRequestHandler(failing)(request)).text, null)
   // Capability and malformed-input errors must not be hidden as unavailable inference.
   const invalid = Object.assign(new SectionInitialRequest(100), {section: null})

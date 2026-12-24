@@ -1,11 +1,11 @@
 'use strict'
 const {loadVera}=require('./source-loader')
-const {InferenceSuffix,InferenceUnsupportedError,validateInferencePrompt}=loadVera('codewriter/inference/InferenceServer')
-const qwen=loadVera('QwenTemplate')
+const {InferenceSuffix,InferenceUnsupportedError}=loadVera('harness/model/Inference')
+const qwen=loadVera('harness/model/local/QwenTemplate')
 function trainedLocalInference({endpoint,contextTokens,adapters={},template='qwen3.5',post,observe=()=>{}}){
   const base=endpoint.replace(/\/v1\/?$/,'').replace(/\/$/,'')
   return {async complete(prompt,options,cancellation){
-    validateInferencePrompt(prompt)
+    prompt.validate()
     if(prompt.assistantPrefill!==null||options.grammar||options.thinking)throw new InferenceUnsupportedError('Trained local chat uses fixed non-thinking template without prefill/grammar')
     if(!['auto','none'].includes(options.toolChoice))throw new InferenceUnsupportedError('Unsupported tool choice')
     const adapter=options.modelAdapter??''
@@ -24,10 +24,18 @@ function trainedLocalInference({endpoint,contextTokens,adapters={},template='qwe
     if(typeof wire.content!=='string')throw Error('Invalid local inference response')
     const reply=template==='qwen3.5'?qwen.parseQwen35Reply(wire.content,tools):qwen.parseQwenReply(wire.content)
     if((!tools||options.toolChoice==='none')&&reply.toolCalls.length){reply.toolCalls=[];reply.content=template==='qwen3.5'?qwen.qwen35Answer(wire.content):wire.content}
-    return Object.assign(new InferenceSuffix(),{text:reply.content,finishReason:reply.toolCalls.length?'tool_calls':wire.stop_type==='limit'?'length':'stop',
-      inputTokens:wire.tokens_evaluated||n,outputTokens:wire.tokens_predicted||0,cacheHitTokens:wire.tokens_cached||0,
-      prefillMs:wire.timings?.prompt_ms||0,thinkMs:wire.timings?.predicted_ms||0,
-      toolCalls:reply.toolCalls.map((call,i)=>({id:'call_local_'+i,name:call.name,arguments:call.arguments}))})
+    const suffix=new InferenceSuffix()
+    suffix.text=reply.content
+    suffix.finishReason=reply.toolCalls.length?'tool_calls':wire.stop_type==='limit'?'length':'stop'
+    suffix.spend.usage.inputTokens=wire.tokens_evaluated||n
+    suffix.spend.usage.outputTokens=wire.tokens_predicted||0
+    suffix.spend.usage.cachedTokens=wire.tokens_cached||0
+    suffix.spend.timings.sentAt=Date.now()
+    suffix.spend.timings.firstByteAt=suffix.spend.timings.sentAt+(wire.timings?.prompt_ms||0)
+    suffix.spend.timings.firstContentAt=suffix.spend.timings.firstByteAt+(wire.timings?.predicted_ms||0)
+    suffix.spend.timings.endAt=suffix.spend.timings.firstContentAt
+    suffix.toolCalls=reply.toolCalls.map((call,i)=>({id:'call_local_'+i,name:call.name,arguments:call.arguments}))
+    return suffix
   }}
 }
 module.exports={trainedLocalInference}

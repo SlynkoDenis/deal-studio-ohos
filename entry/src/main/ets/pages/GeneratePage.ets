@@ -11,25 +11,27 @@ import { widgetRefinementPrompt, widgetRepairNote } from '../vera/VeraWidgetRefi
 import { veraStateStamp } from '../vera/VeraStateStamp'
 import { WidgetPreview } from '../components/WidgetPreview'
 import { hasWidgetFunction } from '../vera/WidgetStatus'
-import { GenerateRequest, GenerateResult, loadRawfileText } from '../vera/LlamaEngine'
-import { CodeRequestHandler } from '../vera/codewriter/routing/CodeRequestRouter'
+import { loadRawfileText } from '../vera/RawfileText'
 import { compileVeraSource, CompileError, spliceWidget, appUsesWidgetError, carryWidget, withoutWidget, widgetRefinementError } from '../vera/VeraCompiler'
 import { applyRepair, repairPrompt } from '../vera/VeraRepair'
 import { smokeRun } from '../vera/VeraSmoke'
 import { appRefinementNote, refinementKept, removedAppScreens, smokeRefinement, sourceScreenIds } from '../vera/VeraAppRefine'
 import { logMark, logStep, initTrace, trace, traceCompile } from '../vera/VeraTiming'
-import { deepseek, DEEPSEEK_GENERATION_MAX_TOKENS, SideCall, GenerateProgress } from '../vera/DeepSeekEngine'
+import { CodeGenHarness, GenerationRequest } from '../vera/harness/CodeGenHarness'
+import { ModelGateway, SettingsModelView } from '../vera/harness/model/ModelGateway'
+import { ModelCallSpend } from '../vera/harness/model/Inference'
+import { ToolLoopResult, GenerateProgress } from '../vera/harness/ToolContract'
 import { OperationController, throwIfCancelled } from '../vera/OperationCancellation'
 import { VeraPreview, VeraPreviewController } from '../components/VeraPreview'
 import { settings } from '../vera/SettingsStore'
-import { localJev } from '../vera/LocalJev'
+import { localJev } from '../vera/harness/model/decision/LocalJev'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { withoutWidgetRequests } from '../vera/ProjectText'
 import { consent } from '../vera/VeraConsentStore'
 import { describeCatalogForPrompt } from '../vera/VeraUiCatalog'
 import { ensureUiEmbeddings } from '../vera/VeraUiIndex'
-import { setRequestIndexText } from '../vera/LocalSignatures'
-import { LOCAL_MODEL } from '../vera/LocalModelConfig'
+import { localSignatures } from '../vera/codewriter/local/LocalSignatures'
+import { localModelConfig } from '../vera/harness/model/local/LocalModelConfig'
 import { ensureCapabilities, searchReady, searchSucceeded } from '../vera/VeraCapabilities'
 import { loadCatalogFile } from '../vera/VeraCatalogFile'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
@@ -274,7 +276,7 @@ export struct GeneratePage {
    */
   @State lastTemplatePick: string = ''
   /** The small model calls of this run (text for blocks, function bodies, second opinion, UI choice), for the Metrics tab. */
-  @State sideCalls: SideCall[] = []
+  @State sideCalls: ModelCallSpend[] = []
   @State selectorMetrics: SelectorCall[] = []
   /** Where the time of this run went, stage by stage (RunStages.ets): the Metrics tab's first card. */
   @State stages: Stage[] = []
@@ -455,7 +457,6 @@ export struct GeneratePage {
   /** Cancelled when the page goes, so its wait for the search (ensureEmbeddingsReady) does not outlive it. */
   private pageLife: OperationController = new OperationController()
   /** Optional operation writer injection; unset preserves the selected mode's production default. */
-  private handleCodeRequest: CodeRequestHandler | undefined = undefined
   private lastRequest: string = ''
   private failedSource: string = ''
   private pendingHistory: string = ''
@@ -483,12 +484,13 @@ export struct GeneratePage {
   private metricModel: string = ''
   /** The writer's own turns can be priced: on the phone ($0), or a cloud model whose rates are known. */
   private metricPriced: boolean = false
-  /** The writer is the model on the phone; the plan of needs still goes to the cloud (DeepSeekEngine's CLOUD_ONLY). */
+  /** The writer is the model on the phone; the plan of needs still goes to the cloud (the cloud-only plan). */
   private metricLocal: boolean = false
   /** The configured cloud model's rates are known, whatever writes the program: what a cloud side call is priced by. */
   private metricCloudPriced: boolean = false
   private metricRates: number[] = []
-  private metricSeenSideCalls: Set<SideCall> = new Set<SideCall>()
+  private readonly modelGateway: ModelGateway = new ModelGateway(new SettingsModelView(settings))
+  private codeGeneration: CodeGenHarness | null = null
   private metricPendingRuns: Set<number> = new Set<number>()
   private metricStaleRuns: Set<number> = new Set<number>()
 
@@ -513,13 +515,13 @@ export struct GeneratePage {
     let history = this.modelRequestHistory()
     this.pendingHistory = history.length > 0 ? history + '\n\nRefinement:\n' + ask : ask
     this.metricRunId = this.runId + 1
+    this.sideCalls = []
     this.metricModel = settings.getModel()
-    this.metricLocal = settings.useLocalModel()
+    this.metricLocal = this.modelGateway.usesLocal()
     this.metricCloudPriced = settings.getCloudModel() === 'deepseek-flash' &&
       settings.getBaseUrl().replace(/\/+$/, '') === 'https://api.deepseek.com'
     this.metricPriced = this.metricLocal || this.metricCloudPriced
     this.metricRates = [this.ratePerMillion('cache'), this.ratePerMillion('fresh'), this.ratePerMillion('output')]
-    this.metricSeenSideCalls = new Set<SideCall>()
     // A new run starts its own figures here; the cumulative ones above go on
     // accumulating for the Metrics tab and the saved version.
     this.runMetrics = new VersionMetrics()
@@ -583,44 +585,40 @@ export struct GeneratePage {
     }
   }
 
-  private collectMetricSideCalls(run: number): void {
-    if (this.metricRunId !== run) { return }
-    for (let call of deepseek.getSideCalls(this.activeOperation)) {
-      if (this.metricSeenSideCalls.has(call)) { continue }
-      this.metricSeenSideCalls.add(call)
-      // Every side call is one model request this run sent, answered or not.
-      this.runModelCalls++
-      if (!call.ok || (call.inputTokens === 0 && call.outputTokens === 0)) {
-        this.markMetricsPartial()
-        continue
-      }
-      // Each call by whoever answered it: a cloud plan in a run written on the phone is priced at the cloud's rates.
-      this.noteMetricModel(call.model)
-      this.addMetricUsage(call.inputTokens, call.cachedTokens, call.outputTokens, call.onPhone || this.metricCloudPriced, call.onPhone)
-    }
-  }
-
   private beginMetricAttempt(run: number): void {
     if (this.metricRunId !== run) { return }
     this.metricTotals.attempts++
     this.runMetrics.attempts++
   }
 
-  private recordMetricResult(run: number, result: GenerateResult): void {
+  /** Record one returned spend into the run totals; callers decide whether it is a writer or side call. */
+  private addSpendToMetrics(spend: ModelCallSpend, priced: boolean, free: boolean): void {
+    let usage = spend.usage
+    let known = usage.inputTokens > 0 || usage.outputTokens > 0
+    let input = known ? usage.inputTokens : -1
+    let cached = known && usage.cachedTokens >= 0 ? usage.cachedTokens : -1
+    let output = known ? usage.outputTokens : -1
+    if (!spend.ok) { this.markMetricsPartial() }
+    this.noteMetricModel(spend.model)
+    this.addMetricUsage(input, cached, output, priced, free)
+    this.runModelCalls += spend.calls
+  }
+
+  private recordMetricResult(run: number, result: ToolLoopResult): void {
     if (this.metricRunId !== run) { return }
-    let known = result.inputTokens > 0 || result.outputTokens > 0
-    let cached = known ? result.cacheHitTokens : -1
-    this.addMetricUsage(known ? result.inputTokens : -1, cached,
-      known ? result.outputTokens : -1, this.metricPriced, this.metricLocal)
-    // The request itself was counted where it was sent; each tool round trip
-    // the model needed inside it is one more model request.
-    this.runModelCalls += result.toolRounds
-    this.collectMetricSideCalls(run)
+    this.addSpendToMetrics(result.spend, this.metricPriced, this.metricLocal)
+  }
+
+  /** Add one operation's returned spending to this run's side-call view and totals exactly once. */
+  private recordSideSpend(spend: ModelCallSpend): void {
+    if (spend.calls === 0) { return }
+    if (this.metricRunId !== this.runId) { return }
+    this.sideCalls = [...this.sideCalls, spend.clone()]
+    this.addSpendToMetrics(spend, spend.onPhone || this.metricCloudPriced, spend.onPhone)
   }
 
   private finishMetrics(run: number): void {
     if (this.metricRunId !== run) { return }
-    this.collectMetricSideCalls(run)
     this.selectorMetrics = selectorCalls(this.activeOperation)
     this.stages = selectorStages(this.stages, this.selectorMetrics)
     this.services = serviceNotes()
@@ -648,11 +646,6 @@ export struct GeneratePage {
   private markMetricsPartial(): void {
     this.metricTotals.partial = true
     this.runMetrics.partial = true
-  }
-
-  /** Count one model request this run sent; ignored once the run is over. */
-  private countModelCall(run: number): void {
-    if (this.metricRunId === run) { this.runModelCalls++ }
   }
 
   /**
@@ -762,7 +755,6 @@ export struct GeneratePage {
     this.acceptedMetrics = null
     this.metricTotals = new VersionMetrics()
     this.metricRunId = -1
-    this.metricSeenSideCalls = new Set<SideCall>()
     this.compiledSource = ''
     this.compiledVbc2 = ''
     this.generatedSource = ''
@@ -946,7 +938,7 @@ export struct GeneratePage {
       // so the prompt cannot describe a component the compiler rejects or the
       // renderer cannot draw; it is the same for every request, so it is
       // spliced in once. Intents are not spliced at all: find_intent_function
-      // (DeepSeekEngine.ets, VeraIntentIndex.ets) looks them up when the model
+      // (harness/Discovery.ets, VeraIntentIndex.ets) looks them up when the model
       // decides it needs one.
       this.skillText = skill
       try {
@@ -965,7 +957,7 @@ export struct GeneratePage {
       }
       try {
         // What the on-device model's signatures are picked by (LocalSignatures.ets); nothing else reads it.
-        setRequestIndexText(await loadRawfileText(mgr, 'local-requests.json'))
+        localSignatures.setRequestIndexText(await loadRawfileText(mgr, 'local-requests.json'))
       } catch (e) {
         console.warn('VERA-LOCAL no request index: ' + (e as Error).message)
       }
@@ -989,7 +981,7 @@ export struct GeneratePage {
   private checkDeepSeek(): void {
     this.selectedModel = settings.getModel()
     this.jevProxyOn = settings.useJevProxy()
-    if (settings.useLocalModel() && !settings.hasCloudKey()) {
+    if (this.modelGateway.usesLocal() && !settings.hasCloudKey()) {
       // Changes are the phone's, so the screen is not shut; a new one is refused in doGenerate.
       this.status = this.noPlanKeyLine()
       this.setupHint = this.keyHint()
@@ -1005,7 +997,7 @@ export struct GeneratePage {
       this.status = line
       this.setupHint = ''
     } else {
-      this.status = 'No ' + settings.providerLabel() + ' key set'
+      this.status = 'No ' + settings.providerLabel(settings.useLocalModel()) + ' key set'
       this.setupHint = this.keyHint()
     }
   }
@@ -1098,7 +1090,7 @@ export struct GeneratePage {
       return
     }
     if (this.compiledSource.length > 0) { this.previousSource = this.compiledSource }
-    // The plan of a new screen is the cloud's even when the model on the phone answers the rest (CLOUD_ONLY).
+    // The plan of a new screen is the cloud's even when the model on the phone answers the rest (modelGateway.completeCloud).
     if (!settings.hasApiKey() || (this.previousSource.length === 0 && !settings.hasCloudKey())) {
       this.checkDeepSeek()
       return
@@ -1135,7 +1127,7 @@ export struct GeneratePage {
     trace('gen-start', startFields)
     this.lastRequest = this.prompt.trim()
     // No pre-generation intent selection step any more: find_intent_function
-    // and find_sdk_function (DeepSeekEngine.ets) are looked up by the model
+    // and find_sdk_function (harness/Discovery.ets) are looked up by the model
     // itself, mid-generation, the first time either is worth calling.
     this.status = 'Generating (attempt 1/' + MAX_RETRIES + ')...'
     // A new screen goes through the route (agent/VeraBuildRoute.ets): the agent, then the whole screen as one hole; what
@@ -1174,7 +1166,7 @@ export struct GeneratePage {
       if (run !== this.runId || this.cancelRequested) { return }
       this.previewVbc2 = vbc2
       this.previewNote = 'Sketching the screen...'
-    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+    }, (): boolean => run !== this.runId || this.cancelRequested, this.promptTemplate, this.surfaceGuide, operation, this.modelGateway)
     host.worldGuide = this.worldGuide
     host.ask = (question: AgentQuestion): Promise<PersonAnswer> => this.askPerson(question, run, operation)
     let outcome: RouteOutcome
@@ -1188,6 +1180,7 @@ export struct GeneratePage {
       outcome.kind = OUTCOME_NOT_BUILT
       outcome.reason = (e as Error).message ?? String(e)
     }
+    this.recordSideSpend(host.spend)
     if (run !== this.runId || operation.isCancelled()) { return }
     if (outcome.kind === OUTCOME_CANCELLED) {
       this.markMetricsPartial()
@@ -1317,22 +1310,20 @@ export struct GeneratePage {
   }
 
   /** The one place the loop asks the model. Everything after it -- compile, collect diagnostics, retry -- follows from its answer. */
-  private async callModel(request: GenerateRequest, onToken: (token: string) => void, run: number,
-      operation: OperationController): Promise<GenerateResult> {
+  private async callModel(request: GenerationRequest, onToken: (token: string) => void, run: number,
+      operation: OperationController): Promise<ToolLoopResult> {
     throwIfCancelled(operation)
     // One model request, whether it is the first attempt or a repair after a compile error.
-    this.countModelCall(run)
     // Initial generation, refinement, and retries share reasoning and output settings.
     await ensureCapabilities(this.hostContext())
-    if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new GenerateResult() }
-    deepseek.setThinking(true)
-    request.maxTokens = DEEPSEEK_GENERATION_MAX_TOKENS
+    if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new ToolLoopResult() }
+    if (this.codeGeneration === null) { this.codeGeneration = new CodeGenHarness(this.modelGateway, true) }
     // A tool waiting for the search to be ready (its model downloads on the first start) says so in the status line,
     // and gives the line back when it is done.
     let saved = false
     let shownBefore = ''
     let shownWaiting = ''
-    return deepseek.runCodeWorkflow(request, onToken, (progress: GenerateProgress): void => {
+    return this.codeGeneration.run(request, onToken, (progress: GenerateProgress): void => {
       if (run !== this.runId) { return }
       if (progress.phase === 'search') {
         if (!saved) { saved = true; shownBefore = this.status }
@@ -1343,7 +1334,7 @@ export struct GeneratePage {
         if (this.status === shownWaiting) { this.status = shownBefore }
         saved = false
       }
-    }, operation, this.handleCodeRequest)
+    }, operation)
   }
 
   /**
@@ -1388,12 +1379,11 @@ export struct GeneratePage {
     let language = this.systemPrompt + (this.makeWidget ? '\n\n' + widgetRefinementPrompt() : '') + appRefinementNote(this.previousSource)
     if (errorFeedback.length === 0) { this.repairByEdit = true }
     let editing = errorFeedback.length > 0 && this.repairByEdit
-    let request = new GenerateRequest()
+    let request = new GenerationRequest()
     request.systemPrompt = language
     request.baseLanguage = this.promptTemplate
     request.uiSelected = this.uiSelected
     request.uiTool = this.uiSelected.length > 0
-    request.maxTokens = 2048
     request.temperature = 0.2
     // Diagnostics must refer to the failed candidate, never the last accepted source.
     request.previousSource = errorFeedback.length > 0 ? this.failedSource : this.previousSource
@@ -1403,10 +1393,10 @@ export struct GeneratePage {
 
     let genStart = Date.now()
     let firstTokenAt = 0
-    let genResult: GenerateResult
+    let genResult: ToolLoopResult
     this.beginMetricAttempt(run)
     try {
-      genResult = await this.metricWork(run, (): Promise<GenerateResult> => this.callModel(request, (token: string) => {
+      genResult = await this.metricWork(run, (): Promise<ToolLoopResult> => this.callModel(request, (token: string) => {
         if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return }
         if (firstTokenAt === 0) { firstTokenAt = Date.now() }
         this.generatedSource += token
@@ -1441,17 +1431,17 @@ export struct GeneratePage {
       this.finishMetrics(run)
       return
     }
-    metrics.inputTokens = genResult.inputTokens
-    metrics.outputTokens = genResult.outputTokens
-    metrics.cacheHitTokens = genResult.cacheHitTokens
+    metrics.inputTokens = genResult.spend.usage.inputTokens >= 0 ? genResult.spend.usage.inputTokens : 0
+    metrics.outputTokens = genResult.spend.usage.outputTokens >= 0 ? genResult.spend.usage.outputTokens : 0
+    metrics.cacheHitTokens = genResult.spend.usage.cachedTokens >= 0 ? genResult.spend.usage.cachedTokens : 0
     metrics.finishReason = genResult.finishReason
     metrics.thinking = true
     // Prefill from the engine rather than the token callback: the callback
     // only fires on visible content, so with reasoning on it would report
     // the thinking time as waiting.
-    let prefill = genResult.prefillMs
+    let prefill = genResult.spend.timings.prefillMs()
     if (prefill > 0) { metrics.ttftMs = prefill }
-    metrics.thinkMs = genResult.thinkMs
+    metrics.thinkMs = genResult.spend.timings.thinkMs()
 
     if (editing && this.generatedSource.trim().length > 0) {
       let repair = applyRepair(this.failedSource, this.generatedSource)
@@ -1614,7 +1604,6 @@ export struct GeneratePage {
    */
   private closeRun(byAgent: boolean, attempts: number): void {
     let ms = this.totalMs > 0 ? this.totalMs : Date.now() - this.genStartTime
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
     this.selectorMetrics = selectorCalls(this.activeOperation)
     this.stages = selectorStages(this.stages, this.selectorMetrics)
     let rest = ms - appMs(this.stages) - yourMs(this.stages)
@@ -1631,7 +1620,6 @@ export struct GeneratePage {
   }
 
   private addToProgram(metrics: AttemptMetrics): void {
-    this.sideCalls = deepseek.getSideCalls(this.activeOperation)
     let record = this.currentRun()
     if (record !== null) {
       record!.attempts = [...record!.attempts, metrics]
@@ -1875,10 +1863,10 @@ export struct GeneratePage {
       result = await this.metricWork(run, (): Promise<EditResult> => editComposition(ask, record!,
         async (request: string, c: Composition): Promise<CompositionEdit> => {
           throwIfCancelled(operation)
-          let edit = await selectEdit(request, c, settings.getSelectorKey(), operation)
+          let edit = await selectEdit(request, c, settings.getSelectorKey(), operation, this.modelGateway)
           throwIfCancelled(operation)
           return edit
-        }, operation))
+        }, operation, this.modelGateway))
     } catch (e) {
       if (run !== this.runId || operation.isCancelled()) { return }
       this.status = 'Could not change the structure: ' + (e as Error).message
@@ -1886,6 +1874,7 @@ export struct GeneratePage {
       this.finishMetrics(run)
       return
     }
+    this.recordSideSpend(result.spend)
     // Stop bumps runId too, and has already said Stopped.
     if (run !== this.runId || operation.isCancelled()) { return }
     this.lastTemplatePick = result.note
@@ -1968,7 +1957,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.modelGateway)
     host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let record: Composition | null = this.compositionJson.length > 0 ? compositionFromJson(this.compositionJson) : null
@@ -2015,7 +2004,7 @@ export struct GeneratePage {
       }
       // The model on the phone: the whole program written again as it was trained to, not the rewrite below, whose
       // request (the whole skill) is past its context. Only for a release that writes one that passes (LocalModelRelease.rewrites).
-      if (source.length === 0 && cannot.length === 0 && settings.useLocalModel() && LOCAL_MODEL.rewrites && !drawsSurface(base)) {
+      if (source.length === 0 && cannot.length === 0 && this.modelGateway.usesLocal() && localModelConfig.release.rewrites && !drawsSurface(base)) {
         let again: SurfaceEdit = await this.metricWork(run, (): Promise<SurfaceEdit> => rewriteProgram(base, ask, this.requestHistory, host))
         if (run !== this.runId || operation.isCancelled()) { return }
         let refused = again.source.length > 0 ? await this.screensKept(again.source, base, run, operation) : ''
@@ -2034,6 +2023,7 @@ export struct GeneratePage {
       if (run !== this.runId || operation.isCancelled()) { return }
       throw (e as Error)
     }
+    this.recordSideSpend(host.spend)
     let fields: Record<string, Object> = {}
     fields['change'] = ask
     fields['how'] = how
@@ -2050,7 +2040,7 @@ export struct GeneratePage {
       this.finishMetrics(run)
       return
     }
-    if (source.length === 0 && settings.useLocalModel() && !drawsSurface(base)) {
+    if (source.length === 0 && this.modelGateway.usesLocal() && !drawsSurface(base)) {
       // The model on the phone does not hand over to the cloud, and the whole rewrite below is past its context: the app
       // stays as it was, saying why.
       this.generating = false
@@ -2099,7 +2089,7 @@ export struct GeneratePage {
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.modelGateway)
 host.worldGuide = this.worldGuide
     let base = this.compiledSource
     let made: SurfaceEdit
@@ -2110,6 +2100,7 @@ host.worldGuide = this.worldGuide
       if (run !== this.runId || operation.isCancelled()) { return }
       throw (e as Error)
     }
+    this.recordSideSpend(host.spend)
     if (run !== this.runId || operation.isCancelled()) { return }
     let fields: Record<string, Object> = {}
     fields['change'] = ask
@@ -2165,7 +2156,7 @@ host.worldGuide = this.worldGuide
     this.markMetricsPartial()
     let host = appAgentHost((text: string): void => { if (run === this.runId) { this.status = text } },
       (_vbc2: string): void => {}, (): boolean => run !== this.runId || this.cancelRequested,
-      this.promptTemplate, this.surfaceGuide, operation, this.handleCodeRequest)
+      this.promptTemplate, this.surfaceGuide, operation, this.modelGateway)
     // Redo: neither the old widget nor what it was asked to show goes to the model, or it makes the same one again.
     let base = this.widgetFresh ? withoutWidget(this.compiledSource) : this.compiledSource
     let madeFor = this.modelRequestHistory()
@@ -2174,6 +2165,7 @@ host.worldGuide = this.worldGuide
     let shows = ask.startsWith(WIDGET_ASK) ? ask.substring(WIDGET_ASK.length) : ask
     let made: WidgetWrite = await this.metricWork(run,
       (): Promise<WidgetWrite> => writeWidget(base, shows, madeFor, this.carriedState, host))
+    this.recordSideSpend(host.spend)
     if (run !== this.runId) { return }
     let fields: Record<string, Object> = {}
     fields['shows'] = shows
@@ -2563,7 +2555,7 @@ host.worldGuide = this.worldGuide
   }
 
   private modeLabel(): string {
-    return settings.providerLabel()
+    return settings.providerLabel(settings.useLocalModel())
   }
 
   /** The open tab is the tinted one; the others are the page's own colour, so the row reads as one control. */
@@ -2602,7 +2594,7 @@ host.worldGuide = this.worldGuide
   private allCost(): number { return this.runCost() + this.sideCost(this.sideCalls) }
   /** Every call of the run has a known cost: the phone's, and the cloud's at known rates. */
   private allPriced(): boolean {
-    return this.metricPriced && this.sideCalls.every((c: SideCall): boolean => c.onPhone || this.metricCloudPriced)
+    return this.metricPriced && this.sideCalls.every((c: ModelCallSpend): boolean => c.onPhone || this.metricCloudPriced)
   }
 
   /** Output tokens per second over every model call, the wait for the first token included: what the person lived through. */
@@ -2622,13 +2614,17 @@ host.worldGuide = this.worldGuide
     return total
   }
 
-  private sideInput(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.inputTokens } return n }
-  private sideCached(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.cachedTokens } return n }
-  private sideOutput(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.outputTokens } return n }
-  private sideMs(calls: SideCall[]): number { let n = 0; for (let c of calls) { n += c.ms } return n }
-  private sideCost(calls: SideCall[]): number {
+  private sideInput(calls: ModelCallSpend[]): number { let n = 0; for (let c of calls) { n += Math.max(0, c.usage.inputTokens) } return n }
+  private sideCached(calls: ModelCallSpend[]): number { let n = 0; for (let c of calls) { n += Math.max(0, c.usage.cachedTokens) } return n }
+  private sideOutput(calls: ModelCallSpend[]): number { let n = 0; for (let c of calls) { n += Math.max(0, c.usage.outputTokens) } return n }
+  private sideMs(calls: ModelCallSpend[]): number { let n = 0; for (let c of calls) { n += c.durationMs() } return n }
+  private sideCost(calls: ModelCallSpend[]): number {
     let usd = 0
-    for (let c of calls) { if (!c.onPhone) { usd += this.costOf(c.inputTokens, c.cachedTokens, c.outputTokens) } }
+    for (let c of calls) {
+      if (!c.onPhone && c.ok) {
+        usd += this.costOf(Math.max(0, c.usage.inputTokens), Math.max(0, c.usage.cachedTokens), Math.max(0, c.usage.outputTokens))
+      }
+    }
     return usd
   }
 
@@ -2642,12 +2638,17 @@ host.worldGuide = this.worldGuide
   }
 
   /** One model call without its time (that is on the line's right): what it read, wrote, how fast, what it cost. */
-  private callDetail(call: SideCall): string {
+  private callDetail(call: ModelCallSpend): string {
     if (!call.ok) { return 'failed' }
-    return call.inputTokens + ' in' + (call.cachedTokens > 0 ? ' (' + call.cachedTokens + ' cached)' : '') + ' \u00B7 ' +
-      call.outputTokens + ' out' + (call.ms > 0 && call.outputTokens > 0 ? ' (' + Math.round(call.outputTokens * 1000 / call.ms) + ' tok/s)' : '') +
+    let usage = call.usage
+    let input = Math.max(0, usage.inputTokens)
+    let cached = Math.max(0, usage.cachedTokens)
+    let output = Math.max(0, usage.outputTokens)
+    let ms = call.durationMs()
+    return input + ' in' + (cached > 0 ? ' (' + cached + ' cached)' : '') + ' \u00B7 ' +
+      output + ' out' + (ms > 0 && output > 0 ? ' (' + Math.round(output * 1000 / ms) + ' tok/s)' : '') +
       (call.onPhone ? ' \u00B7 on the phone' : (this.metricCloudPriced ?
-        ' \u00B7 ~' + this.formatUsd(this.costOf(call.inputTokens, call.cachedTokens, call.outputTokens)) : ' · cost unknown'))
+        ' \u00B7 ~' + this.formatUsd(this.costOf(input, cached, output)) : ' · cost unknown'))
   }
 
   private selectorDetail(call: SelectorCall): string {
@@ -2776,9 +2777,9 @@ host.worldGuide = this.worldGuide
         MetricTile({ label: 'Calls', value: (this.sideCalls.length + this.attempts.length).toString(), note: 'plan, text, functions, program' }).layoutWeight(1)
       }
       .width('100%')
-      ForEach(this.sideCalls, (call: SideCall, index: number) => {
-        MetricLine({ title: call.purpose, right: this.formatMs(call.ms), detail: this.callDetail(call), bad: !call.ok })
-      }, (call: SideCall, index: number) => index.toString() + call.purpose)
+      ForEach(this.sideCalls, (call: ModelCallSpend, index: number) => {
+        MetricLine({ title: call.label.length > 0 ? call.label : 'model', right: this.formatMs(call.durationMs()), detail: this.callDetail(call), bad: !call.ok })
+      }, (call: ModelCallSpend, index: number) => index.toString() + call.label)
     }
   }
 
