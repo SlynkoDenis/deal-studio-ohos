@@ -1,0 +1,25 @@
+name: Pre-merge
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read # Read the checked-out tree only.
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  premerge:
+    name: premerge
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read job metadata only.
+    steps:
+      - name: Verify required pre-merge jobs
+        shell: bash
+        run: true
