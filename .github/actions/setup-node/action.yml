@@ -1,0 +1,14 @@
+name: Setup Node and TypeScript
+description: Install the documented Node version and pinned TypeScript for host checks
+runs:
+  using: composite
+  steps:
+    - name: Install Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '22'
+    - name: Install pinned TypeScript
+      shell: bash
+      run: |
+        npm install --prefix "$RUNNER_TEMP/vera-tools" \
+          --no-save --package-lock=false --no-audit --no-fund typescript@5.9.3

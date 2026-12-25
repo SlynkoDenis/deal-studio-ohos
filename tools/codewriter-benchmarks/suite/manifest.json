@@ -21,12 +21,12 @@
     {
       "id": "hf-05-descriptive",
       "directory": "cases/hf-05-descriptive",
-      "checkpointSha256": "c42240904bbc4f18df87705fc7e404b2cd23e584b704227c28fc0f6104a4018c"
+      "checkpointSha256": "b15b642de5c63e481c9be32ea8c2b55b20499d61daa23286182c209bfa31321b"
     },
     {
       "id": "pf-01-terse",
       "directory": "cases/pf-01-terse",
-      "checkpointSha256": "53217ed7f9d287a690162935678683debc34d784b2fa2b82604072bf582fdb12"
+      "checkpointSha256": "8aaec344a96cf86354fab6f2b50c52b20844e3397a15330c2353d48b8b5c80eb"
     },
     {
       "id": "pf-03-terse",
@@ -46,12 +46,12 @@
     {
       "id": "pt-02-descriptive",
       "directory": "cases/pt-02-descriptive",
-      "checkpointSha256": "115176086037f4cda41d9ef1de7476dc0fdd4d510309f65ae2183da697ad1154"
+      "checkpointSha256": "1e80ce77c332f73cebe20db27e6ea96b7b4c77a7e7631a180baffaeed597c1b1"
     },
     {
       "id": "pt-06-descriptive",
       "directory": "cases/pt-06-descriptive",
-      "checkpointSha256": "82303852859bba7a1495c6d591cbafccd4f60c624b0bfb9ba8161e9074909207"
+      "checkpointSha256": "15479ca75d96f14c9513baa7c34b3e0b7f23086e62c7b0612557fa716b88fa20"
     },
     {
       "id": "hc-02-descriptive",
@@ -61,7 +61,7 @@
     {
       "id": "hc-05-descriptive",
       "directory": "cases/hc-05-descriptive",
-      "checkpointSha256": "1f373fcc0158a3a0a89b96bc12665e3df6a365f6254647cee8c0c4ba83a05352"
+      "checkpointSha256": "3abbe56e26df5a0581eaca779e43b280fb1ecf75a081f6679992b516b77c7ad2"
     },
     {
       "id": "hc-06-descriptive",
@@ -126,7 +126,7 @@
     {
       "id": "sc-06-descriptive",
       "directory": "cases/sc-06-descriptive",
-      "checkpointSha256": "750d55362a0cd944deaf572caa9d00f029b7c3ef7b8011e4b9bb3eb187cbc331"
+      "checkpointSha256": "833548b4b3406380f54ea5601f0b055f8272379a0b3afd1744136419cafd109a"
     },
     {
       "id": "si-01-terse",
@@ -146,12 +146,12 @@
     {
       "id": "ts-01-terse",
       "directory": "cases/ts-01-terse",
-      "checkpointSha256": "188ceec0c17ef48ca9a1a20ceeadd74ffbd59b41b707046b61b0b8f133b234b8"
+      "checkpointSha256": "9592747b49c9b7cf0ed5c79fc45347ecb4ebcec364acdcca4f1490e146114122"
     },
     {
       "id": "ts-04-descriptive",
       "directory": "cases/ts-04-descriptive",
-      "checkpointSha256": "bb7fc01ae91535e169e515c9e79b6424ff1d2d5f0c1d979b79b365b2423ce95c"
+      "checkpointSha256": "ce3f74b318dcb93cea410a176d6ad806c1368ec08cd6f13dbfdafebdf20c5eac"
     },
     {
       "id": "ts-06-descriptive",

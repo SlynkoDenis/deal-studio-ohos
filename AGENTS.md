@@ -9,16 +9,17 @@ ets/vera/` is the language: compiler, VM, the `std/ui` catalogue and the theme.
 
 Install the repository's pre-commit Git hooks when setting up a checkout, and run
 them before committing. `pre-commit` must be installed (`pipx install pre-commit`
-or your package manager); the gitleaks hook also requires Go 1.24.11 or newer.
+or your package manager); the Gitleaks and actionlint hooks require Go 1.25 or newer.
 
 ```bash
 pre-commit install
 pre-commit run --all-files
 ```
 
-The Gitleaks hook checks only staged changes, even with `--all-files`.
-To scan the checked-out files, install the standalone `gitleaks` CLI and run
-`gitleaks dir --redact .` from the repository root.
+The local Gitleaks hook checks only staged changes, even with `--all-files`.
+Pre-merge CI scans the pull request's commits and checks the size of newly added
+files instead. To scan the checked-out files locally, install the standalone
+`gitleaks` CLI and run `gitleaks dir --redact .` from the repository root.
 
 The hooks check JSON/TOML/YAML syntax, merge conflicts, executable shebangs,
 private keys and secrets (gitleaks), trailing whitespace and final newlines,
@@ -49,12 +50,13 @@ printf "%-18s %s\n" hapsigner "$(vera_hapsigner 2>&1 | tail -1)"'
 
 One more thing is not in this repo and is not checked by that command:
 **llama.cpp**, under `entry/src/main/cpp/llama.cpp` (git-ignored). Fetch the commit
-pinned in `entry/src/main/cpp/CMakeLists.txt` -- the exact commands are in the
-comment at its top. Without it the build still succeeds but produces a stub with
-no model support: the phone's functions (SDK and intents) cannot be searched --
-there is no keyword search to fall back on -- and the Generate and Chat screens
-say so in their status line. A search that cannot answer (this, a model download
-that failed, an index not read) does not stop a generation: the tool tells the
+pinned in `entry/src/main/cpp/native-dependency-pins.cmake`; the fetch commands
+are in `entry/src/main/cpp/CMakeLists.txt`. Without it the build still succeeds
+but produces a stub with no model support: the phone's functions (SDK and
+intents) cannot be searched -- there is no keyword search to fall back on --
+and the Generate and Chat screens say so in their status line. A search that
+cannot answer (this, a model download that failed, an index not read) does not
+stop a generation: the tool tells the
 model why, and the Metrics tab shows the call and the "Phone search" service as
 failed, with the reason; the next search tries again. A build that is not system-signed
 cannot read the phone's intents: `find_intent_function` says so, `find_sdk_function` still

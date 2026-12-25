@@ -54,16 +54,6 @@
       "role": "selector",
       "key": "9690:2a94f9c7:-6630bc79",
       "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"does.0\":{\"type\":\"choice\",\"choice\":\"no\",\"confidence\":1,\"probabilities\":{\"yes\":0,\"no\":1}},\"does.1\":{\"type\":\"choice\",\"choice\":\"no\",\"confidence\":1,\"probabilities\":{\"yes\":0,\"no\":1}}},\"usage\":{\"input_tokens\":3111,\"output_tokens\":63}}"
-    },
-    {
-      "role": "lookup",
-      "key": "70:45f9efe3:5ae25c13",
-      "value": ""
-    },
-    {
-      "role": "lookup",
-      "key": "72:56703d73:-15a62847",
-      "value": ""
     }
   ]
 }

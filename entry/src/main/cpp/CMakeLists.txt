@@ -3,6 +3,7 @@ project(llama_napi)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include("${CMAKE_CURRENT_LIST_DIR}/native-dependency-pins.cmake")
 
 # Optional Rust archive with a pinned embedded Laya bundle. Missing means an honest
 # unavailable stub, never a cloud fallback. Supply via -D or the build environment.
@@ -24,10 +25,11 @@ if(VERA_LOCAL_JEV_ARCHIVE)
 endif()
 
 # llama.cpp source -- fetch the pinned commit into this directory:
-#   cd entry/src/main/cpp
-#   git init llama.cpp && cd llama.cpp
-#   git fetch --depth 1 https://github.com/ggml-org/llama.cpp 6184e92c57dcd34de8a3e381d7641a5e75250d5f
-#   git checkout FETCH_HEAD
+#   cd entry/src/main/cpp &&
+#   pin=$(cmake -DVERA_NATIVE_DEPENDENCY=llama -P native-dependency-pins.cmake) &&
+#   git init llama.cpp &&
+#   git -C llama.cpp fetch --depth 1 https://github.com/ggml-org/llama.cpp "$pin" &&
+#   git -C llama.cpp checkout FETCH_HEAD
 # Pinned because llama.cpp moves fast and this build depends on details of it:
 # a newer ggml has already broken the OpenHarmony build once (see
 # ohos_compat.h), and napi_llama.cpp calls the llama C API directly. Move the pin
@@ -35,7 +37,6 @@ endif()
 # Without the directory the build still succeeds, as a stub with no model
 # support; the app then says so on the Generate and Chat screens.
 set(LLAMA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp)
-set(LLAMA_PINNED_COMMIT 6184e92c57dcd34de8a3e381d7641a5e75250d5f)
 
 if(EXISTS ${LLAMA_DIR}/CMakeLists.txt)
   # Build llama.cpp (and ggml) as static libs, so the NAPI wrapper is the one
@@ -130,17 +131,17 @@ target_link_libraries(usbnet PRIVATE
 )
 
 # Physics (napi_phys.cpp, phys_world.h): Jolt Physics behind NAPI, for the 3D world's rigid
-# bodies. Jolt source -- fetch the pinned commit (v5.6.0) into this directory:
-#   cd entry/src/main/cpp
-#   git init JoltPhysics && cd JoltPhysics
-#   git fetch --depth 1 https://github.com/jrouwe/JoltPhysics e77f175595e64cb44218cc9d9d56fc365ad0e36a
-#   git checkout FETCH_HEAD
+# bodies. Jolt source -- fetch the pinned commit into this directory:
+#   cd entry/src/main/cpp &&
+#   pin=$(cmake -DVERA_NATIVE_DEPENDENCY=jolt -P native-dependency-pins.cmake) &&
+#   git init JoltPhysics &&
+#   git -C JoltPhysics fetch --depth 1 https://github.com/jrouwe/JoltPhysics "$pin" &&
+#   git -C JoltPhysics checkout FETCH_HEAD
 # Jolt.cmake is included directly (not add_subdirectory: the repo's top-level CMakeLists
 # lives in Build/ and drags in tests and samples). Without the directory the build still
 # succeeds, as a stub libphys.so whose physInit() returns 0; ArkTS then says physics is
 # not available.
 set(PHYSICS_REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/JoltPhysics)
-set(PHYSICS_PINNED_COMMIT e77f175595e64cb44218cc9d9d56fc365ad0e36a)
 
 if(EXISTS ${PHYSICS_REPO_ROOT}/Jolt/Jolt.cmake)
   execute_process(COMMAND git -C ${PHYSICS_REPO_ROOT} rev-parse HEAD

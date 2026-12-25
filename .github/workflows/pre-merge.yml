@@ -1,0 +1,490 @@
+name: Pre-merge
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read # Read the checked-out tree only.
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selection:
+    name: Select affected host checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read the checked-out tree only.
+      pull-requests: read # Read the pull request's changed-file list.
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      runtime: ${{ steps.changes.outputs.runtime }}
+      visual: ${{ steps.changes.outputs.visual }}
+      native: ${{ steps.changes.outputs.native }}
+      full: ${{ steps.changes.outputs.full }}
+    steps:
+      - name: Classify changed paths
+        id: changes
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            code:
+              - 'entry/src/main/ets/**'
+              - 'entry/src/main/resources/**'
+              - 'tools/**'
+              - '*.sh'
+              - 'docs/prompts/coverage-gold.json'
+              - '.pre-commit-config.yaml'
+              - '.github/**'
+            runtime:
+              - 'entry/src/main/ets/runtime/**'
+              - 'entry/src/main/ets/pages/GeneratePage.ets'
+              - 'entry/src/main/ets/pages/ChatPage.ets'
+              - 'entry/src/main/ets/components/VeraPreview.ets'
+              - 'docs/examples/**'
+              - 'tools/vera-harness/examples/**'
+              - 'tools/vera-harness/compatibility/**'
+              - 'entry/src/main/ets/vera/ProjectStore.ets'
+              - 'entry/src/main/ets/vera/ProjectStateMigration.ets'
+              - 'entry/src/main/ets/vera/VeraStateCarry.ets'
+              - 'entry/src/main/ets/vera/VeraCapabilities.ets'
+              - 'entry/src/main/ets/vera/VeraLive*.ets'
+              - 'entry/src/main/ets/vera/VeraWidget*.ets'
+              - 'entry/src/main/ets/vera/VeraSource.ets'
+              - 'entry/src/main/ets/vera/VeraWebSearch.ets'
+              - 'entry/src/main/ets/vera/VeraChat.ets'
+              - 'entry/src/main/ets/vera/VeraAsk.ets'
+              - 'entry/src/main/ets/vera/DeepSeekEngine.ets'
+              - 'entry/src/main/ets/vera/JevProxy.ets'
+              - 'entry/src/main/ets/vera/VeraSelector.ets'
+              - 'entry/src/main/ets/vera/Form*.ets'
+              - 'entry/src/main/ets/vera/Live*.ets'
+              - 'entry/src/main/ets/widget/**'
+              - 'entry/src/main/ets/formability/**'
+              - 'tools/vera-harness/runtime-*.js'
+              - 'tools/vera-harness/host-effects-check.js'
+              - 'tools/vera-harness/state-carry-check.js'
+              - 'tools/vera-harness/capability-check.js'
+              - 'tools/vera-harness/state-*.js'
+              - 'tools/vera-harness/preview-host-check.js'
+              - 'tools/vera-harness/in-process-host-check.js'
+              - 'tools/vera-harness/app-actor-check.js'
+              - 'tools/vera-harness/caller-snapshot-check.js'
+              - 'tools/vera-harness/stage-trace*.js'
+              - 'tools/vera-harness/offline-baseline*.js'
+            visual:
+              - 'entry/src/main/ets/components/**'
+              - 'entry/src/main/ets/pages/GeneratePage.ets'
+              - 'entry/src/main/ets/pages/ChatPage.ets'
+              - 'entry/src/main/ets/vera/LlamaEngine.ets'
+              - 'entry/src/main/ets/vera/VeraBudget.ets'
+              - 'entry/src/main/ets/vera/VeraSurfacePlay.ets'
+              - 'entry/oh-package.json5'
+              - 'entry/src/main/cpp/napi_llama.cpp'
+              - 'entry/src/main/cpp/types/libllama/**'
+              - 'entry/src/main/ets/vera/VeraGfx.ets'
+              - 'entry/src/main/ets/vera/GfxPaint.ets'
+              - 'entry/src/main/ets/vera/VeraTheme.ets'
+              - 'entry/src/main/ets/vera/VeraUiCatalog.ets'
+              - 'entry/src/main/ets/vera/VeraScene.ets'
+              - 'entry/src/main/ets/vera/VeraParticles.ets'
+              - 'entry/src/main/ets/vera/VeraSurfaces.ets'
+              - 'entry/src/main/ets/vera/VeraTextures.ets'
+              - 'entry/src/main/ets/vera/VeraModels.ets'
+              - 'entry/src/main/ets/vera/VeraMotion.ets'
+              - 'entry/src/main/ets/vera/VeraLocomotion.ets'
+              - 'entry/src/main/ets/vera/VeraPhysics.ets'
+              - 'entry/src/main/ets/vera/VeraWorldPlay.ets'
+              - 'entry/src/main/ets/vera/VeraLook3D.ets'
+              - 'entry/src/main/ets/vera/VeraShapes.ets'
+              - 'entry/src/main/ets/vera/VeraNoise.ets'
+              - 'entry/src/main/resources/rawfile/models/**'
+              - 'entry/src/main/resources/rawfile/vera-particle.glb'
+              - 'tools/vera-harness/examples/**'
+              - 'tools/vera-harness/fixtures/**'
+              - 'tools/vera-harness/proofs/**'
+              - 'tools/vera-harness/compatibility/**'
+              - 'tools/vera-harness/gfx-*.js'
+              - 'tools/vera-harness/world-*.js'
+              - 'tools/vera-harness/scene-*.js'
+              - 'tools/vera-harness/shapes-check.js'
+              - 'tools/vera-harness/motion-check.js'
+              - 'tools/vera-harness/texture-*.js'
+              - 'tools/vera-harness/models-*.js'
+              - 'tools/vera-harness/particles-*.js'
+              - 'tools/vera-harness/visual-check.js'
+              - 'tools/vera-harness/locomotion-check.js'
+              - 'tools/vera-harness/interaction-check.js'
+              - 'tools/vera-harness/surface-*.js'
+              - 'tools/vera-harness/proof-sheet.js'
+            native:
+              - 'entry/src/main/cpp/**'
+              - 'native/**'
+              - '.github/workflows/pre-merge.yml'
+              - 'tools/phys-*.cpp'
+              - 'tools/phys-world-test/**'
+              - 'tools/llama-chat-test.cpp'
+              - 'tools/llama-chat-test/**'
+              - 'tools/usbnet-*.cpp'
+              - 'tools/usbnet-host-stubs/**'
+              - 'tools/local-jev/**'
+              - 'tools/vera-playground/**'
+            full:
+              - 'entry/src/main/ets/vera/VeraCompiler.ets'
+              - 'entry/src/main/ets/vera/VeraInterpreter.ets'
+              - 'entry/src/main/ets/vera/VeraUi.ets'
+              - 'entry/src/main/ets/vera/VeraUiCatalog.ets'
+              - 'entry/src/main/ets/vera/VeraCompose.ets'
+              - 'entry/src/main/ets/vera/VeraTemplates.ets'
+              - 'entry/src/main/ets/vera/VeraSmoke.ets'
+              - 'entry/src/main/resources/rawfile/vera-*.txt'
+              - 'tools/vera-harness/source-loader.js'
+              - 'tools/vera-harness/manifest.js'
+              - 'tools/vera-harness/preview-fixture.js'
+              - 'tools/vera-harness/codeask-test-loader.js'
+
+  pre-commit:
+    name: Pre-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository and pull request history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Go for Gitleaks and actionlint hooks
+        id: go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Install pre-commit
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pre-commit-venv"
+          "$RUNNER_TEMP/pre-commit-venv/bin/pip" install --disable-pip-version-check pre-commit==4.6.0
+          echo "$RUNNER_TEMP/pre-commit-venv/bin" >> "$GITHUB_PATH"
+      - name: Restore pre-commit hook environments
+        id: pre-commit-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-4.6.0-${{ hashFiles('.pre-commit-config.yaml') }}
+          restore-keys: pre-commit-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-4.6.0-
+      - name: Run repository hooks
+        env:
+          SKIP: gitleaks,check-added-large-files # Checked against PR commits below.
+        run: pre-commit run --all-files --show-diff-on-failure
+      - name: Scan pull request commits for secrets
+        run: pre-commit run --hook-stage manual ci-gitleaks
+      - name: Check size of files added by the pull request
+        shell: bash
+        run: |
+          # Compare the tested merge tree to its base parent and preserve literal paths.
+          git diff -M --name-only --diff-filter=A -z HEAD^1 HEAD > "$RUNNER_TEMP/pr-added-files"
+          mapfile -d '' -t added < "$RUNNER_TEMP/pr-added-files"
+          if (( ${#added[@]} > 0 )); then
+            pre-commit run --hook-stage manual ci-added-large-files --files "${added[@]/#/./}"
+          fi
+      - name: Save pre-commit hook environments
+        if: always() && steps.pre-commit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-4.6.0-${{ hashFiles('.pre-commit-config.yaml') }}
+
+  host-core:
+    name: Host checks (core)
+    needs: [selection]
+    if: needs.selection.outputs.code == 'true' || needs.selection.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node and TypeScript
+        uses: ./.github/actions/setup-node
+      - name: Python host metadata checks
+        shell: bash
+        run: |
+          python3 tools/model-catalog.py --check
+          python3 tools/world-spike-fixtures.py --check
+          python3 tools/sdk-backend-deprecation-check.py -q
+          python3 tools/vera-bench/bench-transport-check.py
+      - name: Host check families
+        shell: bash
+        env:
+          VERA_TYPESCRIPT_PATH: ${{ runner.temp }}/vera-tools/node_modules/typescript/lib/typescript.js
+          VERA_TRANSPILE_CACHE: ${{ runner.temp }}/vera-transpile-cache
+        run: |
+          for family in compiler prompt ui live agent composition widget other; do
+            node tools/vera-harness/run-all.js --family="$family" \
+              --json="$RUNNER_TEMP/vera-$family.json"
+          done
+      - name: Codewriter benchmark suite
+        shell: bash
+        env:
+          VERA_TYPESCRIPT_PATH: ${{ runner.temp }}/vera-tools/node_modules/typescript/lib/typescript.js
+        run: |
+          node tools/codewriter-benchmarks/check-suite.js \
+            --suite tools/codewriter-benchmarks/suite/manifest.json
+      - name: Upload host-core reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-core
+          path: ${{ runner.temp }}/vera-*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  host-runtime:
+    name: Host checks (runtime)
+    needs: [selection]
+    if: needs.selection.outputs.runtime == 'true' || needs.selection.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node and TypeScript
+        uses: ./.github/actions/setup-node
+      - name: Runtime host checks
+        shell: bash
+        env:
+          VERA_TYPESCRIPT_PATH: ${{ runner.temp }}/vera-tools/node_modules/typescript/lib/typescript.js
+          VERA_TRANSPILE_CACHE: ${{ runner.temp }}/vera-transpile-cache
+        run: |
+          node tools/vera-harness/run-all.js --family=runtime \
+            --json="$RUNNER_TEMP/vera-runtime.json"
+      - name: Upload runtime report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-runtime
+          path: ${{ runner.temp }}/vera-runtime.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  host-visual:
+    name: Host checks (visual)
+    needs: [selection]
+    if: needs.selection.outputs.visual == 'true' || needs.selection.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node and TypeScript
+        uses: ./.github/actions/setup-node
+      - name: Visual host checks
+        shell: bash
+        env:
+          VERA_TYPESCRIPT_PATH: ${{ runner.temp }}/vera-tools/node_modules/typescript/lib/typescript.js
+          VERA_TRANSPILE_CACHE: ${{ runner.temp }}/vera-transpile-cache
+        run: |
+          node tools/vera-harness/run-all.js --family=visual \
+            --json="$RUNNER_TEMP/vera-visual.json"
+      - name: Upload visual report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-visual
+          path: ${{ runner.temp }}/vera-visual.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  native-host:
+    name: Native host checks
+    needs: [selection]
+    if: needs.selection.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: USB network and physics stepper host tests
+        shell: bash
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror \
+            -I entry/src/main/cpp tools/usbnet-packets-test.cpp \
+            -o "$RUNNER_TEMP/usbnet-packets-test"
+          "$RUNNER_TEMP/usbnet-packets-test"
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -pthread \
+            -I entry/src/main/cpp -I tools/usbnet-host-stubs \
+            tools/usbnet-tunnel-test.cpp -o "$RUNNER_TEMP/usbnet-tunnel-test"
+          "$RUNNER_TEMP/usbnet-tunnel-test"
+          g++ -std=c++17 -Wall -Wextra -Werror -pthread \
+            -I entry/src/main/cpp tools/phys-stepper-test.cpp \
+            -o "$RUNNER_TEMP/phys-stepper-test"
+          "$RUNNER_TEMP/phys-stepper-test"
+
+  native-jolt:
+    name: Jolt host test
+    needs: [selection]
+    if: needs.selection.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read Jolt pin from the app build
+        id: pin
+        shell: bash
+        run: |
+          commit=$(cmake -DVERA_NATIVE_DEPENDENCY=jolt \
+            -P entry/src/main/cpp/native-dependency-pins.cmake)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned Jolt checkout
+        id: jolt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: entry/src/main/cpp/JoltPhysics
+          key: jolt-${{ runner.os }}-${{ steps.pin.outputs.commit }}
+      - name: Fetch pinned Jolt
+        if: steps.jolt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          PINNED_COMMIT: ${{ steps.pin.outputs.commit }}
+        run: |
+          rm -rf entry/src/main/cpp/JoltPhysics
+          git init entry/src/main/cpp/JoltPhysics
+          git -C entry/src/main/cpp/JoltPhysics fetch --depth 1 \
+            https://github.com/jrouwe/JoltPhysics "$PINNED_COMMIT"
+          git -C entry/src/main/cpp/JoltPhysics checkout FETCH_HEAD
+      - name: Save pinned Jolt checkout
+        if: steps.jolt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: entry/src/main/cpp/JoltPhysics
+          key: jolt-${{ runner.os }}-${{ steps.pin.outputs.commit }}
+      - name: Build and run Jolt host test
+        shell: bash
+        run: |
+          cmake -S tools/phys-world-test -B "$RUNNER_TEMP/phys-world-test-build" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/phys-world-test-build" -j "$(nproc)"
+          "$RUNNER_TEMP/phys-world-test-build/phys_world_test"
+
+  native-llama:
+    name: llama.cpp UTF-8 host test
+    needs: [selection]
+    if: needs.selection.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read llama.cpp pin from the app build
+        id: pin
+        shell: bash
+        run: |
+          commit=$(cmake -DVERA_NATIVE_DEPENDENCY=llama \
+            -P entry/src/main/cpp/native-dependency-pins.cmake)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned llama.cpp checkout
+        id: llama-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: entry/src/main/cpp/llama.cpp
+          key: llama-${{ runner.os }}-${{ steps.pin.outputs.commit }}
+      - name: Fetch pinned llama.cpp
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          PINNED_COMMIT: ${{ steps.pin.outputs.commit }}
+        run: |
+          rm -rf entry/src/main/cpp/llama.cpp
+          git init entry/src/main/cpp/llama.cpp
+          git -C entry/src/main/cpp/llama.cpp fetch --depth 1 \
+            https://github.com/ggml-org/llama.cpp "$PINNED_COMMIT"
+          git -C entry/src/main/cpp/llama.cpp checkout FETCH_HEAD
+      - name: Save pinned llama.cpp checkout
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: entry/src/main/cpp/llama.cpp
+          key: llama-${{ runner.os }}-${{ steps.pin.outputs.commit }}
+      - name: Build and run llama.cpp UTF-8 host test
+        shell: bash
+        run: |
+          cmake -S tools/llama-chat-test -B "$RUNNER_TEMP/llama-chat-test-build" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/llama-chat-test-build" -j "$(nproc)"
+          "$RUNNER_TEMP/llama-chat-test-build/llama_chat_test"
+
+  premerge:
+    name: premerge
+    if: always()
+    needs:
+      - selection
+      - pre-commit
+      - host-core
+      - host-runtime
+      - host-visual
+      - native-host
+      - native-jolt
+      - native-llama
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # Read job metadata only.
+    steps:
+      - name: Verify required pre-merge jobs
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          SELECTION: ${{ toJSON(needs.selection.outputs) }}
+        run: |
+          node --input-type=module <<'EOF'
+          const needs = JSON.parse(process.env.NEEDS)
+          const outputs = JSON.parse(process.env.SELECTION)
+          const full = outputs.full === 'true'
+          const required = ['pre-commit']
+          if (outputs.code === 'true' || full) required.push('host-core')
+          if (outputs.runtime === 'true' || full) required.push('host-runtime')
+          if (outputs.visual === 'true' || full) required.push('host-visual')
+          if (outputs.native === 'true') {
+            required.push('native-host', 'native-jolt', 'native-llama')
+          }
+          const failures = []
+          if (needs.selection?.result !== 'success') {
+            failures.push(`selection: expected success, got ${needs.selection?.result}`)
+          }
+          for (const [name, state] of Object.entries(needs)) {
+            if (['failure', 'cancelled', 'timed_out'].includes(state.result)) {
+              failures.push(`${name}: ${state.result}`)
+            }
+          }
+          for (const name of required) {
+            if (needs[name]?.result !== 'success') {
+              failures.push(`${name}: expected success, got ${needs[name]?.result}`)
+            }
+          }
+          if (failures.length > 0) {
+            console.error(failures.join('\n'))
+            process.exit(1)
+          }
+          console.log(`premerge passed: ${required.join(', ')}`)
+          EOF

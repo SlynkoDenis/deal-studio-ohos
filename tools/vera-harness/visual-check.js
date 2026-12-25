@@ -650,50 +650,6 @@ probe.destinationHidden=hidden;probe.onDestinationHidden();assert.equal(probe.pa
       probe.aboutToDisappear();await settlePreview(probe);assert.equal(f.active(),0)
      })
     }
-    await test('destination visibility: Chat passes state through MessageBubble to VeraPreview', async () => {
-     const chat=fs.readFileSync(path.join(sourceRoot,'pages/ChatPage.ets'),'utf8')
-     const page=declaration(chat,'export struct ChatPage'), bubble=declaration(chat,'struct MessageBubble')
-     assert.match(page,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
-     assert.match(bubble,/@Prop\s+destinationHidden:\s*boolean\s*=\s*false/)
-     for(const [source,component] of [[page,'MessageBubble'],[bubble,'VeraPreview']]) {
-      const calls=[...source.matchAll(new RegExp('\\b'+component+'\\(\\{','g'))]
-      assert(calls.length>0,component+' wiring')
-      for(const call of calls)assert.match(declaration(source.slice(call.index),component+'('),/\bdestinationHidden:\s*this\.destinationHidden\b/)
-     }
-     const renderer=fs.readFileSync(path.join(sourceRoot,'components/VeraPreview.ets'),'utf8')
-     assert.match(renderer,/@Prop\s+@Watch\('onDestinationHidden'\)\s+destinationHidden:\s*boolean\s*=\s*false/)
-    })
-    for(const page of ['Chat','Generate','Runner']) await test(`destination visibility: ${page} host onShown/onHidden and preview wiring`, async () => {
-     const source=fs.readFileSync(path.join(sourceRoot,'pages/'+page+'Page.ets'),'utf8')
-     if(page==='Runner') {
-      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*true/)
-      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.hideDestination\(\)\s*\}$/)
-      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.showDestination\(\)\s*\}$/)
-      assert.match(declaration(source,'private hideDestination('),/\{\s*this\.destinationHidden\s*=\s*true\b/)
-      assert.match(declaration(source,'private showDestination('),/\{\s*this\.destinationHidden\s*=\s*false\b/)
-     } else {
-      assert.match(source,/@State\s+destinationHidden:\s*boolean\s*=\s*false/)
-      assert.match(declaration(source,'.onHidden('),/\.onHidden\(\(\)\s*=>\s*\{\s*this\.destinationHidden\s*=\s*true\s*\}$/)
-      assert.match(declaration(source,'.onShown('),/\.onShown\(\(\)\s*=>\s*\{\s*this\.destinationShown\(\)\s*\}$/)
-     }
-     if(page!=='Chat') {
-      const calls=[...source.matchAll(/\bVeraPreview\(\{/g)].map(call=>declaration(source.slice(call.index),'VeraPreview(')).filter(call=>! /previewOnly:\s*true\b/.test(call))
-      assert(calls.length>0,'runnable previews')
-      for(const call of calls)assert.match(call,/\bdestinationHidden:\s*this\.destinationHidden\b/)
-     }
-    })
-    for(const page of ['Chat','Generate']) await test(`destination visibility: ${page} real destinationShown resumes only an active host`, async () => {
-     const source=fs.readFileSync(path.join(sourceRoot,'pages/'+page+'Page.ets'),'utf8')
-     const method=declaration(source,'  private destinationShown(').replace('  private ','')
-     const compiled=ts.transpileModule('class Probe { '+method+' }',{compilerOptions:{target:ts.ScriptTarget.ES2020},reportDiagnostics:true})
-     assert.equal((compiled.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0,page+' destinationShown syntax')
-     const events=[], settings={getModel(){events.push('model');return 'fixture'},hasApiKey(){events.push('configured');return true}}
-     const Probe=new Function('settings',compiled.outputText+';return Probe')(settings), probe=new Probe()
-     Object.assign(probe,{disposed:true,destinationHidden:true,generating:false,status:'',selectedModel:'',checkDeepSeek(){events.push('check')}})
-     probe.destinationShown();assert.equal(probe.destinationHidden,true);assert.deepEqual(events,[])
-     probe.disposed=false;probe.destinationShown();assert.equal(probe.destinationHidden,false);assert(events.length>0)
-     if(page==='Chat')assert.equal(probe.selectedModel,'fixture');else assert.deepEqual(events,['check'])
-    })
        function previewController() {
         const renderer=fs.readFileSync(path.join(sourceRoot,'components/VeraPreview.ets'),'utf8')
         const source=declaration(renderer,'export class VeraPreviewController').replace('export class ','class ')

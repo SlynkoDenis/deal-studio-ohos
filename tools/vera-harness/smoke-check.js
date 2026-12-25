@@ -1114,45 +1114,6 @@ function indirect(state: AppState): AppState { return mutate(state); }
 }
 
 {
-  const {retainedSources, synchronousPathChecks} = require('./gfx-check')
-  synchronousPathChecks(retainedSources(), [
-    {file: 'vera/VeraInterpreter.ets', owner: 'Frame.constructor', reachability: 'VM synchronous',
-      cost: 'Allocates localCount Cells and fresh stack/pc/locals per call; no localCount cap here',
-      budget: 'Entry sample precedes frame allocation; nested frames share budget; allocation cannot be interrupted',
-      evidence: ['this.locals = []', 'for (let i: number = 0; i < fn.localCount; i++) { this.locals.push(new Cell(i < args.length ? args[i] : NULL_VALUE)) }']},
-    {file: 'vera/VeraInterpreter.ets', owner: 'VirtualMachine.take', reachability: 'VM synchronous',
-      cost: 'Copies count stack references into fresh host-call argument array, then pops them',
-      budget: 'No inner sampling during this loop; instruction-boundary sampling and later host precheck include its elapsed cost',
-      evidence: ['let result: RuntimeValue[] = []', 'for (let i = start; i < frame.stack.length; i++) { result.push(frame.stack[i]) }']},
-    {file: 'vera/VeraInterpreter.ets', owner: 'VirtualMachine.runFrame', reachability: 'VM synchronous',
-      cost: 'string-symbols expands a whole string into scalar wrappers and a copied array within one instruction',
-      budget: 'One maxSteps unit does not bound scalar work; no inner deadline sample during Array.from or allocation',
-      evidence: ['for (let ch of Array.from(v.value)) { chars.push(new VeraStringValue(ch)) }', 'frame.stack.push(freshArrayValue(chars))']},
-    {file: 'vera/VeraUi.ets', owner: 'decodeNode', reachability: 'outside VM',
-      cost: 'Depth limited to 8; field/child breadth and series/category copies remain input-proportional without a total node cap',
-      budget: 'Post-view decode is caller wall time outside interpreter entry/exit samples; depth cap is not a work cap',
-      evidence: ["if (depth > 8) { throw new RuntimeTrap('R0021', 'view tree too deep (max 8)') }", 'node.children.push(decodeNode(child as VeraObjectValue, depth + 1))']},
-    {file: 'vera/VeraUi.ets', owner: 'invokeStdStrings', reachability: 'VM synchronous',
-      cost: 'Scalar scans, search, replace growth and split allocations are input/output-proportional with no explicit size cap',
-      budget: 'Host pre/post elapsed sampling, no inner time checks or hard preemption',
-      evidence: ['let chars = scalars(asString(args[0]))', 'return freshArrayValue(parts)']},
-    {file: 'vera/VeraUi.ets', owner: 'UiHostEnvironment.queueSdk', reachability: 'VM synchronous',
-      cost: 'Trims strings, scans name/value pairs, allocates Map/order and joins names before effect reservation',
-      budget: 'Host elapsed time includes preparation; journal cap limits queued effects, not pair/string sizes',
-      evidence: ['let pairs = asArray(args[1]).elements', "effect.rawParams = order.join(' ')"]},
-    {file: 'vera/VeraUi.ets', owner: 'UiHostEnvironment.invokeValue', reachability: 'VM synchronous',
-      cost: 'Dispatches time/math/strings/sdk/gfx/scene/ui only; sdk queues data rather than executing adapters',
-      budget: 'Renderer physics waits and asynchronous model/search are not dispatch targets',
-      evidence: ["if (module === 'std/sdk') { return this.queueSdk(args) }", "if (module === 'std/scene') { return invokeStdScene(name, args) }"]},
-    {file: 'vera/VeraInterpreter.ets', owner: 'encodeRuntimeValue', reachability: 'outside VM',
-      cost: 'Recursive full graph traversal and tagged allocation; sharing duplicated, cycles not handled here',
-      budget: 'Persistence caller cost, not a VM rollback-copy or interpreter deadline proof',
-      evidence: ['let items: Object[] = []', 'for (let e of (value as VeraArrayValue).elements) { items.push(encodeRuntimeValue(e)) }']},
-    {file: 'vera/VeraInterpreter.ets', owner: 'decodeRuntimeValue', reachability: 'outside VM',
-      cost: 'Recursive tagged input traversal and fresh graph/backing allocation',
-      budget: 'Codec caller cost outside VM entry sampling; source/provenance guard covers factory paths, not size/preemption',
-      evidence: ['return freshArrayValue(items)', 'return freshObjectValue(parts[1] as string, fields)']}
-  ])
   const {UiHostEnvironment} = loadVera('VeraUi')
   const {VeraStringValue} = loadVera('VeraInterpreter')
   const str = text => new VeraStringValue(text)

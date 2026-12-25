@@ -2,9 +2,76 @@
 'use strict'
 const fs = require('node:fs')
 const path = require('node:path')
-const ts = process.env.VERA_TYPESCRIPT_PATH ? require(process.env.VERA_TYPESCRIPT_PATH) : require('typescript')
+const os = require('node:os')
+const crypto = require('node:crypto')
 const sourceRoot = path.resolve(process.env.VERA_SOURCE_ROOT || path.join(__dirname, '../../entry/src/main/ets'))
 const cache = new Map()
+const tsEntry = process.env.VERA_TYPESCRIPT_PATH || ''
+let loadedTs = null
+let tsIdentity = null
+function typescriptIdentity() {
+  if (tsIdentity !== null) return tsIdentity
+  try {
+    const entry = require.resolve(tsEntry || 'typescript')
+    const stat = fs.statSync(entry)
+    let dir = path.dirname(entry)
+    let version = 'unknown'
+    for (let depth = 0; depth < 4; depth++) {
+      const manifest = path.join(dir, 'package.json')
+      if (fs.existsSync(manifest)) {
+        const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+        if (parsed && parsed.name === 'typescript') { version = String(parsed.version || 'unknown'); break }
+      }
+      const parent = path.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    tsIdentity = [version, stat.size, Math.trunc(stat.mtimeMs)].join(':')
+  } catch (_) {
+    tsIdentity = 'unavailable'
+  }
+  return tsIdentity
+}
+function loadTypeScript() {
+  if (loadedTs === null) loadedTs = tsEntry ? require(tsEntry) : require('typescript')
+  return loadedTs
+}
+const cacheDir = (() => {
+  const configured = process.env.VERA_TRANSPILE_CACHE
+  if (configured === '0' || configured === 'off' || configured === 'false') return null
+  if (configured) return path.resolve(configured)
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
+  return path.join(os.tmpdir(), 'vera-harness-transpile-cache-' + uid)
+})()
+function transpile(file, source) {
+  const identity = typescriptIdentity()
+  const cacheable = cacheDir !== null && identity !== 'unavailable'
+  const key = cacheable ? crypto.createHash('sha256').update(JSON.stringify({
+    schema: 1,
+    typescript: identity,
+    file: file,
+    options: {module: 'commonjs', target: 'es2020', experimentalDecorators: true},
+    source: source,
+  })).digest('hex') : ''
+  const cached = cacheable ? path.join(cacheDir, key.slice(0, 2), key + '.js') : ''
+  if (cached) {
+    try { return {outputText: fs.readFileSync(cached, 'utf8'), diagnostics: []} } catch (_) {}
+  }
+  const ts = loadTypeScript()
+  const compiled = ts.transpileModule(source, {fileName: file.replace(/\.ets$/, '.ts'),
+    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, experimentalDecorators: true}, reportDiagnostics: true})
+  const errors = (compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error)
+  if (errors.length) throw Error(ts.formatDiagnosticsWithColorAndContext(errors, {getCurrentDirectory: () => sourceRoot, getCanonicalFileName: f => f, getNewLine: () => '\n'}))
+  if (cached) {
+    try {
+      fs.mkdirSync(path.dirname(cached), {recursive: true, mode: 0o700})
+      const temporary = cached + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp'
+      fs.writeFileSync(temporary, compiled.outputText, {mode: 0o600})
+      fs.renameSync(temporary, cached)
+    } catch (_) {}
+  }
+  return compiled
+}
 const forbidden = name => new Proxy({}, {get(_target, key) {
   throw Error('Platform access is not available in the host harness: ' + name + '.' + String(key))
 }})
@@ -20,10 +87,7 @@ function loadSource(file) {
   file = path.resolve(file)
   if (cache.has(file)) return cache.get(file).exports
   const source = fs.readFileSync(file, 'utf8')
-  const compiled = ts.transpileModule(source, {fileName: file.replace(/\.ets$/, '.ts'),
-    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, experimentalDecorators: true}, reportDiagnostics: true})
-  const errors = (compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error)
-  if (errors.length) throw Error(ts.formatDiagnosticsWithColorAndContext(errors, {getCurrentDirectory: () => sourceRoot, getCanonicalFileName: f => f, getNewLine: () => '\n'}))
+  const compiled = transpile(file, source)
   const mod = {exports: {}}
   cache.set(file, mod)
   const localRequire = name => {

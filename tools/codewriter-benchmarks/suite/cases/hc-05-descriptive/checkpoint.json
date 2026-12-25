@@ -29,16 +29,6 @@
       "role": "selector",
       "key": "7622:-5ddf9bd9:-6b807fbb",
       "value": "{\"model\":\"jev-1.14.0\",\"answers\":{\"theme\":{\"type\":\"choice\",\"choice\":\"technical\",\"confidence\":0.95,\"probabilities\":{\"clean\":0.04,\"soft\":0,\"expressive\":0,\"technical\":0.96,\"playful\":0}},\"widget.pricePerKwh\":{\"type\":\"choice\",\"choice\":\"typed_number\",\"confidence\":1,\"probabilities\":{\"typed_number\":1,\"slider\":0}},\"asked.pricePerKwh\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"asked.value.usageKwh\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"written.usageKwh\":{\"type\":\"choice\",\"choice\":\"wrong\",\"confidence\":0.64,\"probabilities\":{\"right\":0.18,\"wrong\":0.82}},\"expr.usageKwh\":{\"type\":\"choice\",\"choice\":\"unavailable\",\"confidence\":1,\"probabilities\":{\"copy:entryCount:\":0,\"copy:entryTotal:\":0,\"multiply:entryCount:entryCount\":0,\"multiply:entryCount:entryTotal\":0,\"multiply:entryTotal:entryTotal\":0,\"divide:entryCount:entryTotal\":0,\"divide:entryTotal:entryCount\":0,\"unavailable\":1}},\"steps.usageKwh\":{\"type\":\"choice\",\"choice\":\"more\",\"confidence\":0.14,\"probabilities\":{\"one\":0.43,\"more\":0.57}},\"show.usageKwh\":{\"type\":\"choice\",\"choice\":\"stat\",\"confidence\":0.92,\"probabilities\":{\"stat\":0.95,\"hero\":0.05,\"progress\":0}},\"asked.value.usageCost\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":1,\"probabilities\":{\"asked\":1,\"added\":0}},\"written.usageCost\":{\"type\":\"choice\",\"choice\":\"right\",\"confidence\":1,\"probabilities\":{\"right\":1,\"wrong\":0}},\"expr.usageCost\":{\"type\":\"choice\",\"choice\":\"multiply:pricePerKwh:usageKwh\",\"confidence\":1,\"probabilities\":{\"copy:pricePerKwh:\":0,\"multiply:pricePerKwh:usageKwh\":1,\"multiply:pricePerKwh:entryCount\":0,\"multiply:pricePerKwh:entryTotal\":0,\"divide:pricePerKwh:usageKwh\":0,\"divide:pricePerKwh:entryCount\":0,\"divide:pricePerKwh:entryTotal\":0,\"divide_up:pricePerKwh:usageKwh\":0,\"divide_up:pricePerKwh:entryCount\":0,\"divide_up:pricePerKwh:entryTotal\":0,\"round_up:pricePerKwh:\":0,\"unavailable\":0}},\"steps.usageCost\":{\"type\":\"choice\",\"choice\":\"one\",\"confidence\":0.96,\"probabilities\":{\"one\":0.98,\"more\":0.02}},\"show.usageCost\":{\"type\":\"choice\",\"choice\":\"stat\",\"confidence\":0.94,\"probabilities\":{\"stat\":0.96,\"hero\":0.04,\"progress\":0}},\"asked.field.readingDate\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.98,\"probabilities\":{\"asked\":0.99,\"added\":0.01}},\"asked.field.meterReading\":{\"type\":\"choice\",\"choice\":\"asked\",\"confidence\":0.98,\"probabilities\":{\"asked\":0.99,\"added\":0.01}}},\"usage\":{\"input_tokens\":2508,\"output_tokens\":846}}"
-    },
-    {
-      "role": "lookup",
-      "key": "205:5c04b4e7:4f4093af",
-      "value": ""
-    },
-    {
-      "role": "lookup",
-      "key": "232:-55b429d4:-6c557be",
-      "value": ""
     }
   ]
 }

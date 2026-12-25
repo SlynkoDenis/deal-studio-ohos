@@ -1,4 +1,4 @@
-// Host verification for the two camera-review fixes (commit e8ec495):
+// Host verification for camera need classification and VeraCamera lifecycle behavior:
 //   1. isCameraCaptureNeed: only a capture-only need is filled by the capture fragment;
 //      compound needs (QR scan -> decode -> open URL) and camera-only-in-passing needs
 //      (a settings checklist, "without taking photos") are left for the writer.
@@ -134,6 +134,6 @@ cam.capture().then(
     assert.equal(cam.capturing, false, 'capture() clears capturing in its finally')
     assert.equal(cam.pending, null, 'capture() clears pending in its finally')
     console.log('VeraCamera: late-photo release on settle/timeout, error-path release, no per-capture listeners')
-    console.log('camera-review-check: ok')
+    console.log('camera-check: ok')
   }
 )

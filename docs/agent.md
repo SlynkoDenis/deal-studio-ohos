@@ -392,7 +392,6 @@ model's plan in the host checks (`tools/vera-harness/needs-lib.js`: `needsOf`, `
   `tools/vera-harness/hole-report.py` groups the needs that recur -- the blocks the catalogue lacks.
 - Host checks: `tools/vera-harness/{agent,plan,parts,compose,route,pipeline,section-fill,align,align-agent,needs-plan,needs-choose,merge,length-feeders}-check.js`;
   fixtures in `tools/vera-harness/compose/` (recorded sketches, read as plans of needs through `needs-lib.js`) and `tools/vera-harness/needs-plans/`.
-  Two checks, `calendar-sdk-check.js` and `chat-handoff-check.js`, fail on a clean tree and are not about this.
 
 ## Known limits
 
