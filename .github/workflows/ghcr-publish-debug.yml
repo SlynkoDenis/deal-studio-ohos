@@ -1,0 +1,75 @@
+name: GHCR publish diagnostics
+
+on:
+  push:
+    branches: [debug/ghcr-publish]
+    paths: ['.github/workflows/ghcr-publish-debug.yml']
+
+permissions:
+  contents: read # Read the checked-out tree only.
+
+jobs:
+  compare-pushes:
+    name: Compare GHCR publication formats
+    if: github.repository == 'SlynkoDenis/deal-studio-ohos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # Read the checked-out tree only.
+      packages: write # Publish isolated diagnostic tags to the fork owner's package.
+    steps:
+      - name: Check out the Dockerfile used by the upstream run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build once with default provenance
+        shell: bash
+        run: |
+          docker version
+          docker buildx version
+          docker build --progress=plain \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --file .github/Dockerfile --tag vera-ohos-debug:local .github
+      - name: Check the SDK version
+        shell: bash
+        run: ./.github/scripts/check-ohos-image.sh vera-ohos-debug:local
+      - name: Compare ordinary and single-platform pushes
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/ghcr-debug.XXXXXX")
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+
+          image=ghcr.io/slynkodenis/deal-studio-ohos-build-debug
+          revision="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ordinary="$image:default-$revision"
+          single="$image:amd64-$revision"
+          docker tag vera-ohos-debug:local "$ordinary"
+          docker tag vera-ohos-debug:local "$single"
+
+          echo '::group::Ordinary push (includes index and provenance)'
+          ordinary_push=0
+          docker push "$ordinary" || ordinary_push=$?
+          ordinary_read=0
+          docker buildx imagetools inspect "$ordinary" || ordinary_read=$?
+          echo '::endgroup::'
+
+          echo '::group::Single-platform push of the same runnable image'
+          single_push=0
+          docker push --platform linux/amd64 "$single" || single_push=$?
+          single_read=0
+          docker buildx imagetools inspect "$single" || single_read=$?
+          echo '::endgroup::'
+
+          {
+            printf '| Tag | Push exit | Registry inspection exit |\n'
+            printf '| --- | --- | --- |\n'
+            printf '| %s | %s | %s |\n' "$ordinary" "$ordinary_push" "$ordinary_read"
+            printf '| %s | %s | %s |\n' "$single" "$single_push" "$single_read"
+          } >> "$GITHUB_STEP_SUMMARY"
+          (( ordinary_push == 0 && ordinary_read == 0 && single_push == 0 && single_read == 0 ))
