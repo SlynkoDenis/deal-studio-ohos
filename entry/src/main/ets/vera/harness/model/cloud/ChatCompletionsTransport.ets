@@ -5,7 +5,7 @@ import {
 } from '../../../OperationCancellation'
 import { ChatEndpoint } from './ChatEndpoint'
 import {
-  InferenceExecutionError, InferenceOptions, InferencePrompt, InferenceServer, InferenceSuffix,
+  InferenceExecutionError, InferenceMessage, InferenceOptions, InferencePrompt, InferenceServer, InferenceSuffix,
   InferenceToolCall, InferenceUnsupportedError, TokenLogprob, TokenUsage
 } from '../Inference'
 
@@ -229,10 +229,38 @@ export class ChatCompletionsTransport implements InferenceServer {
     state.gotLogprobs = false
   }
 
+  /** The complete wire payload for this provider. Logical messages never carry wire keys themselves. */
+  private wireMessage(message: InferenceMessage): Record<string, Object> {
+    let out: Record<string, Object> = {}
+    out['role'] = message.role
+    out['content'] = message.content
+    if (message.role === 'assistant') {
+      if (message.reasoning.length > 0) { out['reasoning_content'] = message.reasoning }
+      if (message.toolCalls.length > 0) {
+        let calls: Record<string, Object>[] = []
+        for (let tc of message.toolCalls) {
+          let fn: Record<string, Object> = {}
+          fn['name'] = tc.name
+          fn['arguments'] = tc.arguments
+          let call: Record<string, Object> = {}
+          call['id'] = tc.id
+          call['type'] = 'function'
+          call['function'] = fn
+          calls.push(call)
+        }
+        out['tool_calls'] = calls
+      }
+    } else if (message.role === 'tool') {
+      out['tool_call_id'] = message.toolCallId
+    }
+    return out
+  }
+
   private buildBody(prompt: InferencePrompt, options: InferenceOptions): Record<string, Object> {
     let payload: Record<string, Object> = {}
     payload['model'] = this.endpoint.model
-    let messages: Record<string, Object>[] = prompt.messages.slice()
+    let messages: Record<string, Object>[] = []
+    for (let message of prompt.messages) { messages.push(this.wireMessage(message)) }
     if (prompt.assistantPrefill !== null) {
       let prefill: Record<string, Object> = {}
       prefill['role'] = 'assistant'

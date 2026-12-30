@@ -17,6 +17,7 @@
 import { SECTION_FORMAT, SECTION_NAMES_RULE, PASSTHROUGH_RULE } from '../../agent/SectionFormat'
 import { APP_FORMAT, APP_COMPONENTS, APP_COMPACT, APP_PAGES, APP_TABS, APP_NAMES_RULE, APP_PASSTHROUGH_RULE } from '../../agent/AppFormat'
 import { WIDGET_ONLY } from '../../VeraWidgetRefine'
+import { InferenceMessage } from '../../harness/model/Inference'
 
 export const EDIT_SYSTEM: string = 'You change a VERA-L program as the person asks.'
 export const REWRITE_SYSTEM: string = 'You write a VERA-L program again, changed as the person asks.'
@@ -42,15 +43,14 @@ const WIDGET_END: string = 'Clock -- time.'
 // A rewrite's request says so; its repair reads like any program repair, and was trained as one 170 times to 9 (data v1).
 const REWRITE_MARKS: string[] = ['Write the whole program again']
 
-function contentOf(m: Record<string, Object>): string {
-  let c = m['content']
-  return typeof c === 'string' ? c as string : ''
+function contentOf(m: InferenceMessage): string {
+  return m.content
 }
 
-function lastContent(messages: Record<string, Object>[], role: string): string {
+function lastContent(messages: InferenceMessage[], role: string): string {
   let found = ''
   for (let m of messages) {
-    if (m['role'] === role) { found = contentOf(m) }
+    if (m.role === role) { found = contentOf(m) }
   }
   return found
 }
@@ -114,16 +114,14 @@ export function localSystem(system: string, user: string, known: string[] = []):
  * `messages` with the system message cut: by localSystem for a release trained on the answer's form alone (formOnly), else by
  * cutLanguage, as data/v2 had it; the same array when nothing changes.
  */
-export function localMessages(messages: Record<string, Object>[], known: string[] = [], formOnly: boolean = false): Record<string, Object>[] {
-  if (messages.length === 0 || contentOf(messages[0]) === '' || messages[0]['role'] !== 'system') { return messages }
+export function localMessages(messages: InferenceMessage[], known: string[] = [], formOnly: boolean = false): InferenceMessage[] {
+  if (messages.length === 0 || contentOf(messages[0]) === '' || messages[0].role !== 'system') { return messages }
   let user = lastContent(messages, 'user')
   let system = contentOf(messages[0])
   let cut = formOnly ? localSystem(system, user, known) : cutLanguage(system, user, known)
   if (cut === system) { return messages }
-  let first: Record<string, Object> = {}
-  for (let key of Object.keys(messages[0])) { first[key] = messages[0][key] }
-  first['content'] = cut
-  let out: Record<string, Object>[] = [first]
+  let first = new InferenceMessage(messages[0].role, cut)
+  let out: InferenceMessage[] = [first]
   for (let i = 1; i < messages.length; i++) { out.push(messages[i]) }
   return out
 }
@@ -170,8 +168,8 @@ export function describeRequest(system: string, user: string): RequestKind {
 }
 
 /** The trained adapter a request is answered with, '' when none of the installed names fits. */
-export function localAdapterFor(messages: Record<string, Object>[], adapters: string[]): string {
-  let system = messages.length > 0 && messages[0]['role'] === 'system' ? contentOf(messages[0]) : ''
+export function localAdapterFor(messages: InferenceMessage[], adapters: string[]): string {
+  let system = messages.length > 0 && messages[0].role === 'system' ? contentOf(messages[0]) : ''
   let turn = describeRequest(system, lastContent(messages, 'user')).turn
   for (let name of adapters) {
     if (name === turn) { return name }

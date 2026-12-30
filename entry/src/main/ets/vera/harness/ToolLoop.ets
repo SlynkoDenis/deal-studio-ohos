@@ -1,140 +1,159 @@
 import { OperationCancellation, throwIfCancelled } from '../OperationCancellation'
-import { InferenceExecutionError, InferenceObserver, InferenceOptions, InferencePrompt, InferenceSuffix, InferenceToolCall, message } from './model/Inference'
+import {
+  InferenceExecutionError, InferenceMessage, InferenceObserver, InferenceOptions, InferencePrompt, InferenceSuffix,
+  InferenceToolCall
+} from './model/Inference'
 import type { ModelGateway } from './model/ModelGateway'
 import {
-  ClosingRound, GenerateProgress, ToolBox, ToolContext, ToolEntry, ToolLoopObserver, ToolLoopRequest, ToolLoopResult,
-  NO_TOOL_LOOP_OBSERVER
+  ClosingRound, GenerateProgress, ToolBox, ToolContext, ToolEntry, ToolLoopObserver, ToolLoopPolicy, ToolLoopRequest,
+  ToolLoopResult, NO_TOOL_LOOP_OBSERVER
 } from './ToolContract'
-
-function toolResultMessage(id: string, content: string): Record<string, Object> {
-  let m: Record<string, Object> = {}
-  m['role'] = 'tool'
-  m['tool_call_id'] = id
-  m['content'] = content
-  return m
-}
-
-function assistantToolCallMessage(calls: InferenceToolCall[], reasoning: string, content: string): Record<string, Object> {
-  let rawCalls: Record<string, Object>[] = []
-  for (let tc of calls) {
-    let fn: Record<string, Object> = {}
-    fn['name'] = tc.name
-    fn['arguments'] = tc.arguments
-    let call: Record<string, Object> = {}
-    call['id'] = tc.id
-    call['type'] = 'function'
-    call['function'] = fn
-    rawCalls.push(call)
-  }
-  let m: Record<string, Object> = {}
-  m['role'] = 'assistant'
-  m['content'] = content
-  if (reasoning.length > 0) { m['reasoning_content'] = reasoning }
-  m['tool_calls'] = rawCalls
-  return m
-}
+import { AgentSession } from './session/AgentSession'
 
 class ToolCallBatch {
   results: string[] = []
   stopped: boolean = false
 }
 
-/** Shared streamed request + tool loop. The transport picks the target; this class picks nothing. */
+/** Task-agnostic streamed model + tool loop over one AgentSession. */
 export class ToolLoop {
   private readonly gateway: ModelGateway
   private readonly toolBox: ToolBox
+  private readonly policy: ToolLoopPolicy
   private readonly observer: ToolLoopObserver
 
-  constructor(gateway: ModelGateway, toolBox: ToolBox, observer: ToolLoopObserver = NO_TOOL_LOOP_OBSERVER) {
+  constructor(gateway: ModelGateway, toolBox: ToolBox, policy: ToolLoopPolicy,
+      observer: ToolLoopObserver = NO_TOOL_LOOP_OBSERVER) {
     this.gateway = gateway
     this.toolBox = toolBox
+    this.policy = policy
     this.observer = observer
   }
 
   async run(request: ToolLoopRequest, cancellation?: OperationCancellation): Promise<ToolLoopResult> {
     throwIfCancelled(cancellation)
+    let session = request.session
+    if (session.activeTurnId().length > 0) { throw new Error('Session already has an active turn') }
     let out = new ToolLoopResult()
-    let messages: Record<string, Object>[] = request.prompt.messages.slice()
+    let turnId = session.beginTurn(request.input, 'user')
+    if (this.policy.beforeModel !== null) { await this.policy.beforeModel!(session, turnId, request.input) }
     let toolCounts = new Map<string, number>()
     let groupCounts = new Map<string, number>()
     let round = 0
     let stillAsking = false
-    while (request.maxRounds === null || round < request.maxRounds) {
-      throwIfCancelled(cancellation)
-      round++
-      let options = request.options.clone()
-      options.tools = this.declarations(toolCounts, groupCounts, null)
-      options.toolChoice = request.toolChoice
-      let suffix = await this.completeRound(messages, options, round, request, cancellation)
-      this.mergeSuffix(out, suffix)
-      if (suffix.finishReason !== 'tool_calls' || suffix.toolCalls.length === 0) {
-        stillAsking = false
-        break
-      }
-      stillAsking = true
-      let stopped = await this.dispatchRound(suffix, round, messages, toolCounts, groupCounts, request,
-        null, null, out, cancellation)
-      if (stopped) { stillAsking = false; break }
-    }
-    if (stillAsking && request.maxRounds !== null) {
-      if (request.closingRounds.length > 0) {
-        for (let closing of request.closingRounds) {
-          if (!stillAsking) { break }
-          throwIfCancelled(cancellation)
-          round++
-          if (closing.note.length > 0) { messages.push(message('system', closing.note)) }
-          let options = request.options.clone()
-          options.tools = this.declarations(toolCounts, groupCounts, closing.allowedTools)
-          options.toolChoice = request.toolChoice === 'none' ? 'none' : closing.toolChoice
-          let suffix = await this.completeRound(messages, options, round, request, cancellation)
-          this.mergeSuffix(out, suffix)
-          if (suffix.finishReason !== 'tool_calls' || suffix.toolCalls.length === 0) {
-            stillAsking = false
-            break
-          }
-          let stopped = await this.dispatchRound(suffix, round, messages, toolCounts, groupCounts, request,
-            closing.allowedTools, closing.maxCalls, out, cancellation)
-          if (stopped) { stillAsking = false; break }
-          stillAsking = true
-        }
-      } else {
+    try {
+      while (this.policy.maxRounds === null || round < this.policy.maxRounds) {
         throwIfCancelled(cancellation)
         round++
-        let options = request.options.clone()
-        if (request.exhaustedNote.length > 0) { messages.push(message('user', request.exhaustedNote)) }
+        let options = this.policy.options.clone()
         options.tools = this.declarations(toolCounts, groupCounts, null)
-        options.toolChoice = 'none'
-        let suffix = await this.completeRound(messages, options, round, request, cancellation)
+        options.toolChoice = this.policy.toolChoice
+        let suffix = await this.completeRound(session, options, round, turnId, cancellation)
         this.mergeSuffix(out, suffix)
+        if (suffix.finishReason !== 'tool_calls' || suffix.toolCalls.length === 0) {
+          stillAsking = false
+          session.finishTurn(turnId, this.assistantOf(suffix), suffix.invocation.clone(), 'completed', '')
+          return out
+        }
+        stillAsking = true
+        let stopped = await this.dispatchRound(session, turnId, suffix, round, toolCounts, groupCounts,
+          null, null, out, cancellation)
+        if (stopped) {
+          stillAsking = false
+          session.finishTurn(turnId, null, null, 'stopped', 'a tool ended the turn')
+          return out
+        }
       }
+      if (stillAsking && this.policy.maxRounds !== null) {
+        if (this.policy.closingRounds.length > 0) {
+          for (let closing of this.policy.closingRounds) {
+            if (!stillAsking) { break }
+            throwIfCancelled(cancellation)
+            round++
+            if (closing.note.length > 0) {
+              session.appendContextMessage(turnId, InferenceMessage.system(closing.note), 'loop_policy')
+            }
+            let options = this.policy.options.clone()
+            options.tools = this.declarations(toolCounts, groupCounts, closing.allowedTools)
+            options.toolChoice = this.policy.toolChoice === 'none' ? 'none' : closing.toolChoice
+            let suffix = await this.completeRound(session, options, round, turnId, cancellation)
+            this.mergeSuffix(out, suffix)
+            if (suffix.finishReason !== 'tool_calls' || suffix.toolCalls.length === 0) {
+              stillAsking = false
+              session.finishTurn(turnId, this.assistantOf(suffix), suffix.invocation.clone(), 'completed', '')
+              return out
+            }
+            let stopped = await this.dispatchRound(session, turnId, suffix, round, toolCounts, groupCounts,
+              closing.allowedTools, closing.maxCalls, out, cancellation)
+            if (stopped) {
+              stillAsking = false
+              session.finishTurn(turnId, null, null, 'stopped', 'a tool ended the turn')
+              return out
+            }
+            stillAsking = true
+          }
+        } else {
+          throwIfCancelled(cancellation)
+          round++
+          let options = this.policy.options.clone()
+          if (this.policy.exhaustedNote.length > 0) {
+            session.appendContextMessage(turnId, InferenceMessage.user(this.policy.exhaustedNote), 'loop_policy')
+          }
+          options.tools = this.declarations(toolCounts, groupCounts, null)
+          options.toolChoice = 'none'
+          let suffix = await this.completeRound(session, options, round, turnId, cancellation)
+          this.mergeSuffix(out, suffix)
+          session.finishTurn(turnId, this.assistantOf(suffix), suffix.invocation.clone(), 'completed', '')
+          return out
+        }
+      }
+      session.finishTurn(turnId, null, null, 'completed', '')
+      return out
+    } catch (e) {
+      if (e !== null && e !== undefined && (e as Error).name === 'OperationCancelledError') {
+        session.finishTurn(turnId, null, null, 'cancelled', (e as Error).message)
+      } else {
+        session.finishTurn(turnId, null, null, 'failed', (e as Error).message)
+      }
+      throw e as Error
     }
-    return out
   }
 
-  /** One model round that requested tools: dispatch them, append results, and report whether a tool ended the turn. */
-  private async dispatchRound(suffix: InferenceSuffix, round: number, messages: Record<string, Object>[],
-      toolCounts: Map<string, number>, groupCounts: Map<string, number>, request: ToolLoopRequest,
-      allowedTools: string[] | null, maxCalls: number | null, out: ToolLoopResult,
-      cancellation?: OperationCancellation): Promise<boolean> {
+  private assistantOf(suffix: InferenceSuffix): InferenceMessage {
+    return InferenceMessage.assistant(suffix.text ?? '', suffix.reasoning, suffix.toolCalls)
+  }
+
+  /** Execute a tool round, then commit its assistant call and all results as one session transaction. */
+  private async dispatchRound(session: AgentSession, turnId: string, suffix: InferenceSuffix, round: number,
+      toolCounts: Map<string, number>, groupCounts: Map<string, number>, allowedTools: string[] | null,
+      maxCalls: number | null, out: ToolLoopResult, cancellation?: OperationCancellation): Promise<boolean> {
     out.toolRounds++
-    messages.push(assistantToolCallMessage(suffix.toolCalls, suffix.reasoning, suffix.text ?? ''))
     let calls = suffix.toolCalls
     let toolStarted = Date.now()
     let names: string[] = []
     for (let call of calls) { names.push(call.name) }
-    let batch = await this.runCalls(calls, round, toolCounts, groupCounts, request, allowedTools, maxCalls, cancellation)
+    let intents = session.recordToolIntents(turnId, calls)
+    let batch = await this.runCalls(calls, round, toolCounts, groupCounts, allowedTools, maxCalls, cancellation)
     throwIfCancelled(cancellation)
-    for (let i = 0; i < calls.length; i++) { messages.push(toolResultMessage(calls[i].id, batch.results[i])) }
+    let results: InferenceMessage[] = []
+    let callIds: string[] = []
+    for (let i = 0; i < calls.length; i++) {
+      results.push(InferenceMessage.tool(calls[i].id, batch.results[i]))
+      callIds.push(calls[i].id)
+    }
+    session.commitToolRound(turnId, this.assistantOf(suffix), suffix.invocation.clone(), results, callIds,
+      intents)
     this.status('')
     console.info('VERA-T step tools ms=' + (Date.now() - toolStarted).toString() + ' src=' +
-      (request.traceSource.length > 0 ? request.traceSource : 'model') + ' round=' + round.toString() + ' calls=' + names.join(','))
+      (this.policy.traceSource.length > 0 ? this.policy.traceSource : 'model') + ' round=' + round.toString() +
+      ' calls=' + names.join(','))
     if (batch.stopped) { out.stopRequested = true }
     return batch.stopped
   }
 
-  /** One streamed request; every round (including the forced final one) uses this path. */
-  private async completeRound(messages: Record<string, Object>[], options: InferenceOptions, round: number,
-      request: ToolLoopRequest, cancellation?: OperationCancellation): Promise<InferenceSuffix> {
+  /** One streamed request over the effective context of the session. */
+  private async completeRound(session: AgentSession, options: InferenceOptions, round: number, turnId: string,
+      cancellation?: OperationCancellation): Promise<InferenceSuffix> {
     let progress = new GenerateProgress()
     progress.phase = 'request'
     progress.round = round
@@ -159,13 +178,17 @@ export class ToolLoop {
       if (inferenceObserver !== null) { inferenceObserver.onActivity() }
     }
     options.observer = wrapped
-    options.traceSource = request.traceSource
+    options.traceSource = this.policy.traceSource
+    let messages = session.messagesForModel(this.policy.resolveExternalMessage !== null ?
+      this.policy.resolveExternalMessage! : undefined)
+    if (this.policy.transformPrompt !== null) {
+      messages = this.policy.transformPrompt!(messages, options)
+    }
     let prompt = new InferencePrompt(messages)
     let result = await this.gateway.complete(prompt, options, cancellation)
     let invocation = result.suffix.invocation.clone()
     this.observe((): void => { this.observer.onInvocation(invocation) })
-    let error = result.error
-    if (error !== undefined) { throw new InferenceExecutionError(error) }
+    if (result.error !== undefined) { throw new InferenceExecutionError(result.error) }
     return result.suffix
   }
 
@@ -178,7 +201,6 @@ export class ToolLoop {
     out.finalAnswer = suffix.text ?? ''
   }
 
-  /** Build the declarations for the tools that still have budget, preserving tool order. */
   private declarations(toolCounts: Map<string, number>, groupCounts: Map<string, number>,
       allowedTools: string[] | null): Record<string, Object>[] {
     let out: Record<string, Object>[] = []
@@ -198,7 +220,7 @@ export class ToolLoop {
   }
 
   private async runCalls(calls: InferenceToolCall[], round: number, toolCounts: Map<string, number>,
-      groupCounts: Map<string, number>, request: ToolLoopRequest, allowedTools: string[] | null,
+      groupCounts: Map<string, number>, allowedTools: string[] | null,
       maxCalls: number | null, cancellation?: OperationCancellation): Promise<ToolCallBatch> {
     let batch = new ToolCallBatch()
     let refused: string[] = []
@@ -224,7 +246,7 @@ export class ToolLoop {
         if (entry.group !== null) { groupCounts.set(entry.group.name, (groupCounts.get(entry.group.name) ?? 0) + 1) }
       }
     }
-    let separate = request.toolRequiringSeparateRound
+    let separate = this.policy.toolRequiringSeparateRound
     if (separate.length > 0) {
       let hasOtherTool = false
       for (let i = 0; i < calls.length; i++) {
@@ -261,7 +283,7 @@ export class ToolLoop {
       contexts.push(context)
     }
     let results: string[] = new Array<string>(calls.length)
-    let canParallel = request.parallelTools && maxCalls === null
+    let canParallel = this.policy.parallelTools && maxCalls === null
     if (canParallel) {
       for (let call of calls) {
         let entry = this.toolBox.find(call.name)
@@ -273,7 +295,7 @@ export class ToolLoop {
       for (let i = 0; i < calls.length; i++) {
         let index = i
         pending.push(Promise.resolve().then(async (): Promise<void> => {
-          results[index] = await this.executeCall(calls[index], refused[index], contexts[index], request, cancellation)
+          results[index] = await this.executeCall(calls[index], refused[index], contexts[index], cancellation)
         }))
       }
       await Promise.all(pending)
@@ -287,7 +309,7 @@ export class ToolLoop {
         results[i] = 'Not run: the turn ended.'
         continue
       }
-      results[i] = await this.executeCall(calls[i], refused[i], contexts[i], request, cancellation)
+      results[i] = await this.executeCall(calls[i], refused[i], contexts[i], cancellation)
       if (contexts[i].stopLoop) { batch.stopped = true }
     }
     batch.results = results
@@ -295,7 +317,7 @@ export class ToolLoop {
   }
 
   private async executeCall(call: InferenceToolCall, refused: string, context: ToolContext,
-      request: ToolLoopRequest, cancellation?: OperationCancellation): Promise<string> {
+      cancellation?: OperationCancellation): Promise<string> {
     if (refused.length > 0) { return refused }
     throwIfCancelled(cancellation)
     let entry = this.toolBox.find(call.name)
@@ -311,7 +333,7 @@ export class ToolLoop {
     let startedAt = Date.now()
     let result = ''
     if (tool === undefined) {
-      result = request.unknownToolMessage
+      result = this.policy.unknownToolMessage
     } else {
       result = await tool.run(call, context)
     }

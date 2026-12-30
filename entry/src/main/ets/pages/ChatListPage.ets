@@ -1,4 +1,4 @@
-import { chats, ChatSummary } from '../vera/ChatStore'
+import { chatCatalog, ChatSummary } from '../vera/ChatCatalog'
 import { app, DangerButton, TonalButton } from '../components/AppStyle'
 import { SymbolGlyphModifier } from '@kit.ArkUI'
 import { AppRouteParams } from '../vera/AppNavigation'
@@ -95,7 +95,7 @@ export struct ChatListPage {
   aboutToAppear(): void {
     let context = this.getUIContext().getHostContext()
     if (context === undefined) { throw new Error('Chat list host context is unavailable') }
-    chats.init(context.filesDir)
+    chatCatalog.init(context.filesDir)
   }
 
   // A chat is saved while it is open, so coming back from one shows its new title and count.
@@ -104,7 +104,7 @@ export struct ChatListPage {
   }
 
   private reload(): void {
-    this.list = chats.list()
+    this.list = chatCatalog.list()
     this.groups = groupChats(this.list, Date.now())
   }
 
@@ -128,12 +128,12 @@ export struct ChatListPage {
   }
 
   private setPinned(c: ChatSummary, pinned: boolean): void {
-    chats.setPinned(c.id, pinned)
+    chatCatalog.setPinned(c.id, pinned)
     this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => { this.reload() })
   }
 
   private remove(id: string): void {
-    chats.remove(id)
+    chatCatalog.remove(id)
     this.reload()
   }
 

@@ -9,18 +9,19 @@ import { consent } from '../vera/VeraConsentStore'
 import { describeCatalogForPrompt } from '../vera/VeraUiCatalog'
 import { ensureCapabilities } from '../vera/VeraCapabilities'
 import { modelSupportNote } from '../vera/VeraEmbeddings'
-import { WidgetBuildContext, WidgetReference, recentWidgetConversation, earlierSearchResults, SearchedTurn } from '../vera/VeraWidgetContext'
 import { loadCatalogFile } from '../vera/VeraCatalogFile'
-import { OperationCancellation, ChatWidgetOutcome, buildChatWidget, CHAT_WIDGET_CANCELLED } from '../vera/VeraChat'
-import type { ChatWidgetInput } from '../vera/VeraChat'
-import { ChatTurn, ChatHarness } from '../vera/harness/ChatHarness'
+import { OperationCancellation } from '../vera/OperationCancellation'
+import { ChatHarness } from '../vera/harness/ChatHarness'
 import { ProposeWidgetTool, WidgetProposal, WidgetProposalOutcome } from '../vera/harness/tools/ProposeWidgetTool'
 import { AttemptStat, ReplyStats, costOf, formatUsd, formatMs, speedOf } from '../vera/VeraChatStats'
-import { chats, StoredChat, StoredMessage } from '../vera/ChatStore'
 import { store } from '../vera/ProjectStore'
+import { AgentSession } from '../vera/harness/session/AgentSession'
+import { sessions } from '../vera/harness/session/FileSessionStore'
+import { SessionMessage } from '../vera/harness/session/SessionTypes'
+import { InferenceMessage } from '../vera/harness/model/Inference'
+import { widgets, WidgetRevision } from '../vera/widgets/WidgetStore'
+import { WidgetBuildCallbacks, WidgetDevelopmentService } from '../vera/widgets/WidgetDevelopmentService'
 import { AppRouteParams } from '../vera/AppNavigation'
-import { AgentQuestion, PersonAnswer } from '../vera/agent/AgentQuestions'
-import { QuestionCard } from '../components/QuestionCard'
 import { app, TonalButton } from '../components/AppStyle'
 import { settingsMenuItem } from '../components/SettingsEntry'
 import { ChatStarters, STARTERS_ZH, STARTERS_EN } from '../components/ChatStarters'
@@ -43,8 +44,6 @@ class ChatMessage {
   role: string = 'user'
   /** Text before the widget, or all of it when there is no widget. */
   before: string = ''
-  /** Text after the widget. */
-  after: string = ''
   appDescription: string = ''
   appState: string = APP_NONE
   vbc2: string = ''
@@ -52,21 +51,9 @@ class ChatMessage {
   previewVbc2: string = ''
   /** While building: what the builder is doing, shown in the bubble. Never saved. */
   buildStatus: string = ''
-  /** While building: a blocking question from the agent (agent/AgentQuestions.ets), its answers and the suggested one. Never saved. */
-  question: string = ''
-  questionOptions: string[] = []
-  questionFallback: number = 0
-  /** Answers the open question: an index, the person's own words, or null for its default. Never saved. */
-  answerQuestion: ((answer: PersonAnswer) => void) | null = null
-  /** Added under the streamed text by this page, so the next streamed piece does not wipe it. */
-  beforeNote: string = ''
   source: string = ''
   originalRequest: string = ''
-  parentMessageId: number = 0
-  cutFrom: number = 0
   update: boolean = false
-  /** Latest renderer values are reference data, never a revision's initial state. */
-  latestState: string = ''
   previewController: VeraPreviewController = new VeraPreviewController()
   /** Fences callbacks from a VeraPreview instance after this page disappears. */
   previewGeneration: number = 0
@@ -83,8 +70,14 @@ class ChatMessage {
   searchResults: string[] = []
   widgetMs: number = 0
   attempts: AttemptStat[] = []
-  /** Experiment only (experiment/jev-template-select branch): see noteBlocks. */
-  templatePick: string = ''
+  /** Session turn and status used by UI/history marks. */
+  turnId: string = ''
+  outdated: boolean = false
+  stateKey: string = ''
+  widgetId: string = ''
+  revisionId: string = ''
+  sessionAttached: boolean = false
+  widgetAttached: boolean = false
 }
 
 /** Everything a set of messages cost, summed. */
@@ -163,8 +156,6 @@ struct StatsPanel {
   @Prop heading: string = ''
   /** The widget description this reply handed to the builder; empty when it built none. */
   @Prop widgetLine: string = ''
-  /** Length of the line before it was cut; 0 when it was not. */
-  @Prop widgetCutFrom: number = 0
   @Prop widgetUpdate: boolean = false
 
   private fresh(): number {
@@ -186,10 +177,6 @@ struct StatsPanel {
         Column({ space: 4 }) {
           Text(this.widgetUpdate ? 'App request (change to the previous app)' : 'App request')
             .fontSize(10).fontColor(app.inkMuted)
-          if (this.widgetCutFrom > 0) {
-            Text('Cut to ' + this.widgetLine.length.toString() + ' of ' + this.widgetCutFrom.toString() + ' characters')
-              .fontSize(10).fontColor(app.dangerInk)
-          }
           Text(this.widgetLine).fontSize(12).fontColor(app.inkStrong).fontFamily('monospace')
         }
         .width('100%')
@@ -286,26 +273,16 @@ struct MessageBubble {
   @Prop destinationHidden: boolean = false
   @State showCode: boolean = false
 
-  /** Answers the widget's open question and takes the card away. */
-  private settle(given: PersonAnswer): void {
-    let answer = this.msg.answerQuestion
-    // A null handler means the owning ChatPage has already closed this question.
-    if (answer === null) { return }
-    this.msg.answerQuestion = null
-    this.msg.question = ''
-    answer(given)
-  }
-
-  private snapshotHandler(generation: number): (encoded: string) => void {
-    return (encoded: string): void => {
-      if (this.msg.previewGeneration === generation) {
-        this.msg.latestState = encoded
-      }
-    }
-  }
-
   build() {
     Column({ space: 8 }) {
+      if (this.msg.outdated) {
+        Text('Outdated')
+          .fontSize(10)
+          .fontColor(app.inkMuted)
+          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+          .backgroundColor(app.surface)
+          .borderRadius(6)
+      }
       if (this.msg.before.length > 0) {
         Text(this.msg.before)
           .fontSize(16)
@@ -323,12 +300,6 @@ struct MessageBubble {
           .padding(12)
           .backgroundColor(app.surface)
           .borderRadius(14)
-      }
-      if (this.msg.appState === APP_BUILDING && this.msg.question.length > 0) {
-        QuestionCard({ question: this.msg.question, options: this.msg.questionOptions, fallback: this.msg.questionFallback,
-          onPick: (index: number): void => { this.settle(index) },
-          onTyped: (text: string): void => { this.settle(text) } })
-          .constraintSize({ maxWidth: '92%' })
       }
       if (this.msg.appState === APP_BUILDING && this.msg.previewVbc2.length === 0) {
         Row({ space: 8 }) {
@@ -355,8 +326,7 @@ struct MessageBubble {
         VeraPreview({ controller: this.msg.previewController,
           previewOnly: this.msg.appState !== APP_READY, destinationHidden: this.destinationHidden,
           vbc2: this.msg.appState === APP_READY ? this.msg.vbc2 : this.msg.previewVbc2, embedded: true,
-          persistKey: this.chatId.length > 0 ? chats.stateKey(this.chatId, this.msg.id) : '',
-          onStateSnapshot: this.snapshotHandler(this.msg.previewGeneration) })
+          persistKey: this.msg.stateKey.length > 0 ? this.msg.stateKey : '' })
           .width('100%')
           .borderRadius(14)
           .clip(true)
@@ -372,28 +342,9 @@ struct MessageBubble {
           .padding({ left: 4, right: 4 })
         }
       }
-      if (this.msg.after.length > 0) {
-        Text(this.msg.after)
-          .fontSize(16)
-          .fontColor(app.inkStrong)
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor(app.surface)
-          .borderRadius(14)
-          .constraintSize({ maxWidth: '85%' })
-          .copyOption(CopyOptions.LocalDevice)
-      }
       if (this.showStats && this.msg.role === 'assistant' && this.msg.chatInput + this.msg.attempts.length > 0) {
         StatsPanel({ tally: tallyOf([this.msg]), attempts: this.msg.attempts, heading: 'This reply',
-          widgetLine: this.msg.appDescription, widgetCutFrom: this.msg.cutFrom, widgetUpdate: this.msg.update })
-      }
-      // Experiment only (experiment/jev-template-select branch): survives
-      // hilog's ring buffer getting overwritten by a busy widget's own
-      // logging -- see ChatMessage.templatePick and noteBlocks.
-      if (this.showStats && this.msg.templatePick.length > 0) {
-        Text('Jev: ' + this.msg.templatePick)
-          .fontSize(11)
-          .fontColor(app.warningInk)
-          .padding({ left: 12, right: 12, top: 2, bottom: 6 })
+          widgetLine: this.msg.appDescription, widgetUpdate: this.msg.update })
       }
       // The program behind the widget, next to the numbers about how it was
       // built. Collapsed by default: a whole program would push the next
@@ -505,7 +456,8 @@ export struct ChatPage {
   @State destinationHidden: boolean = false
   @State chatId: string = ''
   @State title: string = ''
-  private createdAt: number = 0
+  private chatSession: AgentSession | null = null
+  private widgetService: WidgetDevelopmentService = new WidgetDevelopmentService()
   private scroller: Scroller = new Scroller()
   private skillPrompt: string = ''
   private resourcesReady: Promise<void> | null = null
@@ -550,11 +502,6 @@ export struct ChatPage {
     if (this.disposed || !this.canStop) { return }
     this.cancelActiveRuns()
     for (let msg of this.messages) {
-      let answer = msg.answerQuestion
-      msg.answerQuestion = null
-      msg.question = ''
-      msg.questionOptions = []
-      msg.questionFallback = 0
       if (msg.appState === APP_DESCRIBING || msg.appState === APP_BUILDING) {
         msg.previewGeneration++
         msg.appState = APP_FAILED
@@ -562,12 +509,10 @@ export struct ChatPage {
       }
       msg.previewVbc2 = ''
       msg.buildStatus = ''
-      if (answer !== null) { answer(null) }
     }
     this.busy = false
     this.status = 'Stopped'
     this.scrollDown(true)
-    this.persist()
   }
 
   private hostContext(): common.Context {
@@ -578,9 +523,6 @@ export struct ChatPage {
     }
     return context
   }
-
-  /** The chat as last written (or as opened), to tell whether leaving has anything to save. */
-  private lastSavedJson: string = ''
 
   aboutToAppear(): void {
     this.disposed = false
@@ -594,7 +536,8 @@ export struct ChatPage {
     consent.init(dir)
     // The store VeraPreview saves a widget's state in, and the chats themselves.
     store.init(dir)
-    chats.init(dir)
+    sessions.init(dir)
+    widgets.init(dir)
     initTrace(dir)
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE)
     let params = this.params as ChatPageParams
@@ -618,15 +561,10 @@ export struct ChatPage {
     for (let msg of this.messages) {
       // Invalidate callbacks held by VeraPreview instances from this page lifetime.
       msg.previewGeneration++
-      let answer = msg.answerQuestion
-      msg.answerQuestion = null
-      msg.question = ''
-      if (answer !== null) { answer(null) }
     }
     // A not-yet-completed resource load belonged to the old page generation.
     // Let its underlying reads finish, but allow a new appearance to retry.
     if (!this.resourcesLoaded) { this.resourcesReady = null }
-    this.persist()
   }
 
   private destinationShown(): void {
@@ -655,101 +593,84 @@ export struct ChatPage {
   }
 
   /** Brings a saved chat back. A widget that was still building when it was closed cannot be resumed. */
+  /** Rebuild UI rows from the durable session and widget artifacts. */
   private openChat(id: string): void {
-    let saved = chats.load(id)
-    if (saved === null) { return }
-    this.chatId = saved!.id
-    this.title = saved!.title
-    this.createdAt = saved!.createdAt
-    this.nextId = saved!.nextId
-    let restored: ChatMessage[] = []
-    for (let m of saved!.messages) {
-      let msg = new ChatMessage()
-      msg.id = m.id
-      msg.role = m.role
-      msg.before = m.before
-      msg.after = m.after
-      msg.appDescription = m.appDescription
-      msg.appState = m.appState
-      msg.vbc2 = m.vbc2
-      msg.source = m.source
-      msg.originalRequest = m.originalRequest
-      msg.parentMessageId = m.parentMessageId
-      msg.cutFrom = m.cutFrom
-      msg.update = m.update
-      msg.error = m.error
-      msg.chatMs = m.chatMs
-      msg.chatTtftMs = m.chatTtftMs
-      msg.chatInput = m.chatInput
-      msg.chatCached = m.chatCached
-      msg.chatOutput = m.chatOutput
-      msg.searches = m.searches
-      msg.searchMs = m.searchMs
-      msg.searchResults = m.searchResults
-      msg.widgetMs = m.widgetMs
-      msg.attempts = m.attempts
-      msg.templatePick = m.templatePick
-      if (msg.appState === APP_DESCRIBING || msg.appState === APP_BUILDING) {
-        msg.appState = APP_FAILED
-        msg.error = 'The chat was closed while this app was still being built.'
+    let session = sessions.load(id)
+    if (session === null) { return }
+    this.chatSession = session
+    this.chatId = session.id
+    this.title = ''
+    let maxId = 0
+    for (let m of session.messages) { if (m.messageId > maxId) { maxId = m.messageId } }
+    this.nextId = maxId + 1
+    this.messages = this.projectSession(session, true)
+  }
+
+  private projectSession(session: AgentSession, loaded: boolean): ChatMessage[] {
+    let rows: ChatMessage[] = []
+    let attachments = widgets.attachmentsForSession(session.id)
+    let inactiveTurns = session.inactiveTurnIds()
+    let inactiveMessages = session.inactiveMessageIds()
+    for (let message of session.allMessages()) {
+      if (message.turnId.length === 0) { continue }
+      if (message.body.role !== 'user' && message.body.role !== 'assistant') { continue }
+      if (message.body.content.length === 0 && message.body.toolCalls.length === 0) { continue }
+      if (message.origin === 'agent_context' || message.origin === 'loop_policy' || message.origin === 'compaction') { continue }
+      if (message.body.role === 'assistant' && message.body.toolCalls.length > 0 && message.body.content.trim().length === 0) {
+        let attached = false
+        for (let a of attachments) { if (a.messageId === message.messageId) { attached = true; break } }
+        if (!attached) { continue }
       }
-      restored.push(msg)
+      let row = new ChatMessage()
+      row.id = message.messageId
+      row.role = message.body.role
+      row.before = message.body.content
+      row.turnId = message.turnId
+      row.sessionAttached = true
+      row.outdated = inactiveMessages.indexOf(message.messageId) >= 0 || inactiveTurns.indexOf(message.turnId) >= 0
+      for (let record of session.invocations) {
+        if (record.turnId !== message.turnId) { continue }
+        let usage = record.invocation.usage
+        if (usage.inputTokens >= 0) { row.chatInput += usage.inputTokens }
+        if (usage.cachedTokens >= 0) { row.chatCached += usage.cachedTokens }
+        if (usage.outputTokens >= 0) { row.chatOutput += usage.outputTokens }
+        let timings = record.invocation.timings
+        if (timings.firstContentAt > 0 && timings.sentAt > 0 && row.chatTtftMs === 0) {
+          row.chatTtftMs = timings.firstContentAt - timings.sentAt
+        }
+        if (timings.endAt > timings.sentAt) { row.chatMs += timings.endAt - timings.sentAt }
+      }
+      for (let a of attachments) {
+        if (a.messageId !== message.messageId) { continue }
+        row.widgetId = a.widgetId
+        row.revisionId = a.revisionId
+        row.stateKey = a.stateKey
+        row.widgetAttached = true
+        let revision = widgets.revision(a.widgetId, a.revisionId)
+        if (revision !== null) {
+          row.appDescription = revision.description
+          row.source = revision.source
+          row.vbc2 = revision.vbc2
+          row.originalRequest = revision.originalRequest
+          row.update = revision.parentRevisionId.length > 0
+          row.error = revision.error
+          row.appState = revision.status === 'ready' ? APP_READY :
+            (revision.status === 'building' ? (loaded ? APP_FAILED : APP_BUILDING) : APP_FAILED)
+          if (revision.status === 'building' && loaded) {
+            row.error = 'The chat was closed while this app was still being built.'
+          }
+          row.attempts = revision.attempts as AttemptStat[]
+        }
+      }
+      rows.push(row)
     }
-    this.messages = restored
-    // What opening it would write back: if nothing changes, leaving writes nothing.
-    this.lastSavedJson = JSON.stringify(this.storedChat())
-  }
-
-  /** Writes the chat down. Called whenever something finishes, and on leaving. */
-  private persist(): void {
-    if (this.messages.length === 0) { return }
-    if (this.chatId.length === 0) {
-      this.chatId = chats.newId()
-      this.createdAt = Date.now()
+    if (rows.length > 0) {
+      let first = rows.find((r: ChatMessage): boolean => r.role === 'user')
+      if (first !== undefined) {
+        this.title = first!.before.length > 48 ? first!.before.substring(0, 48) + '...' : first!.before
+      }
     }
-    let chat = this.storedChat()
-    // Looking at a chat is not changing it: only a changed chat is written, which moves it up the list.
-    let json = JSON.stringify(chat)
-    if (json === this.lastSavedJson) { return }
-    chats.save(chat)
-    this.lastSavedJson = json
-  }
-
-  private storedChat(): StoredChat {
-    let chat = new StoredChat()
-    chat.id = this.chatId
-    chat.title = this.title
-    chat.createdAt = this.createdAt
-    chat.nextId = this.nextId
-    for (let m of this.messages) {
-      let sm = new StoredMessage()
-      sm.id = m.id
-      sm.role = m.role
-      sm.before = m.before
-      sm.after = m.after
-      sm.appDescription = m.appDescription
-      sm.appState = m.appState
-      sm.vbc2 = m.vbc2
-      sm.source = m.source
-      sm.originalRequest = m.originalRequest
-      sm.parentMessageId = m.parentMessageId
-      sm.cutFrom = m.cutFrom
-      sm.update = m.update
-      sm.error = m.error
-      sm.chatMs = m.chatMs
-      sm.chatTtftMs = m.chatTtftMs
-      sm.chatInput = m.chatInput
-      sm.chatCached = m.chatCached
-      sm.chatOutput = m.chatOutput
-      sm.searches = m.searches
-      sm.searchMs = m.searchMs
-      sm.searchResults = m.searchResults
-      sm.widgetMs = m.widgetMs
-      sm.attempts = m.attempts
-      sm.templatePick = m.templatePick
-      chat.messages.push(sm)
-    }
-    return chat
+    return rows
   }
 
   private async loadResources(pageGeneration: number): Promise<void> {
@@ -801,70 +722,11 @@ export struct ChatPage {
     }, 60)
   }
 
-  private history(): ChatTurn[] {
-    let turns: ChatTurn[] = []
-    for (let m of this.messages) {
-      let text = m.before
-      if (m.appDescription.length > 0 && m.role === 'assistant') {
-        text = text + '\n[widget messageId=' + m.id.toString() + ', status=' + m.appState + ': ' + m.appDescription + ']'
-      }
-      if (m.after.length > 0) { text = text + '\n' + m.after }
-      if (text.trim().length === 0) { continue }
-      let t = new ChatTurn()
-      t.messageId = m.id
-      t.role = m.role
-      t.text = text.trim()
-      turns.push(t)
-    }
-    return turns
-  }
-
-  private async flushReferenceFields(run: ChatRunContext, references: WidgetReference[]): Promise<boolean> {
-    let chatId = this.chatId
-    let messages = this.messages
-    let current: (() => boolean)[] = []
-    for (let msg of messages) {
-      if (!this.isRunActive(run) || chatId !== this.chatId || messages !== this.messages) { return false }
-      if (msg.role !== 'assistant' || msg.appState !== APP_READY) { continue }
-      let controller = msg.previewController
-      let generation = msg.previewGeneration
-      let program = msg.vbc2
-      let source = msg.source
-      current.push((): boolean => msg.previewGeneration === generation && msg.previewController === controller &&
-        msg.appState === APP_READY && msg.vbc2 === program && msg.source === source)
-      let snapshot = await controller.flushAndSnapshot()
-      if (!this.isRunActive(run) || chatId !== this.chatId || messages !== this.messages ||
-          msg.previewGeneration !== generation || msg.previewController !== controller ||
-          msg.appState !== APP_READY || msg.vbc2 !== program || msg.source !== source) { return false }
-      let ref = references.find((item: WidgetReference): boolean => item.messageId === msg.id)
-      if (ref === undefined || ref.source !== source) { return false }
-      if (snapshot.length > 0) { ref.latestState = snapshot }
-    }
-    return this.isRunActive(run) && chatId === this.chatId && messages === this.messages &&
-      current.every((check: () => boolean): boolean => check())
-  }
-
-  /** Capture scalar values before the reply or a queued build can change them. */
-  private referenceSnapshots(): WidgetReference[] {
-    let references: WidgetReference[] = []
-    for (let msg of this.messages) {
-      if (msg.role !== 'assistant' || msg.appState !== APP_READY) { continue }
-      let ref = new WidgetReference()
-      ref.messageId = msg.id
-      ref.source = msg.source
-      ref.originalRequest = msg.originalRequest
-      ref.brief = msg.appDescription
-      ref.latestState = msg.latestState
-      references.push(ref)
-    }
-    return references
-  }
-
   /** Stream visible text. The tool handoff has no inline marker, so all streamed text is the prose before a widget. */
   private showReplyText(msg: ChatMessage, text: string, run: ChatRunContext): void {
     if (!this.isRunActive(run)) { return }
     if (this.disposed) { return }
-    msg.before = text.trim() + msg.beforeNote
+    msg.before = text.trim()
     this.scrollDown()
   }
 
@@ -882,12 +744,23 @@ export struct ChatPage {
     this.pathStack.replacePath({ name: 'chatList', param: new AppRouteParams() })
   }
 
-  /** Asks the last message again: it is taken back out of the thread and sent as if just typed. */
+  /** Marks the previous attempt outdated, keeps its rows visible, and sends a new attempt. */
   private retryLast(): void {
     if (this.busy || this.messages.length === 0) { return }
     let last = this.messages[this.messages.length - 1]
     if (last.role !== 'user') { return }
-    this.messages = this.messages.slice(0, this.messages.length - 1)
+    let session = this.chatSession
+    if (session !== null) {
+      let turnId = last.turnId
+      if (turnId.length === 0) {
+        for (let i = session.messages.length - 1; i >= 0; i--) {
+          let m = session.messages[i]
+          if (m.body.role === 'user' && m.turnId.length > 0) { turnId = m.turnId; break }
+        }
+      }
+      if (turnId.length > 0) { session.markHistory([turnId], [], 'outdated', 'retried') }
+    }
+    last.outdated = true
     this.draft = last.before
     this.send().catch((_e: Error): void => {})
   }
@@ -895,53 +768,30 @@ export struct ChatPage {
   private async send(): Promise<void> {
     let text = this.draft.trim()
     if (this.disposed || text.length === 0 || this.busy) { return }
+    if (this.chatSession === null) {
+      this.chatSession = sessions.create('chat')
+      this.chatId = this.chatSession.id
+    }
+    let session = this.chatSession!
     let gateway = new ModelGateway(new ModelSettings(settings))
     let run = this.createRun()
     this.busy = true
-    let references = this.referenceSnapshots()
-    let captured = false
-    try {
-      if (references.length > 0 && !await this.flushReferenceFields(run, references)) { return }
-      if (!this.isRunActive(run)) { return }
-      captured = true
-    } catch (e) {
-      if (this.isRunActive(run)) { this.status = 'Could not capture app state: ' + (e as Error).message }
-      return
-    } finally {
-      if (!captured) {
-        if (this.isRunActive(run)) { this.busy = false }
-        run.replyFinished = true
-        this.releaseRunIfIdle(run)
-      }
-    }
     if (this.draft.trim() === text) { this.draft = '' }
+    if (this.title.length === 0) {
+      this.title = text.length > 48 ? text.substring(0, 48) + '...' : text
+    }
     let mine = new ChatMessage()
     mine.id = this.nextId++
     mine.role = 'user'
     mine.before = text
-    if (this.title.length === 0) {
-      this.title = text.length > 48 ? text.substring(0, 48) + '...' : text
-    }
-    this.messages = [...this.messages, mine]
-    let turns = this.history()
-    let context = new WidgetBuildContext()
-    context.currentRequest = text
-    context.originalRequest = text
-    context.recentConversation = recentWidgetConversation(turns)
-    // Taken before this turn's reply is added: the reply that answered the person last.
-    context.verifiedSearchResults = earlierSearchResults(this.messages.map((m: ChatMessage): SearchedTurn => {
-      let t = new SearchedTurn()
-      t.role = m.role
-      t.searchResults = m.searchResults
-      return t
-    }))
     let reply = new ChatMessage()
     reply.id = this.nextId++
     reply.role = 'assistant'
-    this.messages = [...this.messages, reply]
+    this.messages = [...this.messages, mine, reply]
     this.scrollDown(true)
     this.status = 'Thinking...'
     let stats = new ReplyStats()
+    let turnsBefore = session.turns.length
     let sawText = false
     logMark('chat-send', 'chars=' + text.length.toString())
     try {
@@ -950,20 +800,32 @@ export struct ChatPage {
       if (!this.isRunActive(run)) { return }
       logStep('ensure-capabilities', capsStartedAt)
       let proposeWidget = new ProposeWidgetTool((proposal: WidgetProposal): WidgetProposalOutcome =>
-        this.handleWidgetProposal(proposal, reply, references, context, run, gateway))
-      let raw = await new ChatHarness(gateway, proposeWidget).run(turns, (soFar: string): void => {
-        if (!this.isRunActive(run)) { return }
-        if (!sawText) { sawText = true; logMark('chat-first-text') }
-        if (this.status === 'Thinking...') { this.status = '' }
-        this.showReplyText(reply, soFar, run)
-      }, (status: string): void => {
-        if (!this.isRunActive(run)) { return }
-        this.status = status.length > 0 ? status : 'Thinking...'
-      }, stats, (verified: string): void => {
-        if (!this.isRunActive(run)) { return }
-        context.verifiedSearchResults.push(verified)
-        reply.searchResults.push(verified)
-      }, run)
+        this.handleWidgetProposal(proposal, reply, text, run, gateway))
+      let harness = new ChatHarness(gateway, proposeWidget)
+      harness.prepare(session)
+      let annotations: string[] = []
+      for (let a of widgets.attachmentsForSession(session.id)) {
+        let rev = widgets.revision(a.widgetId, a.revisionId)
+        if (rev !== null && rev.status === 'ready') {
+          annotations.push('[widget messageId=' + a.messageId.toString() + ', status=ready: ' + rev.description + ']')
+        }
+      }
+      if (annotations.length > 0) {
+        session.appendContext(InferenceMessage.system('Earlier widgets in this conversation:\n' + annotations.join('\n')), 'agent_context')
+      }
+      let raw = await harness.run(session, InferenceMessage.user(text),
+        (soFar: string): void => {
+          if (!this.isRunActive(run)) { return }
+          if (!sawText) { sawText = true; logMark('chat-first-text') }
+          if (this.status === 'Thinking...') { this.status = '' }
+          this.showReplyText(reply, soFar, run)
+        }, (status: string): void => {
+          if (!this.isRunActive(run)) { return }
+          this.status = status.length > 0 ? status : 'Thinking...'
+        }, stats, (verified: string): void => {
+          if (!this.isRunActive(run)) { return }
+          reply.searchResults.push(verified)
+        }, run)
       if (!this.isRunActive(run)) { return }
       if (raw.trim().length === 0 && reply.appState === APP_NONE) {
         throw new Error('The model did not send a reply or propose a widget. Try again.')
@@ -979,16 +841,15 @@ export struct ChatPage {
           reply.appState = APP_FAILED
           reply.error = 'The reply ended before the app request was complete.'
         }
-        // A reply that never started is not worth an empty row.
+        // An empty transient placeholder was never a session message; leave the user turn visible.
         if (reply.before.length === 0 && reply.appState === APP_NONE) {
           this.messages = this.messages.filter((m: ChatMessage): boolean => m.id !== reply.id)
         }
       }
     } finally {
-      // The chat harness may complete after the page has disappeared. Never publish
-      // its result, stats, status or busy flag into a newer page generation.
       try {
         if (this.isRunActive(run)) {
+          if (session.turns.length > turnsBefore) { this.attachTurnRows(session, mine, reply) }
           reply.chatMs = stats.ms
           reply.chatTtftMs = stats.ttftMs
           reply.chatInput = stats.inputTokens
@@ -998,7 +859,6 @@ export struct ChatPage {
           reply.searchMs = stats.searchMs
           this.busy = false
           this.scrollDown(true)
-          this.persist()
         }
       } finally {
         run.replyFinished = true
@@ -1007,9 +867,44 @@ export struct ChatPage {
     }
   }
 
-  /** Resolve a typed propose_widget request against the send-start references and queue its build. */
-  private handleWidgetProposal(proposal: WidgetProposal, reply: ChatMessage, references: WidgetReference[],
-      context: WidgetBuildContext, run: ChatRunContext, gateway: ModelGateway): WidgetProposalOutcome {
+  /** Bind transient rows to the message ids allocated by the session and attach a queued widget card. */
+  private attachTurnRows(session: AgentSession, mine: ChatMessage, reply: ChatMessage): void {
+    if (session.turns.length === 0) { return }
+    let turnId = session.turns[session.turns.length - 1].turnId
+    let userMessage: SessionMessage | null = null
+    let assistantMessage: SessionMessage | null = null
+    for (let message of session.messages) {
+      if (message.turnId !== turnId) { continue }
+      if (message.body.role === 'user') { userMessage = message }
+      if (message.body.role === 'assistant') {
+        if (message.body.content.trim().length > 0 || message.body.toolCalls.length > 0) { assistantMessage = message }
+      }
+    }
+    if (userMessage !== null) {
+      mine.id = userMessage.messageId
+      mine.turnId = turnId
+      mine.sessionAttached = true
+    }
+    if (assistantMessage !== null) {
+      reply.id = assistantMessage.messageId
+      reply.turnId = turnId
+      reply.sessionAttached = true
+    }
+    if (mine.id >= this.nextId) { this.nextId = mine.id + 1 }
+    if (reply.id >= this.nextId) { this.nextId = reply.id + 1 }
+    this.attachCard(reply)
+  }
+
+  private attachCard(msg: ChatMessage): void {
+    if (msg.widgetAttached || msg.widgetId.length === 0 || msg.revisionId.length === 0 ||
+        !msg.sessionAttached || this.chatId.length === 0) { return }
+    widgets.attach(this.chatId, msg.id, msg.widgetId, msg.revisionId, msg.stateKey)
+    msg.widgetAttached = true
+  }
+
+  /** Accept one proposal and queue a revision in its widget development session. */
+  private handleWidgetProposal(proposal: WidgetProposal, reply: ChatMessage, triggerText: string,
+      run: ChatRunContext, gateway: ModelGateway): WidgetProposalOutcome {
     let outcome = new WidgetProposalOutcome()
     if (!this.isRunActive(run) || this.disposed) {
       outcome.result = 'The chat turn is no longer active.'
@@ -1019,110 +914,80 @@ export struct ChatPage {
       outcome.result = 'A widget proposal was already accepted.'
       return outcome
     }
-    let snapshot = new WidgetBuildContext()
-    snapshot.currentRequest = context.currentRequest
-    snapshot.originalRequest = context.originalRequest
-    snapshot.recentConversation = context.recentConversation.slice()
-    snapshot.verifiedSearchResults = context.verifiedSearchResults.slice()
-    snapshot.brief = proposal.description
-    snapshot.request = proposal.request
-    snapshot.source = context.source
-    snapshot.latestState = context.latestState
-    snapshot.parentMessageId = context.parentMessageId
-    if (proposal.mode === 'refine') {
-      let target: WidgetReference | undefined = undefined
-      for (let ref of references) {
-        if (ref.messageId === proposal.targetMessageId) { target = ref; break }
-      }
-      if (target === undefined) {
-        let available: string[] = []
-        for (let ref of references) { available.push(ref.messageId.toString()) }
-        outcome.result = available.length > 0
-          ? 'The selected app is unavailable. Specify an existing app. Available widget messageIds: ' + available.join(', ') + '.'
-          : 'The selected app is unavailable. Specify an existing app. No existing widgets are available.'
-        return outcome
-      }
-      snapshot.parentMessageId = target.messageId
-      snapshot.source = target.source
-      snapshot.originalRequest = target.originalRequest.length > 0 ? target.originalRequest : target.brief
-      snapshot.latestState = target.latestState
-      if (target.source.length === 0) {
-        reply.beforeNote = '\nThis older app has no saved source. I will recreate it from its description.'
-        reply.before = reply.before + reply.beforeNote
-      }
+    if (proposal.mode === 'refine' && widgets.attachmentForMessage(this.chatId, proposal.targetMessageId) === null) {
+      let ids: string[] = []
+      for (let a of widgets.attachmentsForSession(this.chatId)) { ids.push(a.messageId.toString()) }
+      outcome.result = ids.length > 0
+        ? 'The selected app is unavailable. Specify an existing app. Available widget messageIds: ' + ids.join(', ') + '.'
+        : 'The selected app is unavailable. Specify an existing app. No existing widgets are available.'
+      return outcome
     }
     reply.appDescription = proposal.description
-    reply.cutFrom = 0
     reply.update = proposal.mode === 'refine'
     reply.appState = APP_BUILDING
+    reply.error = ''
     outcome.accepted = true
     outcome.result = 'queued'
     logMark('widget-queued')
-    this.queueBuild(reply, snapshot, run, gateway)
+    this.queueBuild(reply, proposal, triggerText, reply.searchResults.slice(), run, gateway)
     return outcome
   }
 
-  private queueBuild(msg: ChatMessage, context: WidgetBuildContext, run: ChatRunContext, gateway: ModelGateway): void {
+  private queueBuild(msg: ChatMessage, proposal: WidgetProposal, triggerText: string, evidence: string[],
+      run: ChatRunContext, gateway: ModelGateway): void {
     run.pendingBuilds++
     this.buildQueue = this.buildQueue.catch((_e: Error): void => {}).then(async (): Promise<void> => {
       let startedAt = 0
       let sawPreview = false
       try {
-        // A run can be cancelled while it waits behind another widget build.
         if (!this.isRunActive(run) || msg.appState === APP_FAILED) { return }
         startedAt = Date.now()
         logMark('widget-build-start')
         await this.loadResources(run.pageGeneration)
         if (!this.isRunActive(run)) { return }
         logStep('load-resources', startedAt)
-        // Widget creation is one decision: the route first when eligible, otherwise
-        // direct generation. Queueing and UI callbacks remain owned here.
-        let widget: ChatWidgetInput = {
-          gateway: gateway,
-          systemPrompt: this.skillPrompt,
-          context: context,
-          cancellation: run,
-          cancelled: (): boolean => !this.isRunActive(run),
-          onStatus: (s: string): void => {
-            if (this.isRunActive(run) && msg.buildStatus !== s) { msg.buildStatus = s }
-          },
-          onPreview: (vbc2: string): void => {
-            if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { return }
-            if (!sawPreview) { sawPreview = true; logMark('widget-preview') }
-            msg.previewVbc2 = vbc2
-            this.scrollDown(true)
-          },
-          ask: (question: AgentQuestion): Promise<PersonAnswer> => new Promise<PersonAnswer>((resolve: (answer: PersonAnswer) => void) => {
-            if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { resolve(null); return }
-            msg.questionOptions = question.options
-            msg.questionFallback = question.fallback
-            msg.answerQuestion = resolve
-            msg.question = question.text
-            this.scrollDown(true)
-          })
+        let callbacks = new WidgetBuildCallbacks()
+        callbacks.cancellation = run
+        callbacks.cancelled = (): boolean => !this.isRunActive(run)
+        callbacks.onStatus = (s: string): void => {
+          if (this.isRunActive(run) && msg.buildStatus !== s) { msg.buildStatus = s }
         }
-        let outcome: ChatWidgetOutcome = await buildChatWidget(widget)
+        callbacks.onPreview = (vbc2: string): void => {
+          if (!this.isRunActive(run) || msg.appState !== APP_BUILDING) { return }
+          if (!sawPreview) { sawPreview = true; logMark('widget-preview') }
+          msg.previewVbc2 = vbc2
+          this.scrollDown(true)
+        }
+        callbacks.onRevision = (revision: WidgetRevision): void => {
+          if (this.isRunActive(run)) {
+            msg.widgetId = revision.widgetId
+            msg.revisionId = revision.revisionId
+            msg.stateKey = revision.stateKey
+            this.attachCard(msg)
+          }
+        }
+        let result = await this.widgetService.build(this.chatId, 0, triggerText, proposal,
+          this.skillPrompt, evidence, gateway, callbacks)
         if (!this.isRunActive(run)) { return }
-        msg.question = ''
-        msg.answerQuestion = null
-        let app = outcome.app
-        msg.attempts = app.stats
+        let revision = result.revision
+        msg.attempts = revision.attempts as AttemptStat[]
+        msg.widgetId = revision.widgetId
+        msg.revisionId = revision.revisionId
+        msg.stateKey = revision.stateKey
+        msg.originalRequest = revision.originalRequest
         if (msg.appState === APP_FAILED) {
           // The reply was stopped or failed while the build was running.
-        } else if (outcome.kind === CHAT_WIDGET_CANCELLED) {
-          msg.appState = APP_FAILED
-          msg.error = 'Stopped'
-        } else if (app.error.length === 0 && app.vbc2.length > 0) {
-          msg.vbc2 = app.vbc2
-          msg.source = app.source
-          msg.originalRequest = context.originalRequest
-          msg.parentMessageId = context.parentMessageId
+        } else if (result.ok) {
+          msg.vbc2 = revision.vbc2
+          msg.source = revision.source
           msg.appState = APP_READY
+          msg.error = ''
           logMark('widget-ready')
         } else {
-          msg.error = app.error
+          msg.error = result.error.length > 0 ? result.error : revision.error
           msg.appState = APP_FAILED
         }
+        this.attachCard(msg)
       } catch (e) {
         if (this.isRunActive(run)) {
           msg.error = (e as Error).message
@@ -1132,13 +997,10 @@ export struct ChatPage {
         try {
           if (startedAt > 0 && this.isRunActive(run)) {
             msg.widgetMs = Date.now() - startedAt
-            // After appState: the renderer has already been handed the finished program.
             msg.previewVbc2 = ''
             msg.buildStatus = ''
-            msg.question = ''
-            msg.answerQuestion = null
             this.scrollDown(true)
-            this.persist()
+            this.attachCard(msg)
           }
         } finally {
           run.pendingBuilds--

@@ -19,6 +19,8 @@ import { smokeRun } from '../vera/VeraSmoke'
 import { appRefinementNote, refinementKept, removedAppScreens, smokeRefinement, sourceScreenIds } from '../vera/VeraAppRefine'
 import { logMark, logStep, initTrace, trace, traceCompile } from '../vera/VeraTiming'
 import { CodeGenHarness, GenerationRequest } from '../vera/harness/CodeGenHarness'
+import { sessions } from '../vera/harness/session/FileSessionStore'
+import { AgentSession } from '../vera/harness/session/AgentSession'
 import { ModelGateway, ModelSettings } from '../vera/harness/model/ModelGateway'
 import { ModelInvocation } from '../vera/harness/model/Inference'
 import { ModelPricing } from '../vera/harness/model/Pricing'
@@ -264,6 +266,8 @@ export struct GeneratePage {
   // What the USB-network VPN last reported (UsbNet.ets), read once a second while Advanced is open (syncUsbNetPoll).
   /** The timer that takes the run's line off the full screen (openWhole); -1 when none. */
   private readyNoteTimer: number = -1
+  /** One durable session for this logical generation, across all repair attempts. */
+  private generationSession: AgentSession | null = null
   @State attempt: number = 0
   @State compiled: boolean = false
   @State compileErrors: string = ''
@@ -733,6 +737,7 @@ export struct GeneratePage {
     this.makeWidget = params.makeWidget === '1'
     let context = this.hostContext()
     store.init(context.filesDir)
+    sessions.init(context.filesDir)
     let versions = this.projectId.length > 0 ? store.listVersions(this.projectId) : []
     this.nextVersionNumber = versions.length + 1
     if (this.baseVersionId.length > 0) {
@@ -1191,6 +1196,7 @@ export struct GeneratePage {
   private async startAttemptOne(userPrompt: string, operation: OperationController,
       label: string = 'Generating', plan: string = ''): Promise<void> {
     if (this.disposed || operation.isCancelled()) { return }
+    this.generationSession = sessions.create('codegen')
     let run = this.runId
     this.systemPrompt = this.promptTemplate
     this.uiSelected = []
@@ -1234,6 +1240,7 @@ export struct GeneratePage {
     // Initial generation, refinement, and retries share reasoning and output settings.
     await ensureCapabilities(this.hostContext())
     if (run !== this.runId || this.cancelRequested || operation.isCancelled()) { return new ToolLoopResult() }
+    if (this.generationSession === null) { this.generationSession = sessions.create('codegen') }
     let generation = new CodeGenHarness(this.runGateway!, true)
     // A tool waiting for the search to be ready (its model downloads on the first start) says so in the status line,
     // and gives the line back when it is done.
@@ -1256,7 +1263,7 @@ export struct GeneratePage {
     observer.onInvocation = (invocation: ModelInvocation): void => {
       this.recordWriterInvocation(run, invocation)
     }
-    return await generation.run(request, onToken, observer, operation)
+    return await generation.run(this.generationSession!, request, onToken, observer, operation)
   }
 
   /**

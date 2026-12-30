@@ -1,6 +1,8 @@
 import {
-  CompletionTimings, InferenceOptions, InferencePrompt, InferenceToolCall, ModelInvocation, TokenUsage, ToolChoice
+  CompletionTimings, InferenceMessage, InferenceOptions, InferenceToolCall, ModelInvocation, TokenUsage, ToolChoice
 } from './model/Inference'
+import { AgentSession } from './session/AgentSession'
+import { MessageRef } from './session/SessionTypes'
 import { OperationCancellation } from '../OperationCancellation'
 
 /** What the loop is doing while no program text is arriving. */
@@ -106,8 +108,8 @@ export class ToolBox {
   entries(): ToolEntry[] { return this.items.slice() }
 }
 
-export class ToolLoopRequest {
-  prompt: InferencePrompt
+/** Execution configuration for one configured loop; never a second copy of content inputs. */
+export class ToolLoopPolicy {
   options: InferenceOptions
   traceSource: string = ''
   maxRounds: number | null = null
@@ -119,10 +121,24 @@ export class ToolLoopRequest {
   toolChoice: ToolChoice = 'auto'
   unknownToolMessage: string = 'Unknown tool.'
   exhaustedNote: string = ''
+  /** Optional generic hook that may append attributed context after the turn input is recorded. */
+  beforeModel: ((session: AgentSession, turnId: string, input: InferenceMessage) => Promise<void>) | null = null
+  /** Optional executor adaptation of the assembled message list (for example local model templates). */
+  transformPrompt: ((messages: InferenceMessage[], options: InferenceOptions) => InferenceMessage[]) | null = null
+  /** Optional resolver for context items referenced from another session. */
+  resolveExternalMessage: ((ref: MessageRef) => InferenceMessage | null) | null = null
 
-  constructor(prompt: InferencePrompt, options: InferenceOptions) {
-    this.prompt = prompt
-    this.options = options
+  constructor(options: InferenceOptions) { this.options = options }
+}
+
+/** A loop run is exactly one session and one new input message. */
+export class ToolLoopRequest {
+  session: AgentSession
+  input: InferenceMessage
+
+  constructor(session: AgentSession, input: InferenceMessage) {
+    this.session = session
+    this.input = input
   }
 }
 

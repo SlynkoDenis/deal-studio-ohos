@@ -19,6 +19,7 @@ import { stdFunctionLines } from '../../VeraCompiler'
 import { EDIT_SYSTEM, REWRITE_SYSTEM, LOCAL_WIDGET_SYSTEM, localMessages, between } from './LocalPrompt'
 import { CARD_KINDS } from '../../VeraWidgetRefine'
 import type { InferenceOptions, InferencePrompt } from '../../harness/model/Inference'
+import { InferenceMessage } from '../../harness/model/Inference'
 
 const SHOWN: number = 20
 const NEIGHBOURS: number = 50
@@ -297,25 +298,21 @@ export class LocalSignatures {
   }
 
   /** `messages`, as LocalPrompt.ets cut them, with the last request's block; the same array when it carries none. */
-  withSignatures(messages: Record<string, Object>[]): Record<string, Object>[] {
+  withSignatures(messages: InferenceMessage[]): InferenceMessage[] {
     if (messages.length !== 2) { return messages }
-    let system = messages[0]['content']
-    let user = messages[1]['content']
-    if (typeof system !== 'string' || typeof user !== 'string') { return messages }
+    let system = messages[0].content
+    let user = messages[1].content
     let made: Signatures | null = null
     if (system === LOCAL_WIDGET_SYSTEM) {
       made = new Signatures()
-      made.user = widgetSignatures(user as string)
+      made.user = widgetSignatures(user)
     } else {
       let index = this.requestIndex()
       if (index === null) { return messages }
-      made = signaturesFor(index!, system as string, user as string)
+      made = signaturesFor(index!, system, user)
     }
     if (made === null || made.user === user) { return messages }
-    let last: Record<string, Object> = {}
-    for (let key of Object.keys(messages[1])) { last[key] = messages[1][key] }
-    last['content'] = made.user
-    return [messages[0], last]
+    return [messages[0], new InferenceMessage(messages[1].role, made.user)]
   }
 }
 

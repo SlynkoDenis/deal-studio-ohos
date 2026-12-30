@@ -1,21 +1,55 @@
 import { OperationCancellation } from '../../OperationCancellation'
 
+export type InferenceRole = 'system' | 'user' | 'assistant' | 'tool'
+
+/** One provider-neutral, role-tagged message. Provider wire shapes belong to adapters. */
+export class InferenceMessage {
+  role: InferenceRole = 'user'
+  content: string = ''
+  reasoning: string = ''
+  toolCalls: InferenceToolCall[] = []
+  toolCallId: string = ''
+
+  constructor(role: InferenceRole = 'user', content: string = '') {
+    this.role = role
+    this.content = content
+  }
+
+  static system(content: string): InferenceMessage {
+    return new InferenceMessage('system', content)
+  }
+
+  static user(content: string): InferenceMessage {
+    return new InferenceMessage('user', content)
+  }
+
+  static assistant(content: string, reasoning: string = '', toolCalls: InferenceToolCall[] = []): InferenceMessage {
+    let out = new InferenceMessage('assistant', content)
+    out.reasoning = reasoning
+    out.toolCalls = toolCalls
+    return out
+  }
+
+  static tool(toolCallId: string, content: string): InferenceMessage {
+    let out = new InferenceMessage('tool', content)
+    out.toolCallId = toolCallId
+    return out
+  }
+}
+
 /** One role-tagged chat message in the universal prompt shape. */
-export function message(role: string, content: string): Record<string, Object> {
-  let out: Record<string, Object> = {}
-  out['role'] = role
-  out['content'] = content
-  return out
+export function message(role: InferenceRole, content: string): InferenceMessage {
+  return new InferenceMessage(role, content)
 }
 
 /** One logical prompt for every executor. Messages are complete turns, in order.
  * assistantPrefill is a separate, unfinished assistant answer to continue (null means no prefill).
  * Model role tokens and chat-template application belong to inference execution, never pipelines. */
 export class InferencePrompt {
-  messages: Record<string, Object>[] = []
+  messages: InferenceMessage[] = []
   assistantPrefill: string | null = null
 
-  constructor(messages: Record<string, Object>[] = [], assistantPrefill: string | null = null) {
+  constructor(messages: InferenceMessage[] = [], assistantPrefill: string | null = null) {
     this.messages = messages
     this.assistantPrefill = assistantPrefill
   }
@@ -32,11 +66,21 @@ export class InferencePrompt {
       throw new InferenceUnsupportedError('Expected ordered messages and optional assistant prefill')
     }
     for (let message of this.messages) {
-      if (typeof message !== 'object' || message === null || typeof message['role'] !== 'string') {
+      if (typeof message !== 'object' || message === null || !isInferenceRole(message.role)) {
         throw new InferenceUnsupportedError('Invalid inference message')
+      }
+      if (message.role === 'tool' && message.toolCallId.length === 0) {
+        throw new InferenceUnsupportedError('Tool message requires a tool call id')
+      }
+      if (message.role !== 'assistant' && message.toolCalls.length > 0) {
+        throw new InferenceUnsupportedError('Only assistant messages may carry tool calls')
       }
     }
   }
+}
+
+export function isInferenceRole(role: string): boolean {
+  return role === 'system' || role === 'user' || role === 'assistant' || role === 'tool'
 }
 
 /** Piece-wise delivery for a streamed request. Callers that need no live text leave observer null. */

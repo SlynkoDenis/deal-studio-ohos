@@ -4,8 +4,35 @@ import {
 import { localModelConfig } from './LocalModelConfig'
 import { localModelRuntime, LocalModelRuntime } from './LocalModel'
 import {
-  InferenceExecutionError, InferenceOptions, InferencePrompt, InferenceServer, InferenceSuffix, InferenceUnsupportedError
+  InferenceExecutionError, InferenceMessage, InferenceOptions, InferencePrompt, InferenceServer, InferenceSuffix,
+  InferenceUnsupportedError
 } from '../Inference'
+
+function wireMessage(message: InferenceMessage): Record<string, Object> {
+  let out: Record<string, Object> = {}
+  out['role'] = message.role
+  out['content'] = message.content
+  if (message.role === 'assistant') {
+    if (message.reasoning.length > 0) { out['reasoning_content'] = message.reasoning }
+    if (message.toolCalls.length > 0) {
+      let calls: Record<string, Object>[] = []
+      for (let tc of message.toolCalls) {
+        let fn: Record<string, Object> = {}
+        fn['name'] = tc.name
+        fn['arguments'] = tc.arguments
+        let call: Record<string, Object> = {}
+        call['id'] = tc.id
+        call['type'] = 'function'
+        call['function'] = fn
+        calls.push(call)
+      }
+      out['tool_calls'] = calls
+    }
+  } else if (message.role === 'tool') {
+    out['tool_call_id'] = message.toolCallId
+  }
+  return out
+}
 
 /** Native on-device llama.cpp transport. Streamed by nature: pieces go to options.observer, the finished
  * answer is returned as an InferenceSuffix. */
@@ -35,7 +62,9 @@ export class LocalInferenceServer implements InferenceServer {
       throw new InferenceUnsupportedError('Model adapter is not installed: ' + adapter)
     }
     let payload: Record<string, Object> = {}
-    payload['messages'] = prompt.messages
+    let wire: Record<string, Object>[] = []
+    for (let message of prompt.messages) { wire.push(wireMessage(message)) }
+    payload['messages'] = wire
     payload['max_tokens'] = options.maxOutputTokens
     payload['temperature'] = options.temperature
     payload['tool_choice'] = options.toolChoice
